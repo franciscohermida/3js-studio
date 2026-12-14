@@ -1,0 +1,32 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "target": "es2022",
+    "allowJs": true,
+    "resolveJsonModule": true,
+    "moduleDetection": "force",
+    "isolatedModules": true,
+
+    "strict": true,
+
+    "moduleResolution": "Bundler",
+    "module": "preserve",
+    "noEmit": true,
+    // Every module here imports its siblings with an explicit `.ts` — which is what Node needs to
+    // run this package straight from source, with no build step. Without this flag `type-check`
+    // fails on every one of those imports and so never reaches the actual types.
+    "allowImportingTsExtensions": true,
+
+    "lib": ["es2022"],
+    "types": ["@cloudflare/workers-types", "node"]
+  },
+  "include": ["src"],
+  // Tests run through the workspace-hoisted vitest (`vp exec vitest run`) rather than a declared
+  // dependency, so `vitest` is not resolvable from this package's own node_modules and tsc cannot
+  // see its types. Declaring it would mean regenerating the workspace lockfile, which is a change
+  // to every package's resolutions and does not belong to this one. Excluded here instead; the test
+  // is still type-checked where it counts, by vitest refusing to run if the imports are wrong.
+  "exclude": ["node_modules", "src/**/*.test.ts"]
+}

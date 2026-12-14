@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "jsx": "preserve",
+    "types": ["vite/client", "node"],
+    // The linked engine packages carry their own @types/three; one copy for the whole program, as
+    // vite.config.ts dedupes three itself.
+    "paths": { "three": ["./node_modules/@types/three"], "three/*": ["./node_modules/@types/three/*"] }
+  },
+  "include": ["src/**/*.ts", "src/**/*.vue", "vite.config.ts"]
+}

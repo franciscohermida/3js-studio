@@ -1,0 +1,20 @@
+{
+  "name": "@3js-studio/editor",
+  "license": "MIT OR Apache-2.0",
+  "private": true,
+  "type": "module",
+  "description": "The editor's model, independent of three.js and of any UI framework: the open scene with undo, actions, keymaps, selection",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "type-check": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@3js-studio/behaviour": "workspace:*",
+    "@3js-studio/scene": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "catalog:"
+  }
+}

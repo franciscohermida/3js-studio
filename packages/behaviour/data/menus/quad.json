@@ -1,0 +1,62 @@
+{
+  "profile": "max",
+  "note": "Max's default quad menu (right click in a view): four quadrants around the cursor, each a list of action ids in Max's order from the centre outward; \"-\" is a separator. An item whose action isn't built yet is left out by the studio.",
+  "quadrants": [
+    {
+      "corner": "top-left",
+      "label": "tools 1",
+      "items": [
+        "tool.link",
+        "hierarchy.unlink",
+        "-",
+        "group.group",
+        "group.ungroup",
+        "group.open",
+        "group.close",
+        "-",
+        "edit.boaRayProperties"
+      ]
+    },
+    {
+      "corner": "top-right",
+      "label": "display",
+      "items": [
+        "display.isolate",
+        "-",
+        "display.unfreezeAll",
+        "display.freezeSelection",
+        "-",
+        "display.unhideAll",
+        "display.hideUnselected",
+        "display.hideSelection"
+      ]
+    },
+    {
+      "corner": "bottom-left",
+      "label": "tools 2",
+      "items": [
+        "selection.all",
+        "selection.none",
+        "selection.invert",
+        "selection.byName",
+        "-",
+        "edit.delete"
+      ]
+    },
+    {
+      "corner": "bottom-right",
+      "label": "transform",
+      "items": [
+        "tool.move",
+        "tool.rotate",
+        "tool.scale",
+        "tool.select",
+        "-",
+        "edit.clone",
+        "edit.objectProperties",
+        "convert.editablePoly",
+        "convert.editableSpline"
+      ]
+    }
+  ]
+}

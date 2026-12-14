@@ -1,0 +1,17 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "target": "es2022",
+    "module": "preserve",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "allowImportingTsExtensions": true,
+    // The page side runs in the browser under Vite (import.meta.hot, import.meta.env); the plugin runs in Node.
+    "lib": ["es2022", "dom"],
+    "types": ["node", "vite/client"]
+  },
+  "include": ["src"]
+}

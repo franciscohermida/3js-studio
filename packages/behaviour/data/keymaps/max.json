@@ -1,0 +1,402 @@
+{
+  "profile": "max",
+  "label": "3ds Max",
+  "keys": [
+    { "action": "script.listener", "keys": "F11" },
+    { "action": "render.bake", "keys": "0" },
+    { "action": "view.safeFrame", "keys": "Shift+F" },
+    { "action": "pivot.affectPivotOnly", "keys": "Insert" },
+    { "action": "view.background", "keys": "Alt+B" },
+    { "action": "anim.play", "keys": "/" },
+    { "action": "anim.autoKey", "keys": "N" },
+    { "action": "anim.setKey", "keys": "K" },
+    { "action": "anim.nextFrame", "keys": "." },
+    { "action": "anim.previousFrame", "keys": "," },
+    { "action": "anim.start", "keys": "Home" },
+    { "action": "anim.end", "keys": "End" },
+    {
+      "action": "file.saveAs",
+      "keys": "Ctrl+Shift+S"
+    },
+    {
+      "action": "file.save",
+      "keys": "Ctrl+S"
+    },
+    {
+      "action": "file.new",
+      "keys": "Ctrl+N"
+    },
+    {
+      "action": "file.open",
+      "keys": "Ctrl+O"
+    },
+    {
+      "action": "edit.undo",
+      "keys": "Ctrl+Z"
+    },
+    {
+      "action": "edit.redo",
+      "keys": "Ctrl+Y"
+    },
+    {
+      "action": "edit.delete",
+      "keys": "Delete"
+    },
+    {
+      "action": "selection.all",
+      "keys": "Ctrl+A"
+    },
+    {
+      "action": "selection.none",
+      "keys": "Ctrl+D"
+    },
+    {
+      "action": "selection.invert",
+      "keys": "Ctrl+I"
+    },
+    {
+      "action": "viewport.zoomExtents",
+      "keys": "Z"
+    },
+    {
+      "action": "viewport.zoomExtentsEverything",
+      "keys": "Ctrl+Alt+Z"
+    },
+    {
+      "action": "viewport.zoomExtentsAll",
+      "keys": "Ctrl+Shift+Z"
+    },
+    {
+      "action": "viewport.maximize",
+      "keys": "Alt+W"
+    },
+    {
+      "action": "viewport.view.top",
+      "keys": "T"
+    },
+    {
+      "action": "viewport.view.front",
+      "keys": "F"
+    },
+    {
+      "action": "viewport.view.left",
+      "keys": "L"
+    },
+    {
+      "action": "viewport.view.perspective",
+      "keys": "P"
+    },
+    {
+      "action": "viewport.view.orthographic",
+      "keys": "U"
+    },
+    {
+      "action": "viewport.wireframe",
+      "keys": "F3"
+    },
+    {
+      "action": "viewport.edgedFaces",
+      "keys": "F4"
+    },
+    {
+      "action": "viewport.grid",
+      "keys": "G"
+    },
+    {
+      "action": "viewport.brackets",
+      "keys": "Shift+J"
+    },
+    {
+      "action": "tool.select",
+      "keys": "Q"
+    },
+    {
+      "action": "tool.move",
+      "keys": "W"
+    },
+    {
+      "action": "tool.rotate",
+      "keys": "E"
+    },
+    {
+      "action": "tool.scale",
+      "keys": "R"
+    },
+    {
+      "action": "viewport.mode.pan",
+      "keys": "Ctrl+P"
+    },
+    {
+      "action": "viewport.mode.orbit",
+      "keys": "Ctrl+R"
+    },
+    {
+      "action": "viewport.mode.zoom",
+      "keys": "Alt+Z"
+    },
+    {
+      "action": "viewport.mode.exit",
+      "keys": "Escape"
+    },
+    {
+      "action": "edit.clone",
+      "keys": "Ctrl+V"
+    },
+    {
+      "action": "selection.byName",
+      "keys": "H"
+    },
+    {
+      "action": "display.hideSelection",
+      "keys": "Alt+H"
+    },
+    {
+      "action": "display.isolate",
+      "keys": "Alt+Q"
+    },
+    {
+      "action": "display.seeThrough",
+      "keys": "Alt+X"
+    },
+    {
+      "action": "snaps.toggle",
+      "keys": "S"
+    },
+    {
+      "action": "snaps.angle",
+      "keys": "A"
+    },
+    {
+      "action": "snaps.percent",
+      "keys": "Ctrl+Shift+P"
+    },
+    {
+      "action": "constrain.x",
+      "keys": "F5"
+    },
+    {
+      "action": "constrain.y",
+      "keys": "F6"
+    },
+    {
+      "action": "constrain.z",
+      "keys": "F7"
+    },
+    {
+      "action": "constrain.planes",
+      "keys": "F8"
+    },
+    {
+      "action": "gizmo.smaller",
+      "keys": "-"
+    },
+    {
+      "action": "gizmo.bigger",
+      "keys": "="
+    },
+    {
+      "action": "display.hideUnselected",
+      "keys": "Alt+I"
+    },
+    {
+      "action": "render.setup",
+      "keys": "F10"
+    },
+    {
+      "action": "render.production",
+      "keys": "Shift+Q"
+    },
+    {
+      "action": "render.production",
+      "keys": "F9"
+    },
+    {
+      "action": "subObject.level1",
+      "keys": "1"
+    },
+    {
+      "action": "subObject.level2",
+      "keys": "2"
+    },
+    {
+      "action": "subObject.level3",
+      "keys": "3"
+    },
+    {
+      "action": "subObject.level4",
+      "keys": "4"
+    },
+    {
+      "action": "subObject.level5",
+      "keys": "5"
+    },
+    {
+      "action": "material.editor",
+      "keys": "M"
+    },
+    {
+      "action": "view.camera",
+      "keys": "C"
+    },
+    {
+      "action": "camera.fromView",
+      "keys": "Ctrl+C"
+    },
+    {
+      "action": "subObject.toggle",
+      "keys": "Ctrl+B"
+    },
+    {
+      "action": "snaps.useAxisConstraints",
+      "keys": "Alt+F3"
+    },
+    {
+      "action": "poly.grow",
+      "keys": "Ctrl+PageUp"
+    },
+    {
+      "action": "poly.shrink",
+      "keys": "Ctrl+PageDown"
+    },
+    {
+      "action": "poly.loop",
+      "keys": "Alt+L"
+    },
+    {
+      "action": "poly.ring",
+      "keys": "Alt+R"
+    },
+    {
+      "action": "poly.remove",
+      "keys": "Backspace"
+    },
+    {
+      "action": "poly.removeClean",
+      "keys": "Ctrl+Backspace"
+    },
+    {
+      "action": "poly.extrude",
+      "keys": "Shift+E"
+    },
+    {
+      "action": "edit.copyObjects",
+      "keys": "Ctrl+Shift+C"
+    },
+    {
+      "action": "edit.pasteObjects",
+      "keys": "Ctrl+Shift+V"
+    },
+    {
+      "action": "notes.toggle",
+      "keys": "Shift+N"
+    },
+    {
+      "action": "poly.connect",
+      "keys": "Ctrl+Shift+E"
+    },
+    {
+      "action": "tool.align",
+      "keys": "Alt+A"
+    },
+    {
+      "action": "transform.typeIn",
+      "keys": "F12"
+    },
+    {
+      "action": "selection.lock",
+      "keys": "Ctrl+Shift+N"
+    },
+    {
+      "action": "poly.grow",
+      "keys": "Ctrl+Up"
+    },
+    {
+      "action": "poly.shrink",
+      "keys": "Ctrl+Down"
+    },
+    {
+      "action": "poly.bevel",
+      "keys": "Ctrl+Shift+B"
+    },
+    {
+      "action": "poly.cap",
+      "keys": "Alt+P"
+    },
+    {
+      "action": "poly.break",
+      "keys": "Shift+R"
+    },
+    {
+      "action": "poly.collapse",
+      "keys": "Ctrl+Alt+C"
+    },
+    {
+      "action": "poly.attach",
+      "keys": "Alt+Shift+D"
+    },
+    {
+      "action": "poly.cut",
+      "keys": "Alt+C"
+    },
+    {
+      "action": "poly.slice",
+      "keys": "Ctrl+Shift+Q"
+    },
+    {
+      "action": "poly.detach",
+      "keys": "Ctrl+Alt+D"
+    },
+    {
+      "action": "poly.makePlanar",
+      "keys": "Alt+M"
+    },
+    {
+      "action": "poly.meshSmooth",
+      "keys": "Ctrl+M"
+    },
+    {
+      "action": "poly.ignoreBackfacing",
+      "keys": "Alt+Shift+X"
+    },
+    {
+      "action": "poly.softSelection",
+      "keys": "Shift+B"
+    },
+    {
+      "action": "poly.repeatLast",
+      "keys": ";"
+    },
+    {
+      "action": "selection.cycleRegion",
+      "keys": "Ctrl+F"
+    },
+    {
+      "action": "snaps.cycleActive",
+      "keys": "Alt+S"
+    }
+  ],
+  "navigation": {
+    "pan": {
+      "button": "middle",
+      "modifiers": []
+    },
+    "orbit": {
+      "button": "middle",
+      "modifiers": [
+        "alt"
+      ]
+    },
+    "zoom": {
+      "button": "middle",
+      "modifiers": [
+        "ctrl",
+        "alt"
+      ]
+    },
+    "wheel": "zoomAtCursor"
+  },
+  "selection": {
+    "add": "ctrl",
+    "remove": "alt"
+  }
+}

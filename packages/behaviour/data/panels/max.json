@@ -1,0 +1,701 @@
+{
+  "profile": "max",
+  "note": "How each modifier's settings are grouped in 3ds Max's command panel, in panel order. The settings themselves (labels, kinds, ranges, defaults) come from @open-formats/three-modifiers' modifierParameters; a setting not listed here goes last, under 'Stored with the modifier'.",
+  "modifiers": {
+    "bend": [
+      {
+        "group": "Bend",
+        "parameters": [
+          "angle",
+          "direction"
+        ]
+      },
+      {
+        "group": "Bend Axis",
+        "parameters": [
+          "axis"
+        ]
+      },
+      {
+        "group": "Limits",
+        "parameters": [
+          "limitEffect",
+          "upperLimit",
+          "lowerLimit"
+        ],
+        "enabled": {
+          "upperLimit": {
+            "limitEffect": true
+          },
+          "lowerLimit": {
+            "limitEffect": true
+          }
+        }
+      }
+    ],
+    "twist": [
+      {
+        "group": "Twist",
+        "parameters": [
+          "angle",
+          "bias"
+        ]
+      },
+      {
+        "group": "Twist Axis",
+        "parameters": [
+          "axis"
+        ]
+      },
+      {
+        "group": "Limits",
+        "parameters": [
+          "limitEffect",
+          "upperLimit",
+          "lowerLimit"
+        ],
+        "enabled": {
+          "upperLimit": {
+            "limitEffect": true
+          },
+          "lowerLimit": {
+            "limitEffect": true
+          }
+        }
+      }
+    ],
+    "taper": [
+      {
+        "group": "Taper",
+        "parameters": [
+          "amount",
+          "curve"
+        ]
+      },
+      {
+        "group": "Taper Axis",
+        "parameters": [
+          "axis",
+          "effect",
+          "symmetric"
+        ]
+      },
+      {
+        "group": "Limits",
+        "parameters": [
+          "limitEffect",
+          "upperLimit",
+          "lowerLimit"
+        ],
+        "enabled": {
+          "upperLimit": {
+            "limitEffect": true
+          },
+          "lowerLimit": {
+            "limitEffect": true
+          }
+        }
+      }
+    ],
+    "turbosmooth": [
+      {
+        "group": "Main",
+        "parameters": [
+          "iterations"
+        ]
+      }
+    ],
+    "meshsmooth": [
+      {
+        "group": "Subdivision Amount",
+        "parameters": [
+          "iterations"
+        ]
+      }
+    ],
+    "symmetry": [
+      {
+        "group": "Mirror Axis",
+        "parameters": [
+          "axis",
+          "flip"
+        ]
+      },
+      {
+        "group": "Weld Seam",
+        "parameters": [
+          "threshold"
+        ]
+      }
+    ],
+    "shell": [
+      {
+        "group": "Parameters",
+        "parameters": [
+          "inner",
+          "outer",
+          "segments"
+        ]
+      }
+    ],
+    "uvwmap": [
+      {
+        "group": "Mapping",
+        "parameters": [
+          "mapping",
+          "size",
+          "tileU",
+          "tileV"
+        ]
+      },
+      {
+        "group": "Channel",
+        "parameters": [
+          "channel"
+        ]
+      }
+    ],
+    "mirror": [
+      {
+        "group": "Mirror Axis",
+        "parameters": [
+          "axis",
+          "offset",
+          "copy"
+        ]
+      }
+    ],
+    "push": [
+      {
+        "group": "Parameters",
+        "parameters": [
+          "amount"
+        ]
+      }
+    ],
+    "ffd": [
+      {
+        "group": "Deform",
+        "parameters": [
+          "allVertices"
+        ]
+      }
+    ],
+    "xform": [],
+    "capholes": [],
+    "array": [
+      {
+        "group": "Distribution",
+        "parameters": [
+          "arrayType"
+        ]
+      },
+      {
+        "group": "Grid",
+        "when": {
+          "arrayType": "grid"
+        },
+        "parameters": [
+          "distributionMethod",
+          {
+            "row": "Count",
+            "parameters": [
+              "countX",
+              "countY",
+              "countZ"
+            ]
+          },
+          {
+            "row": "Offset",
+            "parameters": [
+              "offsetX",
+              "offsetY",
+              "offsetZ"
+            ],
+            "when": {
+              "distributionMethod": "offset"
+            }
+          },
+          {
+            "row": "Size",
+            "parameters": [
+              "width",
+              "length",
+              "height"
+            ],
+            "when": {
+              "distributionMethod": "fit"
+            }
+          },
+          {
+            "row": "Spacing",
+            "parameters": [
+              "spacingX",
+              "spacingY",
+              "spacingZ"
+            ]
+          },
+          "center",
+          "strength",
+          {
+            "row": "World Rotation",
+            "parameters": [
+              "worldRotationX",
+              "worldRotationY",
+              "worldRotationZ"
+            ]
+          }
+        ]
+      },
+      {
+        "group": "Radial",
+        "when": {
+          "arrayType": "radial"
+        },
+        "parameters": [
+          "radialAxis",
+          "radialCount",
+          "arrayRadius",
+          "useStartEndAngle",
+          {
+            "parameter": "startAngle",
+            "when": {
+              "useStartEndAngle": true
+            }
+          },
+          {
+            "parameter": "endAngle",
+            "when": {
+              "useStartEndAngle": true
+            }
+          },
+          "orientation",
+          "rings",
+          {
+            "parameter": "offsetRings",
+            "when": {
+              "rings": {
+                "atLeast": 2
+              }
+            }
+          },
+          {
+            "parameter": "spacingRings",
+            "when": {
+              "rings": {
+                "atLeast": 2
+              }
+            }
+          },
+          "rows",
+          {
+            "parameter": "offsetRows",
+            "when": {
+              "rows": {
+                "atLeast": 2
+              }
+            }
+          },
+          {
+            "parameter": "spacingRows",
+            "when": {
+              "rows": {
+                "atLeast": 2
+              }
+            }
+          }
+        ]
+      },
+      {
+        "group": "Spline",
+        "when": {
+          "arrayType": "spline"
+        },
+        "parameters": [
+          "referenceSpline",
+          "splineDistributionMethod",
+          {
+            "parameter": "countX",
+            "when": {
+              "splineDistributionMethod": [
+                "evenly",
+                "spacing"
+              ]
+            },
+            "label": "Count"
+          },
+          {
+            "parameter": "offsetX",
+            "when": {
+              "splineDistributionMethod": [
+                "spacing",
+                "fill"
+              ]
+            },
+            "label": "Offset"
+          },
+          {
+            "parameter": "spacingX",
+            "when": {
+              "splineDistributionMethod": [
+                "spacing",
+                "fill"
+              ]
+            },
+            "label": "Spacing"
+          },
+          "useSplineAxis",
+          {
+            "parameter": "splineAxis",
+            "when": {
+              "useSplineAxis": true
+            }
+          },
+          "flip",
+          "splineAxialAngle",
+          "splinePercentAmount",
+          "splinePercentType"
+        ]
+      },
+      {
+        "group": "Transform",
+        "collapsed": true,
+        "parameters": [
+          {
+            "row": "Scale %",
+            "parameters": [
+              "scaleX",
+              "scaleY",
+              "scaleZ"
+            ]
+          },
+          "scaleMethod",
+          {
+            "row": "Position",
+            "parameters": [
+              "posx",
+              "posy",
+              "posz"
+            ]
+          },
+          "positionMethod",
+          {
+            "row": "Local Rotation",
+            "parameters": [
+              "localRotationX",
+              "localRotationY",
+              "localRotationZ"
+            ]
+          },
+          "localRotationMethod"
+        ]
+      },
+      {
+        "group": "Randomize",
+        "collapsed": true,
+        "parameters": [
+          "seed",
+          {
+            "row": "Position",
+            "parameters": [
+              "randomizationPositionX",
+              "randomizationPositionY",
+              "randomizationPositionZ"
+            ]
+          },
+          {
+            "row": "Rotation",
+            "parameters": [
+              "randomizationRotationX",
+              "randomizationRotationY",
+              "randomizationRotationZ"
+            ]
+          },
+          {
+            "row": "Scale %",
+            "parameters": [
+              "randomizationScaleX",
+              "randomizationScaleY",
+              "randomizationScaleZ"
+            ]
+          },
+          "remove"
+        ]
+      }
+    ],
+    "pathdeform": [
+      {
+        "group": "Path",
+        "parameters": [
+          "path",
+          "percent",
+          "stretch",
+          "rotation",
+          "twist"
+        ]
+      },
+      {
+        "group": "Path Deform Axis",
+        "parameters": [
+          {
+            "parameter": "axis",
+            "label": "Axis"
+          },
+          "flip"
+        ]
+      }
+    ],
+    "chamfer": [
+      {
+        "group": "Chamfer",
+        "parameters": [
+          "amount",
+          "segments",
+          "depth",
+          "mitering",
+          "open"
+        ]
+      },
+      {
+        "group": "Limit Effect",
+        "parameters": [
+          "limitEffect",
+          {
+            "row": "Min Angle",
+            "parameters": [
+              "useMinAngle",
+              "minAngle"
+            ]
+          },
+          {
+            "row": "Max Angle",
+            "parameters": [
+              "useMaxAngle",
+              "maxAngle"
+            ]
+          }
+        ],
+        "enabled": {
+          "minAngle": {
+            "useMinAngle": true
+          },
+          "maxAngle": {
+            "useMaxAngle": true
+          }
+        }
+      },
+      {
+        "group": "Smoothing",
+        "parameters": [
+          "smooth",
+          "smoothThreshold"
+        ],
+        "enabled": {
+          "smoothThreshold": {
+            "smooth": true
+          }
+        }
+      }
+    ],
+    "loft": [
+      {
+        "group": "Capping",
+        "parameters": [
+          "capStart",
+          "capEnd",
+          {
+            "parameter": "capType",
+            "label": "Cap Type"
+          }
+        ]
+      },
+      {
+        "group": "Options",
+        "parameters": [
+          "shapeSteps",
+          "pathSteps",
+          "optimizeShapes",
+          "optimizePath",
+          "adaptivePath",
+          "contour",
+          "banking",
+          "constantCrossSection",
+          "linearInterpolation",
+          "flipNormals",
+          "quadSides"
+        ]
+      },
+      {
+        "group": "Smoothing",
+        "parameters": [
+          "smoothLength",
+          "smoothWidth"
+        ]
+      },
+      {
+        "group": "Mapping",
+        "parameters": [
+          "mapCoords",
+          "lengthRepeat",
+          "widthRepeat",
+          "normalize"
+        ]
+      },
+      {
+        "group": "Materials",
+        "parameters": [
+          "materialIds"
+        ]
+      }
+    ]
+  },
+  "create": {
+    "note": "Max's Create panel: the category buttons in order, each with the subcategories its list offers and, for each, the object types in the Object Type rollout's order (two columns, left to right). An empty list is a subcategory not built yet. Object types name @3js-studio/scene's primitives.",
+    "categories": [
+      {
+        "id": "geometry",
+        "label": "Geometry",
+        "subcategories": [
+          {
+            "label": "Standard Primitives",
+            "objects": [
+              "box",
+              "cone",
+              "sphere",
+              "geosphere",
+              "cylinder",
+              "tube",
+              "torus",
+              "pyramid",
+              "teapot",
+              "plane"
+            ]
+          },
+          {
+            "label": "Extended Primitives",
+            "objects": []
+          },
+          {
+            "label": "Compound Objects",
+            "objects": []
+          }
+        ]
+      },
+      {
+        "id": "shapes",
+        "label": "Shapes",
+        "subcategories": [
+          {
+            "label": "Splines",
+            "objects": [
+              "line",
+              "rectangle",
+              "circle",
+              "ellipse",
+              "arc",
+              "donut",
+              "ngon",
+              "star",
+              "text",
+              "helix",
+              "egg"
+            ]
+          },
+          {
+            "label": "Extended Splines",
+            "objects": [
+              "wrectangle",
+              "channel",
+              "angle",
+              "tee",
+              "wideflange"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "lights",
+        "label": "Lights",
+        "subcategories": [
+          {
+            "label": "Area",
+            "objects": [
+              "planeLight",
+              "discLight",
+              "sphereLight",
+              "domeLight"
+            ]
+          },
+          {
+            "label": "Standard",
+            "objects": [
+              "targetSpot",
+              "spotLight",
+              "targetDirect",
+              "directLight",
+              "omniLight"
+            ]
+          },
+          {
+            "label": "Photometric",
+            "objects": [
+              "iesLight"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "cameras",
+        "label": "Cameras",
+        "subcategories": [
+          {
+            "label": "Standard",
+            "objects": [
+              "physicalCamera"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "helpers",
+        "label": "Helpers",
+        "subcategories": [
+          {
+            "label": "Standard",
+            "objects": [
+              "dummy",
+              "point",
+              "grid"
+            ]
+          },
+          {
+            "label": "Atmospheric Apparatus",
+            "objects": [
+              "fogVolume"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "spacewarps",
+        "label": "Space Warps",
+        "subcategories": [
+          {
+            "label": "Forces",
+            "objects": []
+          }
+        ]
+      },
+      {
+        "id": "systems",
+        "label": "Systems",
+        "subcategories": [
+          {
+            "label": "Standard",
+            "objects": []
+          }
+        ]
+      }
+    ]
+  }
+}

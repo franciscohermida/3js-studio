@@ -1,0 +1,185 @@
+/* tslint:disable */
+/* eslint-disable */
+
+export class GpuRenderer {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * The GPU it runs on.
+     */
+    adapter(): string;
+    /**
+     * A renderer for `vrscene` and the files it names (as [`crate::Renderer`]'s constructor takes them), on
+     * the page's GPU. Fails without WebGPU, or when the scene is unsupported.
+     */
+    static create(vrscene: string, names: string[], sizes: Uint32Array, blob: Uint8Array, max_depth: number): Promise<GpuRenderer>;
+    height(): number;
+    /**
+     * Passes in the frame since it last started again.
+     */
+    passes(): number;
+    /**
+     * The frame so far, once the passes queued are done: linear RGBA, 4 floats a pixel, row by row from the
+     * top, exposure applied, straight alpha, the scene's pixel filter applied (a `Float32Array`). Await it
+     * before queuing more passes.
+     */
+    read(): Promise<any>;
+    /**
+     * The denoiser's guides so far: albedo then normal, 3 floats a pixel each, one after the other (a
+     * `Float32Array` of 6 floats a pixel).
+     */
+    read_guides(): Promise<any>;
+    /**
+     * Queues `passes` passes, one sample per pixel each; returns at once.
+     */
+    render(passes: number): void;
+    /**
+     * Starts the frame again.
+     */
+    reset(): void;
+    /**
+     * Moves the camera as [`crate::Renderer::set_camera`] does, and starts the frame again.
+     */
+    set_camera(transform: Float32Array, fov: number, shift_x: number, shift_y: number): void;
+    /**
+     * Renders at another size, the frame the same, from the start.
+     */
+    set_resolution(width: number, height: number): void;
+    /**
+     * What the scene uses that the GPU kernel doesn't do yet, one item a line; empty when it renders it.
+     */
+    static unsupported(vrscene: string, names: string[], sizes: Uint32Array, blob: Uint8Array): string;
+    /**
+     * What translating the scene warned about, one a line.
+     */
+    warnings(): string;
+    width(): number;
+}
+
+export class Renderer {
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * The scene's pixel filter as weights along one axis, to convolve the finished image with:
+     * `render_rows` samples each pixel over its own area (see `boa_ray_cpu::PixelKernel`).
+     */
+    filter_kernel(): Float32Array;
+    height(): number;
+    /**
+     * Part `part` of `parts` of the scene's light cache, as bytes for [`Renderer::set_light_cache`];
+     * undefined when the scene asks for no light cache. Every worker builds the same parts from the
+     * same scene: the paths are seeded by their index.
+     */
+    light_cache_part(part: number, parts: number): Uint8Array | undefined;
+    /**
+     * A renderer for `vrscene`, with the bitmaps it names (see [`unpack`]).
+     */
+    constructor(vrscene: string, names: string[], sizes: Uint32Array, blob: Uint8Array);
+    /**
+     * Rows `y0..y1` at `samples` per pixel with this pass's `seed`: `boa_ray_cpu::ROW_STRIDE` (17) floats
+     * per pixel, as `boa_ray_cpu::render_rows` lays them out: linear RGBA (straight alpha), albedo and
+     * normal for the denoiser, then the alpha's parts, to sum over passes before dividing.
+     */
+    render_rows(y0: number, y1: number, samples: number, seed: number, max_depth: number): Float32Array;
+    /**
+     * Moves the camera without touching the rest of the scene. `transform` is the camera's placement
+     * in the scene's own axes as a `.vrscene` writes it: its X, Y and Z axes, then its position (12
+     * numbers); it looks down its −Z with +Y up. `fov` is the horizontal field of view in radians;
+     * `shift_x`, `shift_y` move the frame by fractions of its width and height, positive right and
+     * up, so the subject moves left and down, as three's `setViewOffset(1, 1, x, -y, 1, 1)` does. 3ds Max's Lens Shift and V-Ray's `horizontal_offset` and
+     * `vertical_offset` have the opposite sign, and measure the vertical shift in frame widths.
+     */
+    set_camera(transform: Float32Array, fov: number, shift_x: number, shift_y: number): void;
+    /**
+     * Reads the light cache from all its parts (`sizes[i]` bytes each, one after another in
+     * `blob`); with none, renders without one.
+     */
+    set_light_cache(sizes: Uint32Array, blob: Uint8Array): void;
+    /**
+     * Renders at another size, for a coarse image while the view moves; the frame stays the same
+     * (the horizontal field of view is kept, so keep the aspect ratio too).
+     */
+    set_resolution(width: number, height: number): void;
+    /**
+     * Replaces the scene with an edited `vrscene`. Bitmaps sent here are added to (or replace) those
+     * already sent, so an edit that changes no bitmap sends none, and the others aren't decoded
+     * again; files the edited scene no longer names are dropped. The BVH is kept when the geometry is
+     * unchanged; returns whether it was rebuilt.
+     */
+    update(vrscene: string, names: string[], sizes: Uint32Array, blob: Uint8Array): boolean;
+    /**
+     * What the translation skipped or approximated, one warning per line.
+     */
+    warnings(): string;
+    width(): number;
+}
+
+export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
+
+export interface InitOutput {
+    readonly memory: WebAssembly.Memory;
+    readonly __wbg_gpurenderer_free: (a: number, b: number) => void;
+    readonly __wbg_renderer_free: (a: number, b: number) => void;
+    readonly gpurenderer_adapter: (a: number) => [number, number];
+    readonly gpurenderer_create: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => any;
+    readonly gpurenderer_height: (a: number) => number;
+    readonly gpurenderer_passes: (a: number) => number;
+    readonly gpurenderer_read: (a: number) => any;
+    readonly gpurenderer_read_guides: (a: number) => any;
+    readonly gpurenderer_render: (a: number, b: number) => [number, number];
+    readonly gpurenderer_reset: (a: number) => [number, number];
+    readonly gpurenderer_set_camera: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly gpurenderer_set_resolution: (a: number, b: number, c: number) => [number, number];
+    readonly gpurenderer_unsupported: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
+    readonly gpurenderer_warnings: (a: number) => [number, number];
+    readonly gpurenderer_width: (a: number) => number;
+    readonly renderer_filter_kernel: (a: number) => [number, number];
+    readonly renderer_height: (a: number) => number;
+    readonly renderer_light_cache_part: (a: number, b: number, c: number) => [number, number];
+    readonly renderer_new: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
+    readonly renderer_render_rows: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly renderer_set_camera: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly renderer_set_light_cache: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly renderer_set_resolution: (a: number, b: number, c: number) => void;
+    readonly renderer_update: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number];
+    readonly renderer_warnings: (a: number) => [number, number];
+    readonly renderer_width: (a: number) => number;
+    readonly wasm_bindgen_bf7fbd8429bf0e3b___convert__closures_____invoke___js_sys_b965f065c9dd74c8___Function_fn_wasm_bindgen_bf7fbd8429bf0e3b___JsValue_____wasm_bindgen_bf7fbd8429bf0e3b___sys__Undefined___js_sys_b965f065c9dd74c8___Function_fn_wasm_bindgen_bf7fbd8429bf0e3b___JsValue_____wasm_bindgen_bf7fbd8429bf0e3b___sys__Undefined_______true_: (a: number, b: number, c: any, d: any) => void;
+    readonly wasm_bindgen_bf7fbd8429bf0e3b___convert__closures_____invoke___wasm_bindgen_bf7fbd8429bf0e3b___JsValue__core_608f92abc48d28da___result__Result_____wasm_bindgen_bf7fbd8429bf0e3b___JsError___true_: (a: number, b: number, c: any) => [number, number];
+    readonly wasm_bindgen_bf7fbd8429bf0e3b___convert__closures_____invoke___wasm_bindgen_bf7fbd8429bf0e3b___sys__JsNullable_wgpu_9ce6d2b4f08e115c___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_608f92abc48d28da___result__Result_____wasm_bindgen_bf7fbd8429bf0e3b___JsError___true_: (a: number, b: number, c: any) => [number, number];
+    readonly wasm_bindgen_bf7fbd8429bf0e3b___convert__closures_____invoke___wasm_bindgen_bf7fbd8429bf0e3b___sys__JsNullable_wgpu_9ce6d2b4f08e115c___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_608f92abc48d28da___result__Result_____wasm_bindgen_bf7fbd8429bf0e3b___JsError___true__27: (a: number, b: number, c: any) => [number, number];
+    readonly wasm_bindgen_bf7fbd8429bf0e3b___convert__closures_____invoke___wasm_bindgen_bf7fbd8429bf0e3b___sys__JsNullable_wgpu_9ce6d2b4f08e115c___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_608f92abc48d28da___result__Result_____wasm_bindgen_bf7fbd8429bf0e3b___JsError___true__28: (a: number, b: number, c: any) => [number, number];
+    readonly wasm_bindgen_bf7fbd8429bf0e3b___convert__closures_____invoke___wasm_bindgen_bf7fbd8429bf0e3b___sys__JsNullable_wgpu_9ce6d2b4f08e115c___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_608f92abc48d28da___result__Result_____wasm_bindgen_bf7fbd8429bf0e3b___JsError___true__29: (a: number, b: number, c: any) => [number, number];
+    readonly __wbindgen_malloc: (a: number, b: number) => number;
+    readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
+    readonly __wbindgen_exn_store: (a: number) => void;
+    readonly __externref_table_alloc: () => number;
+    readonly __wbindgen_externrefs: WebAssembly.Table;
+    readonly __wbindgen_destroy_closure: (a: number, b: number) => void;
+    readonly __wbindgen_free: (a: number, b: number, c: number) => void;
+    readonly __externref_table_dealloc: (a: number) => void;
+    readonly __wbindgen_start: () => void;
+}
+
+export type SyncInitInput = BufferSource | WebAssembly.Module;
+
+/**
+ * Instantiates the given `module`, which can either be bytes or
+ * a precompiled `WebAssembly.Module`.
+ *
+ * @param {{ module: SyncInitInput }} module - Passing `SyncInitInput` directly is deprecated.
+ *
+ * @returns {InitOutput}
+ */
+export function initSync(module: { module: SyncInitInput } | SyncInitInput): InitOutput;
+
+/**
+ * If `module_or_path` is {RequestInfo} or {URL}, makes a request and
+ * for everything else, calls `WebAssembly.instantiate` directly.
+ *
+ * @param {{ module_or_path: InitInput | Promise<InitInput> }} module_or_path - Passing `InitInput` directly is deprecated.
+ *
+ * @returns {Promise<InitOutput>}
+ */
+export default function __wbg_init (module_or_path?: { module_or_path: InitInput | Promise<InitInput> } | InitInput | Promise<InitInput>): Promise<InitOutput>;

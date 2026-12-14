@@ -1,0 +1,23 @@
+{
+  "name": "@3js-studio/script",
+  "license": "MIT OR Apache-2.0",
+  "private": true,
+  "type": "module",
+  "description": "The studio's scripting API and its MCP tools: objects and handles over the scene document, Max's axes, no three.js.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./tools": "./src/tools.ts",
+    "./checked": "./src/checked.ts"
+  },
+  "scripts": {
+    "type-check": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@3js-studio/scene": "workspace:*",
+    "@open-formats/three-modifiers": "workspace:*",
+    "@3js-studio/behaviour": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "catalog:"
+  }
+}

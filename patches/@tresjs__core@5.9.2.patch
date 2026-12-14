@@ -1,0 +1,42 @@
+diff --git a/dist/tres.js b/dist/tres.js
+index 43e327457889edff92f57dbc0107a6420dd949f5..ce746f1eeb2f60904a647eec340d4ef3c3d3bcc2 100644
+--- a/dist/tres.js
++++ b/dist/tres.js	
+@@ -1264,6 +1264,7 @@ const nodeOps = ({ context, options = { primitivePrefix: "" } }) => {
+ 	* @param node – the node root to remove
+ 	* @param dispose – the disposal type
+ 	*/
++	let reattaching = false;
+ 	function remove(node, dispose) {
+ 		if (!node) return;
+ 		if (isTextNode(node) || isCommentNode(node)) {
+@@ -1284,6 +1285,7 @@ const nodeOps = ({ context, options = { primitivePrefix: "" } }) => {
+ 		if (shouldDispose) {
+ 			if (node.children) [...node.children].forEach((child) => remove(child, dispose));
+ 		}
++		if (!reattaching) for (const [key, value] of Object.entries(node.__tres?.memoizedProps ?? {})) if (isSupportedPointerEvent(key) && isFunction(value)) node.removeEventListener(pointerEventsMapVueToThree[key], value);
+ 		doRemoveDetach(node, context);
+ 		doRemoveDeregister(node, context);
+ 		if (shouldDispose && !isScene(node)) {
+@@ -1301,7 +1303,9 @@ const nodeOps = ({ context, options = { primitivePrefix: "" } }) => {
+ 		if (node.__tres) node.__tres.memoizedProps[prop] = nextValue;
+ 		if (prop === "attach") {
+ 			const maybeParent = node.__tres?.parent || node.parent;
++			reattaching = true;
+ 			remove(node);
++			reattaching = false;
+ 			prepareTresInstance(node, { attach: nextValue }, context);
+ 			if (maybeParent) insert(node, maybeParent);
+ 			return;
+@@ -1311,7 +1315,10 @@ const nodeOps = ({ context, options = { primitivePrefix: "" } }) => {
+ 			node.__tres.dispose = nextValue;
+ 			return;
+ 		}
+-		if (isSupportedPointerEvent(prop) && isFunction(nextValue)) node.addEventListener(pointerEventsMapVueToThree[prop], nextValue);
++		if (isSupportedPointerEvent(prop)) {
++			if (isFunction(prevValue)) node.removeEventListener(pointerEventsMapVueToThree[prop], prevValue);
++			if (isFunction(nextValue)) node.addEventListener(pointerEventsMapVueToThree[prop], nextValue);
++		}
+ 		let finalKey = camel(key);
+ 		let target = root?.[finalKey];
+ 		if (key === "args") {

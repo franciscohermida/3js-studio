@@ -1,0 +1,710 @@
+{
+  "actions": [
+    {
+      "id": "file.new",
+      "label": "New",
+      "description": "Start an empty scene."
+    },
+    {
+      "id": "file.summaryInfo",
+      "label": "Summary Info...",
+      "description": "What the scene weighs as saved, what each part of the file holds, and each object's share: what it keeps in the file (a stored mesh weighs most) and what it draws."
+    },
+    {
+      "id": "file.recover",
+      "label": "Recover Scene...",
+      "description": "The scenes autosave keeps, one a tab, newest first: open one in this tab."
+    },
+    {
+      "id": "file.open",
+      "label": "Open",
+      "description": "Open a 3js Studio scene (.3js) or a 3ds Max file (.max)."
+    },
+    {
+      "id": "file.save",
+      "label": "Save",
+      "description": "Save the scene as a .3js file."
+    },
+    {
+      "id": "file.saveAs",
+      "label": "Save As",
+      "description": "Save the scene as a new .3js file."
+    },
+    {
+      "id": "file.merge",
+      "label": "Merge...",
+      "description": "Bring a .max or .3js scene into this one."
+    },
+    {
+      "id": "file.exportMaxScript",
+      "label": "Export MAXScript...",
+      "description": "A script that rebuilds this scene in 3ds Max, with live objects and modifiers."
+    },
+    {
+      "id": "file.projectFolder",
+      "label": "Set Project Folder",
+      "description": "Choose the folder on this computer where a scene's maps are found by name."
+    },
+    {
+      "id": "file.exportGlb",
+      "label": "Export glTF (.glb)",
+      "description": "Export the scene as .glb, every modifier stack evaluated."
+    },
+    {
+      "id": "edit.undo",
+      "label": "Undo",
+      "description": "Undo the last scene operation."
+    },
+    {
+      "id": "edit.redo",
+      "label": "Redo",
+      "description": "Redo the last undone scene operation."
+    },
+    {
+      "id": "edit.delete",
+      "label": "Delete",
+      "description": "Delete the selected objects."
+    },
+    {
+      "id": "edit.clone",
+      "label": "Clone",
+      "description": "Clone the selection in place: Copy, Instance or Reference."
+    },
+    {
+      "id": "edit.copyObjects",
+      "label": "Copy Objects",
+      "description": "Copy the selected objects, with what they need, for Paste Objects in any studio tab on this computer (at a polygon or edge level, Ctrl+Shift+C chamfers, as in Max)."
+    },
+    {
+      "id": "notes.toggle",
+      "label": "Show Notes",
+      "description": "The notes drawn on the scene, shown in the views or not (the Notes tab has them either way)."
+    },
+    {
+      "id": "edit.pasteObjects",
+      "label": "Paste Objects",
+      "description": "Paste the objects last copied, in this tab or another, where they stood."
+    },
+    {
+      "id": "selection.byName",
+      "label": "Select by Name",
+      "description": "Select objects from the scene by name."
+    },
+    {
+      "id": "selection.all",
+      "label": "Select All"
+    },
+    {
+      "id": "selection.none",
+      "label": "Select None"
+    },
+    {
+      "id": "selection.invert",
+      "label": "Select Invert"
+    },
+    {
+      "id": "viewport.zoomExtents",
+      "label": "Zoom Extents Selected",
+      "description": "Frame the selection in the active viewport, or everything when nothing is selected."
+    },
+    {
+      "id": "viewport.zoomExtentsEverything",
+      "label": "Zoom Extents",
+      "description": "Frame everything in the active viewport."
+    },
+    {
+      "id": "viewport.zoomExtentsAll",
+      "label": "Zoom Extents All",
+      "description": "Frame everything in every viewport."
+    },
+    {
+      "id": "viewport.maximize",
+      "label": "Maximize Viewport Toggle"
+    },
+    {
+      "id": "viewport.view.top",
+      "label": "Top View"
+    },
+    {
+      "id": "viewport.view.bottom",
+      "label": "Bottom View"
+    },
+    {
+      "id": "viewport.view.front",
+      "label": "Front View"
+    },
+    {
+      "id": "viewport.view.back",
+      "label": "Back View"
+    },
+    {
+      "id": "viewport.view.left",
+      "label": "Left View"
+    },
+    {
+      "id": "viewport.view.right",
+      "label": "Right View"
+    },
+    {
+      "id": "viewport.view.perspective",
+      "label": "Perspective View"
+    },
+    {
+      "id": "viewport.view.orthographic",
+      "label": "Orthographic View",
+      "description": "A free orthographic view; orbiting an axis view turns it into one."
+    },
+    {
+      "id": "viewport.wireframe",
+      "label": "Wireframe / Shaded Toggle"
+    },
+    {
+      "id": "viewport.edgedFaces",
+      "label": "Edged Faces Toggle"
+    },
+    {
+      "id": "viewport.grid",
+      "label": "Show Grid Toggle"
+    },
+    {
+      "id": "viewport.brackets",
+      "label": "Selection Brackets Toggle"
+    },
+    {
+      "id": "tool.select",
+      "label": "Select Object",
+      "description": "Clicks and drags select; no gizmo."
+    },
+    {
+      "id": "tool.move",
+      "label": "Select and Move"
+    },
+    {
+      "id": "tool.rotate",
+      "label": "Select and Rotate"
+    },
+    {
+      "id": "tool.scale",
+      "label": "Select and Uniform Scale"
+    },
+    {
+      "id": "viewport.mode.pan",
+      "label": "Pan View",
+      "description": "Left-drag pans until a right click or Esc."
+    },
+    {
+      "id": "viewport.mode.orbit",
+      "label": "Orbit",
+      "description": "Left-drag orbits until a right click or Esc."
+    },
+    {
+      "id": "viewport.mode.zoom",
+      "label": "Zoom",
+      "description": "Left-drag zooms until a right click or Esc."
+    },
+    {
+      "id": "viewport.mode.exit",
+      "label": "Cancel",
+      "description": "Ends a navigation mode."
+    },
+    {
+      "id": "modifier.remove",
+      "label": "Remove Modifier from the Stack"
+    },
+    {
+      "id": "group.group",
+      "label": "Group",
+      "description": "Group the selection under a new group head."
+    },
+    {
+      "id": "group.ungroup",
+      "label": "Ungroup",
+      "description": "Take apart the selected groups, one level."
+    },
+    {
+      "id": "group.open",
+      "label": "Open",
+      "description": "Open the selected groups so their members can be picked one by one."
+    },
+    {
+      "id": "group.close",
+      "label": "Close",
+      "description": "Close the open group the selection is in."
+    },
+    {
+      "id": "group.detach",
+      "label": "Detach",
+      "description": "Take the selected members out of their group."
+    },
+    {
+      "id": "group.explode",
+      "label": "Explode",
+      "description": "Take apart the selected groups and every group inside them."
+    },
+    {
+      "id": "display.hideSelection",
+      "label": "Hide Selection"
+    },
+    {
+      "id": "display.unhideAll",
+      "label": "Unhide All"
+    },
+    {
+      "id": "display.freezeSelection",
+      "label": "Freeze Selection"
+    },
+    {
+      "id": "display.unfreezeAll",
+      "label": "Unfreeze All"
+    },
+    {
+      "id": "display.isolate",
+      "label": "Isolate Selection",
+      "description": "Show only the selection until isolation is ended."
+    },
+    {
+      "id": "display.seeThrough",
+      "label": "See-Through",
+      "description": "Draw the selected objects semi-transparent in the views (X-Ray), or opaque again."
+    },
+    {
+      "id": "panel.sceneExplorer",
+      "label": "Scene Explorer",
+      "description": "Show or hide the Scene Explorer."
+    },
+    {
+      "id": "tool.link",
+      "label": "Select and Link",
+      "description": "Link objects to a parent by dragging from the child onto the parent."
+    },
+    {
+      "id": "hierarchy.unlink",
+      "label": "Unlink Selection"
+    },
+    {
+      "id": "pivot.affectPivotOnly",
+      "label": "Affect Pivot Only",
+      "description": "Move and turn the pivot alone, the object and its children staying where they are; again to stop (Insert, as in Max)."
+    },
+    {
+      "id": "pivot.centerToObject",
+      "label": "Center to Object",
+      "description": "Move the pivot to the centre of the object's box."
+    },
+    {
+      "id": "pivot.alignToWorld",
+      "label": "Align to World",
+      "description": "Turn the pivot to the world's axes."
+    },
+    {
+      "id": "pivot.reset",
+      "label": "Reset Pivot"
+    },
+    {
+      "id": "snaps.toggle",
+      "label": "Snaps Toggle",
+      "description": "Snap to the grid, vertices and pivots while moving and creating."
+    },
+    {
+      "id": "snaps.angle",
+      "label": "Angle Snap Toggle",
+      "description": "Rotate in 5° steps."
+    },
+    {
+      "id": "snaps.percent",
+      "label": "Percent Snap Toggle",
+      "description": "Scale in 10% steps."
+    },
+    {
+      "id": "snaps.cycleMode",
+      "label": "Cycle Snap Mode",
+      "description": "2D, 2.5D, 3D snap."
+    },
+    {
+      "id": "constrain.x",
+      "label": "Constrain to X"
+    },
+    {
+      "id": "constrain.y",
+      "label": "Constrain to Y"
+    },
+    {
+      "id": "constrain.z",
+      "label": "Constrain to Z"
+    },
+    {
+      "id": "constrain.planes",
+      "label": "Cycle Plane Constraints",
+      "description": "XY, YZ, ZX."
+    },
+    {
+      "id": "gizmo.smaller",
+      "label": "Transform Gizmo Size Down"
+    },
+    {
+      "id": "gizmo.bigger",
+      "label": "Transform Gizmo Size Up"
+    },
+    {
+      "id": "display.hideUnselected",
+      "label": "Hide Unselected"
+    },
+    {
+      "id": "convert.editableSpline",
+      "label": "Convert to Editable Spline",
+      "description": "Keep a shape as splines to edit by hand: its stack collapses into them."
+    },
+    {
+      "id": "convert.editablePoly",
+      "label": "Convert to Editable Poly",
+      "description": "Make the object an editable mesh of polygons: its stack collapses into it."
+    },
+    {
+      "id": "render.setup",
+      "label": "Render Setup...",
+      "description": "What to render, at what size, with which renderer."
+    },
+    {
+      "id": "render.production",
+      "label": "Render",
+      "description": "Render the active perspective view with boa-ray into the Rendered Frame Window."
+    },
+    { "id": "tool.uvEditor", "label": "UV Editor...", "description": "An Editable Poly's UVs, to lay out and move by hand." },
+    { "id": "tool.lightLister", "label": "Light Lister...", "description": "Every light in the scene in one table." },
+    { "id": "view.safeFrame", "label": "Show Safe Frame", "description": "The render's frame in every view." },
+    { "id": "gizmo.style", "label": "Use three.js Gizmo", "description": "Swap the transform gizmo between 3ds Max's (the default) and three.js's TransformControls, to compare them." },
+    { "id": "view.background", "label": "Viewport Background...", "description": "An image behind the active view, kept with its camera (one is made where the view looks from if it has none): a concept painting to model against, the camera's frame taking its shape." },
+    { "id": "render.bakeLight", "label": "Bake Lighting", "description": "Bakes the light the selected objects receive into one lightmap on map channel 2 (unwrap them together for baking first): the bounce off other surfaces, gathered from a grid of light probes, with the lights' direct light left live. The quick preview baker." },
+    { "id": "render.bakeMaterial", "label": "Bake Material to Textures", "description": "Bakes the selected objects' materials into base colour, roughness and metalness images on map channel 2 (unwrap them together for baking first), and gives them a new material of those bitmaps." },
+    { "id": "grid.activate", "label": "Activate Grid", "description": "Makes the selected Grid helper the plane every view builds on, in place of the home grid (Max's Activate Grid Object): creating objects, drawing lines and notes land on it." },
+    { "id": "grid.home", "label": "Activate Home Grid", "description": "Goes back to the home grid: each view's own plane through the origin." },
+    { "id": "grid.alignToView", "label": "Align Grid to View", "description": "Turns the active grid to face the active view, through the point the view orbits about." },
+    { "id": "render.bake", "label": "Bake…", "description": "The Bake window (Max's Render To Texture): the selected objects baked with a recipe, a built-in one (lightmap, all light, Complete, ambient occlusion in a texture or per vertex, material to textures) or the scene's own, unwrapped together for baking first when they need it. See the result in a view's shading menu." },
+    { "id": "render.clearBake", "label": "Clear Bakes", "description": "Takes everything baked off the selected objects: lightmap, occlusion, Complete." },
+    { "id": "view.showBakedLight", "label": "Show Baked Lighting", "description": "Draws objects' baked lightmaps in the views, or hides them to compare with live light." },
+    { "id": "render.unwrapForBaking", "label": "Unwrap Selection for Baking", "description": "Lays the selected objects out together into one atlas at one density, on map channel 2 beside their texturing UVs: an Unwrap UVW on each, as a lightmap or a bake reads them." },
+    { "id": "customize.spaceMouse", "label": "3D Mouse...", "description": "A 3Dconnexion SpaceNavigator or SpaceMouse moving the active viewport: connect it, Camera or Object navigation, speed, smoothing, inverted axes and its buttons." },
+    { "id": "customize.unitsSetup", "label": "Units Setup...", "description": "The scene's System Unit (what one unit is, saved with it) and your Display Unit (how lengths are shown and typed)." },
+    { "id": "hosts.setPieces", "label": "Set Pieces and Assets...", "description": "A host app's set pieces, assets and generators: open one, edit it, save it back (an asset also as a new version)." },
+    { "id": "script.listener", "label": "Script Listener", "description": "Run scripts with the studio's API; Macro Recorder prints what you do." },
+    { "id": "anim.play", "label": "Play Animation", "description": "Play or stop the animation." },
+    { "id": "anim.autoKey", "label": "Auto Key", "description": "While on, edits make keys at the current frame." },
+    { "id": "anim.setKey", "label": "Set Key", "description": "Key what is selected at the current frame." },
+    { "id": "anim.nextFrame", "label": "Next Frame" },
+    { "id": "anim.previousFrame", "label": "Previous Frame" },
+    { "id": "anim.start", "label": "Go to Start" },
+    { "id": "anim.end", "label": "Go to End" },
+    { "id": "anim.nextKey", "label": "Next Key" },
+    { "id": "anim.previousKey", "label": "Previous Key" },
+    {
+      "id": "render.compare",
+      "label": "Compare Renderers",
+      "description": "Open the page comparing the renderers on this computer."
+    },
+    {
+      "id": "render.activeShadeInView",
+      "label": "ActiveShade in Viewport",
+      "description": "Trace the active perspective view with the assigned renderer, keeping its gizmo and selection on top."
+    },
+    {
+      "id": "render.activeShade",
+      "label": "ActiveShade",
+      "description": "Render interactively: the image refines while you move the view and edit the scene."
+    },
+    {
+      "id": "render.window",
+      "label": "Rendered Frame Window",
+      "description": "Show or hide the Rendered Frame Window."
+    },
+    {
+      "id": "subObject.level1",
+      "label": "Sub-object Level 1",
+      "description": "Enter the selected stack row's level 1 (Editable Poly: Vertex, Edge, Border, Polygon, Element); again to leave it."
+    },
+    {
+      "id": "subObject.level2",
+      "label": "Sub-object Level 2",
+      "description": "Enter the selected stack row's level 2 (Editable Poly: Vertex, Edge, Border, Polygon, Element); again to leave it."
+    },
+    {
+      "id": "subObject.level3",
+      "label": "Sub-object Level 3",
+      "description": "Enter the selected stack row's level 3 (Editable Poly: Vertex, Edge, Border, Polygon, Element); again to leave it."
+    },
+    {
+      "id": "subObject.level4",
+      "label": "Sub-object Level 4",
+      "description": "Enter the selected stack row's level 4 (Editable Poly: Vertex, Edge, Border, Polygon, Element); again to leave it."
+    },
+    {
+      "id": "subObject.level5",
+      "label": "Sub-object Level 5",
+      "description": "Enter the selected stack row's level 5 (Editable Poly: Vertex, Edge, Border, Polygon, Element); again to leave it."
+    },
+    {
+      "id": "graph.curveEditor",
+      "label": "Track View - Curve Editor",
+      "description": "Open or close the Curve Editor: the selected objects' animation as curves, their keys moved, their tangents and out-of-range types set."
+    },
+    {
+      "id": "graph.geometryGraph",
+      "label": "Geometry Graph Editor",
+      "description": "Open or close the Geometry Graph Editor: the selected graph object's operators, wired as Houdini's and Blender's nodes are, with their settings, flags and what each makes."
+    },
+    {
+      "id": "material.editor",
+      "label": "Slate Material Editor",
+      "description": "Open or close the Slate Material Editor: make materials and maps, wire them, assign them."
+    },
+    {
+      "id": "view.camera",
+      "label": "Camera View",
+      "description": "Look through the selected camera (else the scene's first) in the active view."
+    },
+    {
+      "id": "camera.fromView",
+      "label": "Create Camera From View",
+      "description": "Make a Physical Camera where the active perspective view looks from, and look through it."
+    },
+    {
+      "id": "subObject.toggle",
+      "label": "Sub-object Toggle",
+      "description": "Leave the sub-object level in use, or go back to the last one used on the selected stack row."
+    },
+    {
+      "id": "selection.windowCrossing",
+      "label": "Window/Crossing",
+      "description": "Switch region selection between Window (only what lies wholly inside) and Crossing (whatever the region touches)."
+    },
+    {
+      "id": "selection.lock",
+      "label": "Selection Lock Toggle",
+      "description": "Lock the selection, so a click in the views can't change it."
+    },
+    {
+      "id": "snaps.settings",
+      "label": "Grid and Snap Settings",
+      "description": "Open the Grid and Snap Settings window: what to snap to and how."
+    },
+    {
+      "id": "snaps.useAxisConstraints",
+      "label": "Snaps Use Axis Constraints Toggle",
+      "description": "Keep snapping to the axis or plane being dragged, or let a snap go anywhere."
+    },
+    {
+      "id": "snaps.frozen",
+      "label": "Snap To Frozen Objects Toggle",
+      "description": "Let snaps land on frozen objects too."
+    },
+    {
+      "id": "poly.grow",
+      "label": "Grow",
+      "description": "Editable Poly: add everything sharing a vertex with the selection at the level in use."
+    },
+    {
+      "id": "poly.shrink",
+      "label": "Shrink",
+      "description": "Editable Poly: take away the selection's outer row."
+    },
+    {
+      "id": "poly.loop",
+      "label": "Loop",
+      "description": "Editable Poly: extend the picked edges end to end around the mesh."
+    },
+    {
+      "id": "poly.ring",
+      "label": "Ring",
+      "description": "Editable Poly: add the edges parallel to the picked ones, across quads."
+    },
+    {
+      "id": "poly.remove",
+      "label": "Remove",
+      "description": "Editable Poly: remove the picked vertices or edges and join what was around them."
+    },
+    {
+      "id": "poly.removeClean",
+      "label": "Clean Remove",
+      "description": "Editable Poly: remove the picked edges and the vertices they leave between two edges, so what is left stays planar (Max's Ctrl+Remove)."
+    },
+    {
+      "id": "poly.break",
+      "label": "Break",
+      "description": "Editable Poly: give each polygon at the picked vertices its own copy of them."
+    },
+    {
+      "id": "poly.split",
+      "label": "Split",
+      "description": "Editable Poly: cut the mesh open along the picked edges."
+    },
+    {
+      "id": "poly.insertVertex",
+      "label": "Insert Vertex",
+      "description": "Editable Poly: click on an edge or a polygon to add a vertex there."
+    },
+    {
+      "id": "poly.extrude",
+      "label": "Extrude",
+      "description": "Editable Poly: extrude the picked parts."
+    },
+    {
+      "id": "poly.weld",
+      "label": "Weld",
+      "description": "Editable Poly: weld the picked vertices or edges within the threshold."
+    },
+    {
+      "id": "poly.chamfer",
+      "label": "Chamfer",
+      "description": "Editable Poly: chamfer the picked vertices or edges."
+    },
+    {
+      "id": "poly.targetWeld",
+      "label": "Target Weld",
+      "description": "Editable Poly: weld a vertex or edge onto another by clicking both."
+    },
+    {
+      "id": "poly.bridge",
+      "label": "Bridge",
+      "description": "Editable Poly: join two picked borders, edges or polygons with new polygons."
+    },
+    {
+      "id": "poly.connect",
+      "label": "Connect",
+      "description": "Editable Poly: add edges between the picked edges, or between the picked vertices."
+    },
+    {
+      "id": "poly.cap",
+      "label": "Cap",
+      "description": "Editable Poly: close the picked borders with a polygon."
+    },
+    {
+      "id": "poly.outline",
+      "label": "Outline",
+      "description": "Editable Poly: grow or shrink the picked polygons' outer edges."
+    },
+    {
+      "id": "poly.bevel",
+      "label": "Bevel",
+      "description": "Editable Poly: extrude the picked polygons and outline them."
+    },
+    {
+      "id": "poly.inset",
+      "label": "Inset",
+      "description": "Editable Poly: make polygons inside the picked ones."
+    },
+    {
+      "id": "poly.flip",
+      "label": "Flip",
+      "description": "Editable Poly: turn the picked polygons over."
+    },
+    {
+      "id": "poly.hinge",
+      "label": "Hinge From Edge",
+      "description": "Editable Poly: turn the picked polygons about an edge, making polygons along the turn."
+    },
+    {
+      "id": "poly.delete",
+      "label": "Delete",
+      "description": "Editable Poly: delete the picked parts."
+    },
+    {
+      "id": "poly.collapse",
+      "label": "Collapse",
+      "description": "Editable Poly: collapse the picked parts into one vertex each."
+    },
+    {
+      "id": "poly.detach",
+      "label": "Detach",
+      "description": "Editable Poly: make the picked polygons an object of their own."
+    },
+    {
+      "id": "poly.makePlanar",
+      "label": "Make Planar",
+      "description": "Editable Poly: flatten the picked parts onto one plane."
+    },
+    {
+      "id": "poly.meshSmooth",
+      "label": "MSmooth",
+      "description": "Editable Poly: smooth the picked polygons."
+    },
+    {
+      "id": "poly.attach",
+      "label": "Attach",
+      "description": "Editable Poly: click another object to join its mesh to this one."
+    },
+    {
+      "id": "poly.cut",
+      "label": "Cut",
+      "description": "Editable Poly: click points across the surface; a right click cuts through them."
+    },
+    {
+      "id": "poly.slice",
+      "label": "QuickSlice",
+      "description": "Editable Poly: two clicks in a view slice what is picked along the line between them."
+    },
+    {
+      "id": "poly.tessellate",
+      "label": "Tessellate",
+      "description": "Editable Poly: subdivide the picked polygons."
+    },
+    {
+      "id": "tool.mirror",
+      "label": "Mirror",
+      "description": "Mirror the selection across an axis, or make a mirrored copy."
+    },
+    {
+      "id": "tool.align",
+      "label": "Align",
+      "description": "Line the selection up with an object you click: positions, orientations and scale."
+    },
+    {
+      "id": "tool.array",
+      "label": "Array",
+      "description": "Make copies of the selection in rows, moving, turning and scaling each step."
+    },
+    {
+      "id": "transform.typeIn",
+      "label": "Transform Type-In",
+      "description": "Type exact values for the move, rotation or scale in use."
+    },
+    {
+      "id": "edit.objectProperties",
+      "label": "Object Properties...",
+      "description": "How the selected objects show in the views and in renders: See-Through, Display as Box, Renderable, Cast Shadows and the rest."
+    },
+    {
+      "id": "edit.boaRayProperties",
+      "label": "boa-ray Properties...",
+      "description": "The renderer's object properties for the selection (V-Ray's, which boa-ray reads): GI, visibility to reflections and refractions, and matte."
+    },
+    {
+      "id": "poly.ignoreBackfacing",
+      "label": "Ignore Backfacing in Selections",
+      "description": "Editable Poly: take only parts on surfaces facing the view."
+    },
+    {
+      "id": "poly.softSelection",
+      "label": "Use Soft Selection",
+      "description": "Editable Poly: moving picked parts also moves the parts near them, by the falloff."
+    },
+    {
+      "id": "poly.editSoftSelection",
+      "label": "Edit Soft Selection Mode",
+      "description": "Editable Poly: drag up and down in a view to change Falloff; a click moves on to Pinch, then Bubble; a right click ends it. No key by default, as in Max."
+    },
+    {
+      "id": "poly.repeatLast",
+      "label": "Repeat Last Operation",
+      "description": "Editable Poly: run the last operation again on what is picked now."
+    },
+    {
+      "id": "selection.cycleRegion",
+      "label": "Cycle Selection Method",
+      "description": "Switch the region's shape: Rectangular, Circular, Lasso, Paint."
+    },
+    {
+      "id": "snaps.cycleActive",
+      "label": "Cycle Active Snap Type",
+      "description": "When several snaps are under the cursor, take the next one."
+    }
+  ]
+}

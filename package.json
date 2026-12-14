@@ -1,0 +1,21 @@
+{
+  "name": "3js-studio",
+  "license": "MIT OR Apache-2.0",
+  "private": true,
+  "type": "module",
+  "description": "A browser 3D editor on three.js that works the way 3ds Max does",
+  "packageManager": "pnpm@11.1.2",
+  "engines": {
+    "node": ">=24.22.1"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @3js-studio/app dev",
+    "build": "pnpm --filter @3js-studio/app build",
+    "type-check": "pnpm -r --parallel run type-check"
+  },
+  "devDependencies": {
+    "typescript": "catalog:",
+    "vite": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

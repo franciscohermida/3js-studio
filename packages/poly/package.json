@@ -1,0 +1,19 @@
+{
+  "name": "@3js-studio/poly",
+  "license": "MIT OR Apache-2.0",
+  "private": true,
+  "type": "module",
+  "description": "Editable Poly's mesh as data: open-formats' OFM1 bytes to and from the scene's PolyMesh, the topology the sub-object levels need (Max's edge numbering, borders, elements), and the Selection rollout's tools (Grow, Shrink, Loop, Ring, converting between levels, soft selection's falloff). Free of three.js and of any UI, so it runs anywhere and tests in Node",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "type-check": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@3js-studio/scene": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "catalog:"
+  }
+}

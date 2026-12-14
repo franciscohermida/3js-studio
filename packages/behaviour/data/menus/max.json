@@ -1,0 +1,142 @@
+{
+  "profile": "max",
+  "note": "The menu bar, menu by menu, as action ids in Max's order; \"-\" is a separator. Items for actions not built yet are left out until they are.",
+  "menus": [
+    {
+      "label": "File",
+      "items": [
+        "file.new",
+        "file.open",
+        "file.merge",
+        "hosts.setPieces",
+        "-",
+        "file.save",
+        "file.saveAs",
+        "file.recover",
+        "file.summaryInfo",
+        "-",
+        "file.projectFolder",
+        "-",
+        "file.exportGlb",
+        "file.exportMaxScript"
+      ]
+    },
+    {
+      "label": "Edit",
+      "items": [
+        "edit.undo",
+        "edit.redo",
+        "-",
+        "edit.delete",
+        "edit.clone",
+        "edit.copyObjects",
+        "edit.pasteObjects",
+        "-",
+        "selection.all",
+        "selection.none",
+        "selection.invert",
+        "selection.byName",
+        "-",
+        "transform.typeIn",
+        "-",
+        "edit.objectProperties"
+      ]
+    },
+    {
+      "label": "Tools",
+      "items": [
+        "tool.mirror",
+        "tool.array",
+        "tool.align",
+        "tool.lightLister",
+        "tool.uvEditor",
+        "-",
+        "display.isolate",
+        "-",
+        "panel.sceneExplorer",
+        "-",
+        "grid.activate",
+        "grid.home",
+        "grid.alignToView",
+        "-",
+        "snaps.settings"
+      ]
+    },
+    {
+      "label": "Group",
+      "items": [
+        "group.group",
+        "group.ungroup",
+        "group.open",
+        "group.close",
+        "group.detach",
+        "group.explode"
+      ]
+    },
+    {
+      "label": "Display",
+      "items": [
+        "display.hideSelection",
+        "display.unhideAll",
+        "-",
+        "display.freezeSelection",
+        "display.unfreezeAll",
+        "-",
+        "notes.toggle"
+      ]
+    },
+    {
+      "label": "Animation",
+      "items": [
+        "anim.setKey",
+        "anim.autoKey",
+        "-",
+        "anim.play",
+        "anim.start",
+        "anim.end",
+        "anim.previousKey",
+        "anim.nextKey"
+      ]
+    },
+    {
+      "label": "Graph Editors",
+      "items": [
+        "graph.curveEditor",
+        "graph.geometryGraph"
+      ]
+    },
+    {
+      "label": "Customize",
+      "items": [
+        "customize.unitsSetup",
+        "customize.spaceMouse",
+        "-",
+        "gizmo.style"
+      ]
+    },
+    {
+      "label": "Scripting",
+      "items": [
+        "script.listener"
+      ]
+    },
+    {
+      "label": "Rendering",
+      "items": [
+        "render.setup",
+        "render.production",
+        "render.activeShade",
+        "render.activeShadeInView",
+        "-",
+        "render.window",
+        "-",
+        "render.bake",
+        "render.unwrapForBaking",
+        "render.clearBake",
+        "view.showBakedLight",
+        "-",
+        "material.editor"
+      ]
+    }
+  ]
+}

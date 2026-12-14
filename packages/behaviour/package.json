@@ -1,0 +1,17 @@
+{
+  "name": "@3js-studio/behaviour",
+  "license": "MIT OR Apache-2.0",
+  "private": true,
+  "type": "module",
+  "description": "What an editor's keys, mouse gestures and menus do, as data: one set of actions, a keymap per profile",
+  "exports": {
+    ".": "./src/index.ts",
+    "./data/*": "./data/*"
+  },
+  "scripts": {
+    "type-check": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "catalog:"
+  }
+}

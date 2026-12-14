@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <title>3js Studio</title>
+    <meta name="description" content="A three.js based 3D editor in your browser: modifiers, materials, a path tracer, and scenes you edit together from a link." />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://3js.studio/" />
+    <meta property="og:site_name" content="3js Studio" />
+    <meta property="og:title" content="3js Studio" />
+    <meta property="og:description" content="A three.js based 3D editor in your browser: modifiers, materials, a path tracer, and scenes you edit together from a link." />
+    <meta property="og:image" content="https://3js.studio/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="3js Studio: a teapot on a checkered box in the viewport, beside its path-traced render" />
+    <meta name="twitter:card" content="summary_large_image" />
+  </head>
+  <body>
+    <div id="app"></div>
+    <!-- The reload a code change asks for, as a graph of its own: a module of the app that doesn't parse (a half-saved
+         edit) stops the whole app's graph from loading, this listener with it, and the tab never took the fix. -->
+    <script type="module" src="/src/lib/reloadOnChange.ts"></script>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

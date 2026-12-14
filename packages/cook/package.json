@@ -1,0 +1,35 @@
+{
+  "name": "@3js-studio/cook",
+  "version": "0.2.34",
+  "license": "MIT OR Apache-2.0",
+  "private": true,
+  "type": "module",
+  "description": "A 3js Studio scene document cooked to three.js geometry, with no editor in it: what a game or app ships to draw an asset the studio edits, the same way the studio draws it. Runs in a browser and in Node, synchronously once the modifier engine is loaded",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "type-check": "tsc --noEmit",
+    "check": "vpx ./scripts/check-cook.ts",
+    "release": "vpx ./scripts/release.ts"
+  },
+  "dependencies": {
+    "@3js-studio/scene": "workspace:*",
+    "@3js-studio/script": "workspace:*",
+    "@3js-studio/poly": "workspace:*"
+  },
+  "peerDependencies": {
+    "@open-formats/geo": ">=0.3.10",
+    "@open-formats/three-modifiers": ">=0.6.1",
+    "three": ">=0.186.0",
+    "three-mesh-bvh": ">=0.9.17"
+  },
+  "devDependencies": {
+    "@open-formats/geo": "workspace:*",
+    "@open-formats/three-modifiers": "workspace:*",
+    "@types/three": "catalog:",
+    "three": "catalog:",
+    "typescript": "catalog:",
+    "three-mesh-bvh": "catalog:"
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "name": "@3js-studio/viewport",
+  "license": "MIT OR Apache-2.0",
+  "private": true,
+  "type": "module",
+  "description": "Max-style viewports for any three.js scene: one to four views of one scene, Max's navigation, grids, shading modes and selection brackets",
+  "exports": {
+    ".": "./src/index.ts",
+    "./maxGizmo": "./src/maxGizmo.ts"
+  },
+  "scripts": {
+    "type-check": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@3js-studio/behaviour": "workspace:*",
+    "three-mesh-bvh": "catalog:"
+  },
+  "peerDependencies": {
+    "three": ">=0.186.0"
+  },
+  "devDependencies": {
+    "@types/three": "catalog:",
+    "three": "catalog:",
+    "typescript": "catalog:"
+  }
+}

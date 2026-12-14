@@ -1,0 +1,38 @@
+{
+  "name": "@boxofapps/r2-sync",
+  "version": "0.1.0",
+  "description": "Sync a local directory ↔ Cloudflare R2 via a Hono route mounted in the app's worker.",
+  "type": "module",
+  "bin": {
+    "boa-r2-sync": "./src/cli.ts"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./server": "./src/server.ts",
+    "./vite": "./src/vite.ts",
+    "./*": {
+      "boa-source": "./src/*.ts",
+      "default": "./src/*.ts"
+    }
+  },
+  "scripts": {
+    "type-check": "tsc --noEmit",
+    "test": "vp exec vitest run"
+  },
+  "license": "MIT OR Apache-2.0",
+  "peerDependencies": {
+    "hono": "^4.0.0"
+  },
+  "peerDependenciesMeta": {
+    "hono": {
+      "optional": false
+    }
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "catalog:",
+    "@types/node": "catalog:",
+    "hono": "catalog:",
+    "typescript": "catalog:",
+    "vite": "catalog:"
+  }
+}

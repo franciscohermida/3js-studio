@@ -1,0 +1,26 @@
+{
+  "name": "@3js-studio/materials",
+  "version": "0.1.1",
+  "license": "MIT OR Apache-2.0",
+  "private": true,
+  "type": "module",
+  "description": "A 3js Studio scene's materials and maps as three.js materials, with no editor in it: the catalogue of families (Max's, V-Ray's, MaterialX's, in MAXScript's names), the maps as TSL nodes, and materials made from the document's records, so an app draws a scene's materials as the studio does. Images come from the app (useMaterialImages)",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "type-check": "tsc --noEmit",
+    "release": "vpx ./scripts/release.ts"
+  },
+  "dependencies": {
+    "@3js-studio/scene": "workspace:*"
+  },
+  "peerDependencies": {
+    "three": ">=0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "catalog:",
+    "three": "catalog:",
+    "typescript": "catalog:"
+  }
+}

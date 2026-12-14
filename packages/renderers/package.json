@@ -1,0 +1,70 @@
+{
+  "name": "@3js-studio/renderers",
+  "version": "0.3.0",
+  "license": "MIT OR Apache-2.0",
+  "private": true,
+  "type": "module",
+  "description": "Path tracers behind one small interface, for any three.js app: boa-ray, MuTracer and three-gpu-pathtracer, with the bench that compares them. See docs/renderers.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./boa-ray": "./src/boaRay.ts",
+    "./mutracer": "./src/mutracer.ts",
+    "./three-gpu-pathtracer": "./src/threeGpuPathtracer.ts",
+    "./bench": "./src/bench/index.ts",
+    "./sky": "./src/sky.ts"
+  },
+  "scripts": {
+    "type-check": "tsc --noEmit",
+    "release": "vpx ./scripts/release.ts"
+  },
+  "peerDependencies": {
+    "@boxofapps/ray-three": "*",
+    "@boxofapps/ray-wasm": "*",
+    "@meimu/mutracer": "0.4.0",
+    "@pmndrs/upscaler": "0.3.0",
+    "oidn-webgpu": "0.7.0",
+    "onnxruntime-web": "*",
+    "three": ">=0.187.0",
+    "three-gpu-pathtracer": "0.0.31",
+    "three-mesh-bvh": ">=0.10.1"
+  },
+  "peerDependenciesMeta": {
+    "@boxofapps/ray-three": {
+      "optional": true
+    },
+    "@boxofapps/ray-wasm": {
+      "optional": true
+    },
+    "@meimu/mutracer": {
+      "optional": true
+    },
+    "@pmndrs/upscaler": {
+      "optional": true
+    },
+    "oidn-webgpu": {
+      "optional": true
+    },
+    "onnxruntime-web": {
+      "optional": true
+    },
+    "three-gpu-pathtracer": {
+      "optional": true
+    },
+    "three-mesh-bvh": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@boxofapps/ray-three": "workspace:*",
+    "@boxofapps/ray-wasm": "workspace:*",
+    "@meimu/mutracer": "catalog:",
+    "@pmndrs/upscaler": "catalog:",
+    "@types/three": "catalog:",
+    "oidn-webgpu": "catalog:",
+    "onnxruntime-web": "catalog:",
+    "three": "catalog:",
+    "three-gpu-pathtracer": "catalog:",
+    "three-mesh-bvh": "catalog:",
+    "typescript": "catalog:"
+  }
+}

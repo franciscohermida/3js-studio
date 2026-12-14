@@ -1,0 +1,151 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+/*
+ * Slate chrome around slate views, one warm colour for "here": the active viewport, the selected
+ * row, focus. It does the job Max's yellow does without borrowing Max's look.
+ */
+@theme {
+  --color-sunken: #15181d;
+  --color-panel: #1c2026;
+  --color-raised: #252a31;
+  --color-hover: #2d333b;
+  --color-rule: #323943;
+  --color-ink: #dfe4ea;
+  --color-muted: #8b95a1;
+  --color-faint: #5d6672;
+  --color-sodium: #f0b23e;
+  --color-danger: #ef8a80;
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+
+/*
+ * shadcn-vue's tokens (components/ui), mapped onto the palette above: one look for the hand-made
+ * parts and the shadcn ones. Dark only.
+ */
+@theme inline {
+  --color-background: var(--color-panel);
+  --color-foreground: var(--color-ink);
+  --color-card: var(--color-panel);
+  --color-card-foreground: var(--color-ink);
+  --color-popover: var(--color-panel);
+  --color-popover-foreground: var(--color-ink);
+  --color-primary: var(--color-sodium);
+  --color-primary-foreground: var(--color-sunken);
+  --color-secondary: var(--color-raised);
+  --color-secondary-foreground: var(--color-ink);
+  --color-muted-foreground: var(--color-muted);
+  --color-accent: var(--color-hover);
+  --color-accent-foreground: var(--color-ink);
+  --color-destructive: var(--color-danger);
+  --color-border: var(--color-rule);
+  --color-input: var(--color-rule);
+  --color-ring: var(--color-sodium);
+  --radius-sm: 2px;
+  --radius-md: 3px;
+  --radius-lg: 4px;
+  --radius-xl: 6px;
+}
+
+* {
+  border-color: var(--color-rule);
+}
+
+html,
+body,
+#app {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--color-panel);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-sodium);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
+}
+
+/* The Slate Material Editor's node view (Vue Flow), in the studio's palette. */
+.slate-view .vue-flow {
+  background: #202327;
+}
+.slate-view .vue-flow__edge-path {
+  stroke: #9aa3ad;
+  stroke-width: 1.5;
+}
+.slate-view .vue-flow__edge.selected .vue-flow__edge-path,
+.slate-view .vue-flow__edge:hover .vue-flow__edge-path {
+  stroke: var(--color-sodium);
+}
+.slate-view .vue-flow__connection-path {
+  stroke: var(--color-sodium);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 3;
+}
+.slate-view .slate-handle {
+  border-radius: 9999px;
+  width: 12px;
+  height: 12px;
+  border: 2px solid #5a6169;
+  background: var(--color-panel);
+}
+.slate-view .slate-handle.slate-wired {
+  border-color: #9aa3ad;
+  background: #9aa3ad;
+}
+.slate-view .slate-handle.slate-out {
+  border-color: #6fbf8a;
+  cursor: crosshair;
+}
+.slate-view .vue-flow__handle.connectionindicator:hover,
+.slate-view .vue-flow__handle.valid {
+  border-color: var(--color-sodium);
+}
+.slate-view .vue-flow__controls {
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.35);
+}
+.slate-view .vue-flow__controls-button {
+  background: var(--color-raised);
+  border-bottom-color: var(--color-rule);
+  fill: var(--color-muted);
+}
+.slate-view .vue-flow__controls-button:hover {
+  background: var(--color-hover);
+  fill: var(--color-ink);
+}
+.slate-view .vue-flow__controls-button.slate-on {
+  color: var(--color-sodium);
+}
+/* The selection box while dragging, dashed as the views' region select; then a faint frame round the
+   nodes picked, which drags them all. */
+.slate-view .vue-flow__selection {
+  background: rgb(240 178 62 / 0.08);
+  border: 1px dashed rgb(240 178 62 / 0.85);
+}
+.slate-view .vue-flow__nodesselection-rect {
+  background: rgb(240 178 62 / 0.04);
+  border: 1px dashed rgb(240 178 62 / 0.35);
+}
+.slate-view .vue-flow__selection:focus,
+.slate-view .vue-flow__nodesselection-rect:focus {
+  outline: none;
+}
+.slate-view .vue-flow__minimap {
+  background: var(--color-sunken);
+  border: 1px solid var(--color-rule);
+}

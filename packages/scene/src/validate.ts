@@ -1,0 +1,310 @@
+// Whether a document is whole: every record of the right shape, every reference pointing at a
+// record that exists, no node linked under itself and no Reference made from itself. A scene room
+// checks the document after each batch of writes from a client and takes the batch back when this
+// finds a problem, so a client can't leave a room in a state that breaks everyone's studio.
+import { BUILT_IN_RECIPES, recipeProblem } from "./bake.ts";
+import { wiredId } from "./document.ts";
+import { isKeyable, isKeyableValue, trackId } from "./animation.ts";
+
+/** A custom key's slope: left out, a number, or one per component of a place. */
+const slopeOk = (v: unknown) => v === undefined || Number.isFinite(v) || (Array.isArray(v) && v.length <= 4 && v.every(Number.isFinite));
+import { objectSpec } from "./lights.ts";
+import { nodeNoteProblem, noteProblem } from "./notes.ts";
+
+/** Frames a scene may name, and the longest segment or range: 100,000 frames is over an hour at 24. */
+const MAX_FRAME = 10_000_000;
+const MAX_SPAN = 100_000;
+import { DISPLAY_DEFAULTS, METRES_PER, RENDER_DEFAULTS, type SceneDocument, type Transform, VRAY_DEFAULTS } from "./document.ts";
+
+const isNumberTuple = (v: unknown, n: number) => Array.isArray(v) && v.length === n && v.every((x) => typeof x === "number" && Number.isFinite(x));
+const isTransform = (t: unknown): t is Transform =>
+  typeof t === "object" && t !== null && isNumberTuple((t as Transform).position, 3) && isNumberTuple((t as Transform).rotation, 4) && isNumberTuple((t as Transform).scale, 3);
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/**
+ * A count (segments, sides, steps) far past what the panel offers: every studio in a room would build it. Five times the
+ * panel's most, for files that hold more than it lets you type.
+ */
+function countProblem(type: string, params: Record<string, unknown>): string | null {
+  for (const p of objectSpec(type)?.parameters ?? []) {
+    const v = params[p.name];
+    // Words a client sends (a Text's) are laid out by every other client: a sign's worth, not a book.
+    if (p.kind === "text" && v !== undefined && (typeof v !== "string" || v.length > 2000)) return `${p.label} is too long`;
+    if (p.kind !== "integer" || v === undefined) continue;
+    if (!Number.isFinite(v) || (v as number) > (p.max ?? 200) * 5) return `${p.label} is too many`;
+  }
+  return null;
+}
+
+/** The first problem found, or null when the document is whole. */
+export function documentProblem(doc: SceneDocument): string | null {
+  if (!isRecord(doc) || doc.format !== "3js-studio.scene" || doc.v !== 1) return "not a scene document";
+  for (const table of ["nodes", "objects", "modifiers", "layers"] as const) if (!isRecord(doc[table])) return `${table} is not a table`;
+  if (!has(doc.layers, doc.currentLayer)) return "the current layer doesn't exist";
+
+  for (const [id, layer] of Object.entries(doc.layers)) {
+    if (!isRecord(layer) || layer.id !== id || typeof layer.name !== "string") return `layer ${id} is malformed`;
+    if (layer.parent !== null && !has(doc.layers, layer.parent)) return `layer ${id}'s parent doesn't exist`;
+  }
+  for (const [id, m] of Object.entries(doc.modifiers)) {
+    if (!isRecord(m) || m.id !== id || typeof m.type !== "string" || !isRecord(m.params) || typeof m.enabled !== "boolean" || (m.name !== undefined && (typeof m.name !== "string" || m.name.length > 200))) return `modifier ${id} is malformed`;
+  }
+  for (const table of ["materials", "maps"] as const) {
+    const records = doc[table];
+    if (records === undefined) continue;
+    if (!isRecord(records)) return `${table} is not a table`;
+    for (const [id, r] of Object.entries(records)) {
+      if (!isRecord(r) || r.id !== id || typeof r.name !== "string" || typeof r.type !== "string" || !isRecord(r.params) || !isRecord(r.maps)) return `${table} ${id} is malformed`;
+      // A Multi/Sub-Object's slots hold materials; every other wire comes from a map.
+      const from = table === "materials" && r.type === "multi" ? doc.materials : doc.maps;
+      if (Object.values(r.maps).some((m) => typeof m !== "string" || !has(from, wiredId(m).id))) return `${table} ${id} names a missing map`;
+    }
+  }
+  if (doc.viewExposure !== undefined && !(Number.isFinite(doc.viewExposure) && Math.abs(doc.viewExposure) <= 20)) return "the views' exposure is malformed";
+  if (doc.notes !== undefined) {
+    if (!doc.notes || typeof doc.notes !== "object" || Array.isArray(doc.notes)) return "the notes are malformed";
+    for (const [id, note] of Object.entries(doc.notes)) {
+      const wrong = noteProblem(note);
+      if (wrong) return wrong;
+      if (note.id !== id) return `note ${id}'s id doesn't match its key`;
+    }
+  }
+  if (doc.renderSettings !== undefined) {
+    if (!isRecord(doc.renderSettings)) return "the render settings are malformed";
+    const r = doc.renderSettings;
+    // Each within what Render Setup offers, so a document can't ask for a canvas or a sequence nobody could render.
+    const within: Record<string, [number, number]> = { width: [16, 8192], height: [16, 8192], passes: [1, 65536], maxDepth: [1, 64], rangeStart: [-MAX_FRAME, MAX_FRAME], rangeEnd: [-MAX_FRAME, MAX_FRAME], every: [1, MAX_SPAN] };
+    for (const [name, [low, high]] of Object.entries(within)) {
+      const v = r[name];
+      if (v !== undefined && !(Number.isFinite(v) && (v as number) >= low && (v as number) <= high)) return `the render setting ${name} is malformed`;
+    }
+    if (Math.abs(Number(r.rangeEnd ?? 0) - Number(r.rangeStart ?? 0)) > MAX_SPAN) return "the render range is too long";
+    if (r.time !== undefined && !["single", "segment", "range"].includes(r.time)) return "the render setting time is malformed";
+    // A camera since deleted renders the active view: only its kind is checked.
+    if (r.camera !== undefined && typeof r.camera !== "string") return "the render setting camera is malformed";
+  }
+  // A grid deleted since leaves the home grid in use, not a broken scene.
+  if (doc.activeGrid !== undefined && typeof doc.activeGrid !== "string") return "the active grid is malformed";
+  if (doc.bakeRecipes !== undefined) {
+    if (!Array.isArray(doc.bakeRecipes)) return "the bake recipes are malformed";
+    const ids = new Set<string>();
+    for (const r of doc.bakeRecipes) {
+      const p = recipeProblem(r);
+      if (p) return `a bake recipe is malformed: ${p}`;
+      const id = (r as { id: string }).id;
+      if (ids.has(id) || BUILT_IN_RECIPES.some((b) => b.id === id)) return `bake recipe ${id} is there twice, or is a built-in one's id`;
+      ids.add(id);
+    }
+  }
+  if (doc.asset !== undefined) {
+    if (!isRecord(doc.asset) || !Array.isArray(doc.asset.exposed)) return "the asset settings are malformed";
+    // A key may stand more than once: one setting written to several places (a variant seeding the builder and its dent).
+    const seen = new Set<string>();
+    for (const e of doc.asset.exposed) {
+      if (!isRecord(e) || typeof e.key !== "string" || !e.key || typeof e.path !== "string" || (e.label !== undefined && typeof e.label !== "string")) return "an exposed setting of the asset is malformed";
+      if (seen.has(`${e.key}\n${e.path}`)) return `the asset exposes ${e.key} at ${e.path} twice`;
+      seen.add(`${e.key}\n${e.path}`);
+    }
+  }
+  if (doc.extensions !== undefined && !isRecord(doc.extensions)) return "the scene's extensions are malformed";
+  if (doc.units !== undefined && !Object.hasOwn(METRES_PER, doc.units)) return "the scene's units are malformed";
+  if (doc.packs !== undefined && (!Array.isArray(doc.packs) || !doc.packs.every((p) => typeof p === "string" && /^[0-9a-f]{64}$/.test(p)))) return "the scene's packs are malformed";
+  if (doc.animation !== undefined) {
+    const a = doc.animation;
+    if (!isRecord(a) || !Number.isFinite(a.start) || !Number.isFinite(a.end) || !(a.end > a.start) || Math.abs(a.start) > MAX_FRAME || Math.abs(a.end) > MAX_FRAME || a.end - a.start > MAX_SPAN || !Number.isFinite(a.fps) || !(a.fps > 0) || a.fps > 1000 || !isRecord(a.tracks)) return "the animation is malformed";
+    for (const [id, track] of Object.entries(a.tracks)) {
+      // A track writes where it names at every time change, past the room's check of writes: only what can be keyed.
+      if (!isRecord(track) || typeof track.path !== "string" || !isKeyable(track.path) || id !== trackId(track.path) || !Array.isArray(track.keys) || (track.outOfRange !== undefined && track.outOfRange !== "cycle" && track.outOfRange !== "pingPong")) return `animation track ${id} is malformed`;
+      if (track.keys.some((k) => !isRecord(k) || !Number.isFinite(k.t) || Math.abs(k.t as number) > MAX_FRAME || !isKeyableValue(track.path, k.v) || (k.kind !== undefined && !["smooth", "linear", "step", "custom"].includes(k.kind as string)) || !slopeOk(k.in) || !slopeOk(k.out))) return `animation track ${id} has a malformed key`;
+      // Sampling takes keys in time order; two at one time would divide a tangent by zero.
+      if (track.keys.some((k, i) => i > 0 && !((k as { t: number }).t > (track.keys[i - 1] as { t: number }).t))) return `animation track ${id} has keys out of time order`;
+    }
+    const named = (n: unknown) => typeof n === "string" && n.length > 0 && n.length <= 100;
+    if (a.clips !== undefined && (!Array.isArray(a.clips) || a.clips.length > 200 || !a.clips.every((c) => isRecord(c) && named(c.name) && Number.isFinite(c.start) && Number.isFinite(c.end) && (c.end as number) > (c.start as number) && Math.abs(c.start as number) <= MAX_FRAME && Math.abs(c.end as number) <= MAX_FRAME && (c.loop === undefined || typeof c.loop === "boolean")))) return "the animation's clips are malformed";
+    if (a.clips && new Set((a.clips as { name: string }[]).map((c) => c.name)).size !== a.clips.length) return "two of the animation's clips share a name";
+    if (a.tags !== undefined && (!Array.isArray(a.tags) || a.tags.length > 1000 || !a.tags.every((g) => isRecord(g) && named(g.name) && Number.isFinite(g.t) && Math.abs(g.t as number) <= MAX_FRAME))) return "the animation's time tags are malformed";
+  }
+  if (isRecord(doc.maps)) {
+    const loop = mapCycle(doc.maps as Record<string, { maps: Record<string, unknown> }>);
+    if (loop) return `map ${loop} feeds itself through its wires`;
+  }
+  if (isRecord(doc.materials)) {
+    const multis = Object.fromEntries(Object.entries(doc.materials).filter(([, m]) => isRecord(m) && m.type === "multi")) as Record<string, { maps: Record<string, unknown> }>;
+    const loop = mapCycle(multis);
+    if (loop) return `material ${loop} holds itself through its slots`;
+  }
+  for (const [id, o] of Object.entries(doc.objects)) {
+    if (!isRecord(o) || o.id !== id || !isRecord(o.base) || !Array.isArray(o.modifiers)) return `object ${id} is malformed`;
+    if (o.modifiers.some((m) => typeof m !== "string" || !has(doc.modifiers, m))) return `object ${id} names a missing modifier`;
+    if (o.selectionSets !== undefined && (!Array.isArray(o.selectionSets) || o.selectionSets.some((s) => !isRecord(s) || typeof s.name !== "string" || typeof s.level !== "string" || !Array.isArray(s.indices) || s.indices.some((k) => !Number.isInteger(k) || k < 0)))) return `object ${id}'s selection sets are malformed`;
+    if (o.contexts !== undefined && (!isRecord(o.contexts) || Object.values(o.contexts).some((c) => !isRecord(c) || !Array.isArray(c.frame)))) return `object ${id}'s modifier contexts are malformed`;
+    const base = o.base;
+    if (base.kind === "primitive") {
+      if (typeof base.type !== "string" || !isRecord(base.params)) return `object ${id}'s primitive is malformed`;
+      const heavy = countProblem(base.type, base.params);
+      if (heavy) return `object ${id}'s ${heavy}`;
+    } else if (base.kind === "import") {
+      if (typeof base.source !== "string" || typeof base.index !== "number") return `object ${id}'s import is malformed`;
+    } else if (base.kind === "reference") {
+      if (!has(doc.objects, base.object)) return `object ${id} references a missing object`;
+    } else if (base.kind === "light" || base.kind === "camera" || base.kind === "helper") {
+      if (typeof base.type !== "string" || !isRecord(base.params)) return `object ${id}'s ${base.kind} is malformed`;
+      if (o.modifiers.length) return `object ${id} is a ${base.kind} with modifiers`;
+    } else if (base.kind === "generator") {
+      // A guide deleted leaves its key naming nothing: the generator keeps its last settings and cooks without it.
+      if (typeof base.type !== "string" || !isRecord(base.params) || !Number.isFinite(base.seed) || !isRecord(base.guides) || Object.values(base.guides).some((g) => typeof g !== "string")) return `object ${id}'s generator is malformed`;
+    } else if (base.kind === "output") {
+      if (typeof base.key !== "string" || !base.key) return `object ${id}'s output is malformed`;
+    } else if (base.kind === "scene") {
+      if (typeof base.file !== "string" || !/^(?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.scene\.json$/.test(base.file) || (base.values !== undefined && !isRecord(base.values))) return `object ${id}'s placed scene is malformed`;
+    } else if (base.kind === "shape") {
+      if (typeof base.type !== "string" || !isRecord(base.params)) return `object ${id}'s shape is malformed`;
+      const heavy = countProblem(base.type, base.params);
+      if (heavy) return `object ${id}'s ${heavy}`;
+    } else if (base.kind === "spline") {
+      if (!isRecord(base.shape) || !Array.isArray(base.shape.splines)) return `object ${id}'s spline is malformed`;
+      if (base.shape.splines.some((s) => !splineIsWhole(s))) return `object ${id} has a malformed spline`;
+    } else if (base.kind === "poly") {
+      const problem = polyProblem(base.mesh);
+      if (problem) return `object ${id}'s mesh ${problem}`;
+    } else if (base.kind === "graph") {
+      const problem = graphProblem(base.graph);
+      if (problem) return `object ${id}'s graph ${problem}`;
+    } else return `object ${id} has an unknown base`;
+  }
+  // References may not loop.
+  for (const id of Object.keys(doc.objects)) {
+    const seen = new Set<string>();
+    for (let o = doc.objects[id]; o?.base.kind === "reference"; o = doc.objects[o.base.object]) {
+      if (seen.has(o.id)) return `object ${id}'s references loop`;
+      seen.add(o.id);
+    }
+  }
+  for (const [id, n] of Object.entries(doc.nodes)) {
+    if (isRecord(n) && n.material != null && (typeof n.material !== "string" || !has(doc.materials, n.material))) return `node ${id} names a missing material`;
+    if (!isRecord(n) || n.id !== id || typeof n.name !== "string" || !isTransform(n.transform)) return `node ${id} is malformed`;
+    if (n.parent !== null && !has(doc.nodes, n.parent)) return `node ${id}'s parent doesn't exist`;
+    if (n.object !== null && !has(doc.objects, n.object)) return `node ${id}'s object doesn't exist`;
+    if (!has(doc.layers, n.layer)) return `node ${id}'s layer doesn't exist`;
+    if (n.objectOffset !== undefined && !isTransform(n.objectOffset)) return `node ${id}'s object offset is malformed`;
+    if (n.group !== undefined && (!isRecord(n.group) || typeof n.group.open !== "boolean")) return `node ${id}'s group is malformed`;
+    if (n.piece !== undefined && typeof n.piece !== "boolean") return `node ${id}'s piece flag is malformed`;
+    if (n.extensions !== undefined && !isRecord(n.extensions)) return `node ${id}'s extensions are malformed`;
+    if (n.note !== undefined) {
+      const wrong = nodeNoteProblem(n.note);
+      if (wrong) return `node ${id}: ${wrong}`;
+    }
+    if (n.background !== undefined) {
+      const b = n.background as unknown;
+      if (!isRecord(b) || typeof b.image !== "string" || (b.opacity !== undefined && typeof b.opacity !== "number") || (b.hidden !== undefined && typeof b.hidden !== "boolean")) return `node ${id}'s background is malformed`;
+    }
+    if (n.bake !== undefined) {
+      const b = n.bake as unknown;
+      const count = (v: unknown, min: number, max: number) => typeof v === "number" && Number.isInteger(v) && v >= min && v <= max;
+      const key = (v: unknown) => v === undefined || (typeof v === "string" && v.length > 0);
+      const finite = (v: unknown) => v === undefined || (typeof v === "number" && Number.isFinite(v));
+      if (!isRecord(b) || !count(b.channel, 1, 99) || !key(b.recipe) || !key(b.lightMap) || !key(b.occlusionMap) || !key(b.completeMap)) return `node ${id}'s bake is malformed`;
+      // A lightmap says how it was made.
+      if (b.lightMap !== undefined && ((b.light !== "bounce" && b.light !== "all") || !count(b.size, 1, 16384) || !count(b.samples, 0, 1e6))) return `node ${id}'s bake is malformed: its lightmap needs light, size and samples`;
+      if (!finite(b.intensity) || !finite(b.exposure)) return `node ${id}'s bake is malformed`;
+      const v = b.vertexOcclusion;
+      if (v !== undefined && !(isRecord(v) && typeof v.asset === "string" && count(v.count, 1, 1e9))) return `node ${id}'s bake has a malformed vertexOcclusion`;
+    }
+    for (const [key, defaults] of [["render", RENDER_DEFAULTS], ["display", DISPLAY_DEFAULTS], ["vray", VRAY_DEFAULTS]] as const) {
+      const flags = n[key];
+      if (flags === undefined) continue;
+      // Each setting known, of its default's type (numbers finite).
+      const known = defaults as unknown as Record<string, unknown>;
+      if (!isRecord(flags) || Object.entries(flags).some(([k, v]) => !(k in known) || typeof v !== typeof known[k] || (typeof v === "number" && !Number.isFinite(v)))) return `node ${id}'s ${key} properties are malformed`;
+    }
+  }
+  // Links may not loop.
+  for (const id of Object.keys(doc.nodes)) {
+    const seen = new Set<string>();
+    for (let n = doc.nodes[id]; n?.parent; n = doc.nodes[n.parent]) {
+      if (seen.has(n.id)) return `node ${id} is linked under itself`;
+      seen.add(n.id);
+    }
+  }
+  return null;
+}
+
+const point = (p: unknown) => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite);
+/** What the engine needs of a spline, to read it at all. */
+const splineIsWhole = (s: unknown) =>
+  isRecord(s) &&
+  Array.isArray(s.knots) &&
+  s.knots.every((k) => isRecord(k) && ["smooth", "corner", "bezier", "bezierCorner"].includes(k.kind as string) && point(k.point) && (k.in == null || point(k.in)) && (k.out == null || point(k.out)));
+
+/** An id the table holds as its own key, not one it inherits ("constructor", "toString"). */
+/** A graph's shape: nodes with an operator, settings and inputs naming nodes of the same graph, and no loops. */
+function graphProblem(graph: unknown): string | null {
+  if (!isRecord(graph) || !isRecord(graph.nodes)) return "is malformed";
+  const nodes = graph.nodes as Record<string, unknown>;
+  const ids = Object.keys(nodes);
+  if (ids.length > 2000) return "has more than 2000 nodes";
+  for (const [id, n] of Object.entries(nodes)) {
+    if (!isRecord(n) || typeof n.op !== "string" || !/^[a-z][\w.-]*@\d+$/i.test(n.op) || !isRecord(n.params) || !Array.isArray(n.inputs) || n.inputs.length > 64) return `node ${id} is malformed`;
+    if (n.inputs.some((i) => i !== null && !has(nodes, i))) return `node ${id} takes a missing node`;
+    if ((n.bypass !== undefined && typeof n.bypass !== "boolean") || (n.name !== undefined && (typeof n.name !== "string" || n.name.length > 200))) return `node ${id} is malformed`;
+  }
+  if (graph.output !== null && !has(nodes, graph.output)) return "outputs a missing node";
+  if (graph.ui !== undefined && !isRecord(graph.ui)) return "has a malformed ui";
+  if (graph.settings !== undefined) {
+    if (!isRecord(graph.settings) || Object.keys(graph.settings).length > 200) return "has malformed settings";
+    for (const [name, s] of Object.entries(graph.settings))
+      if (!/^[A-Za-z_]\w{0,63}$/.test(name) || !isRecord(s) || !Number.isFinite(s.value) || (s.label !== undefined && (typeof s.label !== "string" || s.label.length > 200)) || ["min", "max", "step", "order"].some((k) => s[k] !== undefined && !Number.isFinite(s[k])) || (s.color !== undefined && (typeof s.color !== "string" || !/^#[0-9a-f]{6}$/i.test(s.color)))) return `has a malformed setting ${name}`;
+  }
+  // No node may take its own result, however far round.
+  const state = new Map<string, 1 | 2>();
+  const visit = (id: string): boolean => {
+    if (state.get(id) === 2) return false;
+    if (state.get(id) === 1) return true;
+    state.set(id, 1);
+    for (const i of (nodes[id] as { inputs: (string | null)[] }).inputs) if (i && visit(i)) return true;
+    state.set(id, 2);
+    return false;
+  };
+  for (const id of ids) if (visit(id)) return `loops through node ${id}`;
+  return null;
+}
+
+const has = (table: unknown, id: unknown): boolean => typeof id === "string" && isRecord(table) && Object.hasOwn(table, id);
+
+/** A wire from a map back into itself, through other maps: the first map on a loop, or null. */
+function mapCycle(maps: Record<string, { maps: Record<string, unknown> }>): string | null {
+  const state = new Map<string, 1 | 2>();
+  const visit = (id: string): boolean => {
+    if (state.get(id) === 2) return false;
+    if (state.get(id) === 1) return true;
+    state.set(id, 1);
+    for (const next of Object.values(maps[id]?.maps ?? {})) if (typeof next === "string" && Object.hasOwn(maps, next) && visit(next)) return true;
+    state.set(id, 2);
+    return false;
+  };
+  return Object.keys(maps).find(visit) ?? null;
+}
+
+const isIndexList = (list: unknown, below: number, min: number) =>
+  Array.isArray(list) && list.length >= min && list.every((i) => Number.isInteger(i) && i >= 0 && i < below);
+
+/** What is wrong with an Editable Poly's mesh, or null: every index in range, every list the right length. */
+function polyProblem(mesh: unknown): string | null {
+  if (!isRecord(mesh)) return "is malformed";
+  const { positions, polygons, materials, smoothing, uv, edges } = mesh;
+  if (!Array.isArray(positions) || positions.length % 3 || !positions.every((p) => typeof p === "number" && Number.isFinite(p))) return "has malformed positions";
+  const vertices = positions.length / 3;
+  if (!Array.isArray(polygons) || !polygons.every((p) => isIndexList(p, vertices, 3))) return "has a malformed polygon";
+  for (const [name, list] of [["material ids", materials], ["smoothing groups", smoothing]] as const) {
+    if (list === undefined) continue;
+    if (!Array.isArray(list) || list.length !== polygons.length || !list.every((n) => Number.isInteger(n) && n >= 0 && n < (name === "material ids" ? 65536 : 2 ** 32))) return `has malformed ${name}`;
+  }
+  if (uv !== undefined) {
+    if (!isRecord(uv) || !Array.isArray(uv.coords) || uv.coords.length % 2 || !uv.coords.every((c) => typeof c === "number" && Number.isFinite(c))) return "has malformed UVs";
+    const faces = uv.faces;
+    const coords = (uv.coords as unknown[]).length / 2;
+    if (!Array.isArray(faces) || faces.length !== polygons.length || !faces.every((f, k) => isIndexList(f, coords, 3) && (f as unknown[]).length === (polygons[k] as unknown[]).length)) return "has UV faces that don't match its polygons";
+  }
+  if (edges !== undefined && (!isIndexList(edges, vertices, 0) || (edges as unknown[]).length % 2)) return "has malformed edges";
+  return null;
+}

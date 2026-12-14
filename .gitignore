@@ -1,0 +1,15 @@
+node_modules/
+dist/
+.wrangler/
+worker-configuration.d.ts
+# Each machine's own working files: sessions, repros, renders
+scratch/
+
+# Host apps hosted at development time, each machine's own paths (docs/hosts.md)
+apps/studio/hosts.local.json
+# Packed builds of the cooker, the renderers and the materials (pnpm pack in each package)
+packages/*/release/
+vendor/*/*/release/
+# Pictures staged for the public bucket, and the sync's own state
+apps/studio/public-r2/
+apps/studio/.r2-sync-state.json
