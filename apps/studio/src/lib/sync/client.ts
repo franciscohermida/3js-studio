@@ -16,7 +16,7 @@ import { computed, ref, shallowRef, watch } from "vue";
 import { agent, agentSeen } from "../agentLink.ts";
 import { autosavePaused, resumeAutosave, setAfterMerge } from "../files.ts";
 import { sceneView } from "../studio.ts";
-import { fetchRoomFiles, onMissing, resend, sendNewAssets, uploadForSharing, useRoom } from "./roomFiles.ts";
+import { fetchRoomFiles, sendNewAssets, uploadForSharing, useRoom } from "./roomFiles.ts";
 import { model, selected, viewports } from "../studio.ts";
 import { type ClientMessage, isStudioMessage, type Peer, type ServerMessage, type Write } from "./protocol.ts";
 
@@ -245,9 +245,9 @@ function reportUpload(error: unknown) {
   notice.value = `A file didn't upload, so the others won't see it: ${error instanceof Error ? error.message : String(error)}.`;
 }
 
-/** Names a pack for the room (in place of an expired one, with `replacing`): not an edit of anyone's, so outside undo, and sent as the document's. */
-function namePack(hash: string, replacing?: string) {
-  const write = { path: "scene/packs", value: [...(model.doc.packs ?? []).filter((h) => h !== replacing), hash] };
+/** Names a pack for the room: not an edit of anyone's, so outside undo, and sent as the document's. */
+function namePack(hash: string) {
+  const write = { path: "scene/packs", value: [...(model.doc.packs ?? []), hash] };
   fromRoom = true;
   try {
     model.applyRemote([write]);
@@ -300,6 +300,18 @@ function onMessage(event: MessageEvent, from: AgentClient | null) {
       } else {
         status.value = "connected";
         send({ type: "studio:init", doc: structuredClone(model.doc) as SceneDocument, owner: ownerToken.value ?? undefined });
+        // Shared just now: its files go up once the room holds the scene (the room takes files only then), its pack
+        // named as a merge's is.
+        if (sharingFiles) {
+          sharingFiles = false;
+          uploading.value = true;
+          void uploadForSharing()
+            .then((hash) => {
+              if (hash && !model.doc.packs?.includes(hash)) namePack(hash);
+            })
+            .catch(reportUpload)
+            .finally(() => (uploading.value = false));
+        }
       }
       send({ type: "studio:presence", name: myName.value.trim() || "Guest", selection: [...selected.value] });
       if (offering.value) void sendOffer();
@@ -383,13 +395,6 @@ function onMessage(event: MessageEvent, from: AgentClient | null) {
     case "studio:agentCall":
       void answerCall(message.call, message.name, message.args);
       break;
-    case "studio:missing":
-      void resend(message.hashes)
-        .then((replaced) => {
-          for (const { old, next } of replaced) if (model.doc.packs?.includes(old)) namePack(next, old);
-        })
-        .catch(reportUpload);
-      break;
     case "studio:left":
       peers.value = peers.value.filter((p) => p.id !== message.id);
       break;
@@ -425,6 +430,9 @@ export const uploading = ref(false);
 /** Shared only so this person's own agent can reach the tab (the Agent dialog): the room doesn't ask them for a name. */
 export const sharedForAgent = ref(false);
 
+/** Set by share(): the room's welcome sends the scene, then its files. */
+let sharingFiles = false;
+
 export async function share(): Promise<string | null> {
   // A room takes only a whole document: one it would refuse is said here, not left as an empty room.
   const problem = documentProblem(model.doc);
@@ -432,26 +440,18 @@ export async function share(): Promise<string | null> {
     notice.value = `Not shared: the scene has a problem (${problem}).`;
     return null;
   }
-  uploading.value = true;
   notice.value = "";
-  // The room's id first: its files are kept under it.
+  // The room first, holding the scene; its files after (the welcome, sharingFiles), into the room's own prefix. A new
+  // room's document names only what is up there for it, not an earlier room's packs.
   const id = newRoomId();
   useRoom(id);
+  fromRoom = true;
   try {
-    const pack = await uploadForSharing();
-    // A new room's document names only what is up there for it, not an earlier room's.
-    fromRoom = true;
-    try {
-      model.applyRemote([{ path: "scene/packs", value: pack ? [pack] : undefined }]);
-    } finally {
-      fromRoom = false;
-    }
-  } catch (error) {
-    notice.value = `Not shared: ${error instanceof Error ? error.message : String(error)}.`;
-    return null;
+    model.applyRemote([{ path: "scene/packs", value: undefined }]);
   } finally {
-    uploading.value = false;
+    fromRoom = false;
   }
+  sharingFiles = true;
   sessionStorage.setItem(ownerKey(id), newRoomId() + newRoomId());
   history.pushState(null, "", `/s/${id}`);
   join(id);
@@ -462,6 +462,7 @@ export async function share(): Promise<string | null> {
 export function leave(): void {
   client?.close();
   client = null;
+  sharingFiles = false;
   resumeAutosave();
   roomId.value = null;
   offering.value = false;
@@ -473,8 +474,6 @@ export function leave(): void {
   outbox = [];
   history.pushState(null, "", "/");
 }
-
-onMissing((hashes) => send({ type: "studio:missing", hashes }));
 
 if (roomId.value) join(roomId.value);
 

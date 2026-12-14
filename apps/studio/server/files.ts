@@ -1,12 +1,13 @@
 // What a shared scene's files may be, and an image fetched for an agent, which has no way to upload one itself.
-import { BUDGET_SPENT, spendUpload } from "./uploadBudget.ts";
+import { addressKey, settleUpload, spendUpload } from "./uploadBudget.ts";
 
 /**
- * A room's files are kept under its id, `rooms/<room>/<hash>`: deleted with the room, counted per room, and the prefix
- * the bucket's 30-day expiry is scoped to, which leaves the rest of the bucket for what should last. A texture shared in
- * two rooms is two copies; a room is one scene, so that is rare.
+ * A room's files are kept under its id, `rooms/<room>/<hash>`: deleted with the room (nothing expires by age), counted per
+ * room, and apart from the rest of the bucket, which stays for what should last. A texture shared in two rooms is two
+ * copies; a room is one scene, so that is rare.
  */
-export const ROOM_ID = /^[0-9a-z]{8,64}$/;
+/** A room's id as its address takes it (/s/<id>, src/lib/sync/client.ts): no character that could leave its prefix. */
+export const ROOM_ID = /^[A-Za-z0-9_-]{6,64}$/;
 export const roomKey = (room: string, hash: string) => `rooms/${room}/${hash}`;
 
 /** A Worker's request body on most plans. An upload streams into R2, so its memory isn't what limits this. */
@@ -31,7 +32,7 @@ const MAX_REDIRECTS = 5;
  * Durable Object, whose memory every room's work shares: the room fetches one at a time (SceneRoom), and an image the
  * server sizes is read straight into one buffer. Returns the key, or what stopped it.
  */
-export async function fetchImage(env: Env, room: string, address: string, site: string): Promise<{ key: string; name: string } | { problem: string }> {
+export async function fetchImage(env: Env, room: string, caller: string, address: string, site: string): Promise<{ key: string; name: string } | { problem: string }> {
   let url: URL;
   try {
     url = new URL(address);
@@ -99,9 +100,17 @@ export async function fetchImage(env: Env, room: string, address: string, site: 
     }
   }
   const key = hex(await crypto.subtle.digest("SHA-256", bytes));
-  if (await env.FILES.head(roomKey(room, key))) return { key, name };
-  // A new file spends from the site's daily upload budget, as an upload does.
-  if (!(await spendUpload(env, bytes.byteLength))) return { problem: BUDGET_SPENT };
-  await env.FILES.put(roomKey(room, key), bytes, { sha256: key, httpMetadata: { contentType: type }, customMetadata: { name } });
+  const stored = roomKey(room, key);
+  if (await env.FILES.head(stored)) return { key, name };
+  // A new file counts as an upload does: the agent's address (its caller's, by /64 for IPv6) and the room.
+  const spent = await spendUpload(env, stored, bytes.byteLength, { address: addressKey(caller), room });
+  if (spent) return { problem: spent };
+  try {
+    await env.FILES.put(stored, bytes, { sha256: key, httpMetadata: { contentType: type }, customMetadata: { name } });
+  } catch (error) {
+    await settleUpload(env, stored, false);
+    return { problem: `it couldn't be stored (${error instanceof Error ? error.message : String(error)})` };
+  }
+  await settleUpload(env, stored, true);
   return { key, name };
 }

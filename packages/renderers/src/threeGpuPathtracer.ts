@@ -224,7 +224,10 @@ export function makeGpuPathTracer(canvas: HTMLCanvasElement, input: TraceInput, 
     if (!t) return;
     if (denoise) {
       if (!denoiser) {
-        const [{ initUNetFromURL }, weights] = await Promise.all([import("oidn-webgpu"), import("@meimu/mutracer/oidn/weights/rt_hdr_alb_nrm.tza?url")]);
+        // three-gpu-pathtracer's OIDNDenoiser asks for 0.6's initUNetFromURL(url, { device }, options), which oidn-webgpu
+        // 0.7.1 deprecates: it is handed loadDenoiser in that shape. (The wrapper's tileExecute still warns until it moves.)
+        const [{ loadDenoiser }, weights] = await Promise.all([import("oidn-webgpu"), import("@meimu/mutracer/oidn/weights/rt_hdr_alb_nrm.tza?url")]);
+        const initUNetFromURL = (url: string, { device }: { device: GPUDevice }, options: { aux?: boolean; hdr?: boolean }) => loadDenoiser(url, { device, ...options });
         denoiser = new OIDNDenoiser({ initUNetFromURL: initUNetFromURL as never, auxWeightsUrl: weights.default });
         denoiser.addEventListener("error", (e) => (problem = errorText((e as unknown as { error: unknown }).error)));
       }

@@ -49,8 +49,8 @@ catalog:
   # Path tracers, exact: both are 0.x and change between releases; docs/renderers says how to move.
   "@meimu/mutracer": 0.4.0
   three-gpu-pathtracer: 0.0.31
-  # three-gpu-pathtracer's denoiser takes it from the app; MuTracer's version.
-  oidn-webgpu: 0.7.0
+  # three-gpu-pathtracer's denoiser takes it from the app, as does MuTracer's. 0.7.1: 0.7.0 is deprecated.
+  oidn-webgpu: 0.7.1
   # three-gpu-pathtracer's FSRUpscaler takes its Upscaler class from the app; exact, the 0.3 line its wrapper is written
   # against (0.6's init resolves later, and the wrapper doesn't wait for it).
   "@pmndrs/upscaler": 0.3.0

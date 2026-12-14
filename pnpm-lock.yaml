@@ -105,7 +105,7 @@ catalogs:
 
 overrides:
   vite: npm:@voidzero-dev/vite-plus-core@8.3.8000
-  oidn-webgpu: 0.7.0
+  oidn-webgpu: 0.7.1
 
 patchedDependencies:
   '@tresjs/core@5.9.2': 3b0dbab99ff501effbe1409116b391a5df381be3b76ae0ec2e706bf0febc657d
@@ -211,8 +211,8 @@ importers:
         specifier: 'catalog:'
         version: 4.13.14
       oidn-webgpu:
-        specifier: 0.7.0
-        version: 0.7.0
+        specifier: 0.7.1
+        version: 0.7.1
       onnxruntime-web:
         specifier: 'catalog:'
         version: 1.30.0
@@ -372,8 +372,8 @@ importers:
         specifier: 'catalog:'
         version: 0.187.0
       oidn-webgpu:
-        specifier: 0.7.0
-        version: 0.7.0
+        specifier: 0.7.1
+        version: 0.7.1
       onnxruntime-web:
         specifier: 'catalog:'
         version: 1.30.0
@@ -446,8 +446,8 @@ importers:
   vendor/boa-ray/wasm:
     dependencies:
       oidn-webgpu:
-        specifier: 0.7.0
-        version: 0.7.0
+        specifier: 0.7.1
+        version: 0.7.1
     devDependencies:
       '@types/node':
         specifier: ^26.6.5
@@ -2668,8 +2668,8 @@ packages:
   ohash@2.0.12:
     resolution: {integrity: sha512-65S/5gk9YSsaRjcyf7Nfa6h/d3E8/1gslpXfI4W7Dxn/oap8IKRuNT5VXkLQ1YFKIEg4apRY4Pj6aiwFzrDdmw==}
 
-  oidn-webgpu@0.7.0:
-    resolution: {integrity: sha512-y+1yZ1A1LNNHeoXTvLI7fYYPMXyrO52WzBPyJW/OYeor3Q1D6qsdMLHfvOKQzys4DWATnqL3aqjEi/jqEBOgFg==}
+  oidn-webgpu@0.7.1:
+    resolution: {integrity: sha512-s6dmP4Ejklk/A3qnh7iIJIMSAa65YVZumb/jRZWSr8sF9vxGfPQTnwualoPbvfgpKw3zF2mWBW8R9crzYnYsWA==}
 
   onnxruntime-common@1.30.0:
     resolution: {integrity: sha512-7fdVWjAID1dVhH/G8qK3APARunV4VkBFoCQAP7qp4Wkab0mrorvmc+sqiT+mKXOzDqdjN5j+/Z9nb4gzNPWcyA==}
@@ -3541,7 +3541,7 @@ snapshots:
   '@meimu/mutracer@0.4.0(@types/three@0.187.0)(three@0.187.0)':
     dependencies:
       '@webgpu/types': 0.1.74
-      oidn-webgpu: 0.7.0
+      oidn-webgpu: 0.7.1
     optionalDependencies:
       '@types/three': 0.187.0
       three: 0.187.0
@@ -4686,7 +4686,7 @@ snapshots:
 
   ohash@2.0.12: {}
 
-  oidn-webgpu@0.7.0:
+  oidn-webgpu@0.7.1:
     dependencies:
       '@petamoriken/float16': 3.9.3
 

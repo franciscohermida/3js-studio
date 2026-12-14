@@ -22,7 +22,7 @@
     "@boxofapps/ray-wasm": "*",
     "@meimu/mutracer": "0.4.0",
     "@pmndrs/upscaler": "0.3.0",
-    "oidn-webgpu": "0.7.0",
+    "oidn-webgpu": "0.7.1",
     "onnxruntime-web": "*",
     "three": ">=0.187.0",
     "three-gpu-pathtracer": "0.0.31",

@@ -14,29 +14,41 @@ const sha256 = async (bytes: Uint8Array) => [...new Uint8Array(await crypto.subt
 /** What the Worker takes: uploads over this are stopped here, with a clear reason. */
 const MAX_FILE = 100 * 1024 * 1024;
 
-/**
- * Files expire 30 days after they were stored (server/index.ts), so a room open longer, or opened again, can name one
- * that is gone. Whoever finds one gone asks the room (studio:missing), and whoever here has it sends it again (resend):
- * an image as itself, under the same hash; a pack as a new pack of what it held, which replaces it in the document.
- */
-let askRoom: (hashes: string[]) => void = () => {};
-export function onMissing(ask: (hashes: string[]) => void): void {
-  askRoom = ask;
-}
-
 /** The room whose files these are: they are kept under its id (server/files.ts). */
 let room = "";
 const fileAt = (hash: string) => `/api/rooms/${room}/files/${hash}`;
 
-/** Sends bytes up under their hash; true once R2 holds them. */
+/** Uploads under way from this tab, by hash: a second ask for one waits for it, rather than sending it again. */
+const uploading = new Map<string, Promise<string>>();
+
+/** Sends bytes up under their hash; resolves with it once R2 holds them. */
 async function upload(bytes: Uint8Array, name: string, type: string): Promise<string> {
   if (bytes.length > MAX_FILE) throw new Error(`${name} is too big to share (${Math.round(bytes.length / 1048576)} MB; at most 100 MB)`);
   const hash = await sha256(bytes);
-  const known = await fetch(fileAt(hash), { method: "HEAD" }).catch(() => null);
-  if (known?.ok) return hash;
-  const sent = await fetch(fileAt(hash), { method: "PUT", body: bytes as Uint8Array<ArrayBuffer>, headers: { "content-type": type, "x-file-name": encodeURIComponent(name) } });
-  if (!sent.ok) throw new Error(sent.status === 413 ? `${name} is too big to share` : sent.status === 429 ? `${name} didn't upload: ${await sent.text()}` : `${name} didn't upload (${sent.status})`);
-  return hash;
+  const under = uploading.get(hash);
+  if (under) return under;
+  const going = send(bytes, name, type, hash).finally(() => uploading.delete(hash));
+  uploading.set(hash, going);
+  return going;
+}
+
+/**
+ * One upload: skipped when the room has the file. The room takes files only once it holds the scene, which the sharing
+ * tab sends as it joins, so a 404 (no scene there yet) is tried again for a few seconds; a 409 is someone else's upload
+ * of the same file under way, waited for.
+ */
+async function send(bytes: Uint8Array, name: string, type: string, hash: string): Promise<string> {
+  for (let attempt = 0; ; attempt++) {
+    const known = await fetch(fileAt(hash), { method: "HEAD" }).catch(() => null);
+    if (known?.ok) return hash;
+    const sent = await fetch(fileAt(hash), { method: "PUT", body: bytes as Uint8Array<ArrayBuffer>, headers: { "content-type": type, "x-file-name": encodeURIComponent(name) } });
+    if (sent.ok) return hash;
+    if ((sent.status === 404 || sent.status === 409) && attempt < 8) {
+      await wait(500 * 2 ** Math.min(attempt, 4));
+      continue;
+    }
+    throw new Error(sent.status === 413 ? `${name} is too big to share` : sent.status === 429 || sent.status === 404 ? `${name} didn't upload: ${await sent.text()}` : `${name} didn't upload (${sent.status})`);
+  }
 }
 
 /** Packs already fetched here, or sent from here. */
@@ -88,13 +100,14 @@ const fileName = (header: string | null, fallback: string) => {
   }
 };
 
-/** Fetches an image the document names. A peer's upload may still be on its way: it is tried again for a while. */
+/**
+ * Fetches an image the document names. The edit that names it reaches the room before its upload ends (a big image takes
+ * a while), so it is tried again for about two minutes; one still not there shows as missing.
+ */
 async function fetchAsset(key: string): Promise<void> {
   if (!/^[0-9a-f]{64}$/.test(key)) return;
-  for (let attempt = 0; attempt < 8; attempt++) {
+  for (let attempt = 0; attempt < 9; attempt++) {
     const got = await fetch(fileAt(key)).catch(() => null);
-    // Still gone after a moment: expired, or never sent. Whoever has it sends it again, under the same hash.
-    if (got?.status === 404 && attempt === 2) askRoom([key]);
     if (got?.ok) {
       await addAsset(fileName(got.headers.get("x-file-name"), key), got.headers.get("content-type") ?? "application/octet-stream", new Uint8Array(await got.arrayBuffer()));
       sent.add(key);
@@ -112,8 +125,7 @@ export async function fetchRoomFiles(doc: SceneDocument): Promise<void> {
   for (const hash of doc.packs ?? []) {
     if (fetched.has(hash)) continue;
     const got = await fetch(fileAt(hash));
-    // Expired: the others' packs still come, and whoever here has what it held packs it again (its new pack comes as
-    // a write).
+    // Gone (its room's files were deleted, or by hand): the others still come, and what it held shows as missing.
     if (got.status === 404) {
       gone.push(hash);
       continue;
@@ -127,35 +139,6 @@ export async function fetchRoomFiles(doc: SceneDocument): Promise<void> {
     asking.add(key);
     void fetchAsset(key).finally(() => asking.delete(key));
   }
-  if (gone.length) {
-    askRoom(gone);
-    throw new Error("part of this scene has expired; the others in the room are asked to send it again");
-  }
+  if (gone.length) throw new Error(`${gone.length === 1 ? "one of its files is" : `${gone.length} of its files are`} no longer stored, so what ${gone.length === 1 ? "it holds" : "they hold"} shows as missing`);
 }
 const asking = new Set<string>();
-
-/**
- * Sends again what the room found gone, of what this tab has: images under their own hash; a pack this tab loaded or
- * made, as a new pack of the objects in use, after a moment's wait (another tab may answer first, and the document
- * then names its pack instead). Returns each pack replaced and its replacement, for the document.
- */
-export async function resend(hashes: string[]): Promise<{ old: string; next: string }[]> {
-  const replaced: { old: string; next: string }[] = [];
-  for (const hash of hashes) {
-    const asset = assetOf(hash);
-    if (asset) {
-      await upload(asset.bytes, asset.name, asset.type);
-      continue;
-    }
-    if (!fetched.has(hash) || !model.doc.packs?.includes(hash)) continue;
-    await wait(Math.random() * 2000);
-    if (!model.doc.packs?.includes(hash)) continue;
-    const keys = importKeysInUse(model.doc);
-    if (!keys.length) continue;
-    const next = await upload(await sceneFile({ only: new Set(keys) }), "scene.3js", "application/zip");
-    fetched.add(next);
-    for (const key of keys) packed.add(key);
-    if (next !== hash) replaced.push({ old: hash, next });
-  }
-  return replaced;
-}

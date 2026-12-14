@@ -51,9 +51,9 @@
       { "name": "UPLOAD_BUDGET", "class_name": "UploadBudget" },
     ],
   },
-  // What shared scenes may upload in a UTC day, PUTs and the images rooms fetch together. The bucket's 30-day expiry
-  // keeps about 30 days of it.
-  "vars": { "DAILY_UPLOAD_BYTES": "5000000000" },
+  // What shared scenes may upload in a UTC day, PUTs and the images rooms fetch together: the site's ceiling, and each
+  // address's and each room's share of it; and what rooms may hold stored in all (server/uploadBudget.ts).
+  "vars": { "DAILY_UPLOAD_BYTES": "5000000000", "DAILY_UPLOAD_BYTES_PER_ADDRESS": "500000000", "DAILY_UPLOAD_BYTES_PER_ROOM": "1000000000", "STORED_BYTES_LIMIT": "100000000000" },
   "migrations": [
     {
       "tag": "v1",

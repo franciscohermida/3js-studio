@@ -18,6 +18,7 @@ import { apply, type Change, documentProblem, type Path, peek, type SceneDocumen
 import { type Editable, runTool, toolByName, TOOLS } from "@3js-studio/script";
 
 import { fetchImage, roomKey } from "./files.ts";
+import { releaseStored, roomHolding } from "./uploadBudget.ts";
 import { sameSite } from "./origin.ts";
 import { Agent, type Connection, type ConnectionContext } from "agents";
 
@@ -157,6 +158,8 @@ export class SceneRoom extends Agent<Env> {
     if (!head) return;
     this.#doc = JSON.parse(this.sql<{ data: string }>`SELECT data FROM snapshot_parts ORDER BY part`.map((r) => r.data).join("")) as SceneDocument;
     this.#seq = head.seq;
+    // A room that held its scene before the budget kept the list (2026-12-15) says so as it wakes; once, then a read.
+    void roomHolding(this.env, this.name, true);
     const batches = new Map<number, string[]>();
     for (const r of this.sql<{ seq: number; part: number; data: string }>`SELECT seq, part, data FROM write_parts WHERE seq > ${head.seq} ORDER BY seq, part`) {
       const list = batches.get(r.seq) ?? [];
@@ -181,21 +184,34 @@ export class SceneRoom extends Agent<Env> {
   async expireIfIdle() {
     const idle = Date.now() - this.#lastEdit > EXPIRE_AFTER_DAYS * DAY * 1000;
     if (idle && ![...this.getConnections()].length) {
+      // No more files from here on: the budget refuses new ones, and holdsScene says no. Then the files, listed twice,
+      // for one whose upload was already under way at the first listing.
+      await roomHolding(this.env, this.name, false);
+      this.#doc = null;
+      await this.#deleteFiles();
       await this.#deleteFiles();
       return void (await this.destroy());
     }
     await this.#keepExpiring();
   }
 
-  /** The room's files on R2 (rooms/<id>/), gone with it. */
+  /** Whether the room holds a scene: the file routes take uploads only into one that does (server/index.ts). */
+  holdsScene(): boolean {
+    return !!this.#doc;
+  }
+
+  /** The room's files on R2 (rooms/<id>/), gone with it, and their bytes given back to the site's storage count. */
   async #deleteFiles() {
     const prefix = roomKey(this.name, "");
     let cursor: string | undefined;
+    let freed = 0;
     do {
       const page = await this.env.FILES.list({ prefix, cursor });
       if (page.objects.length) await this.env.FILES.delete(page.objects.map((o) => o.key));
+      freed += page.objects.reduce((sum, o) => sum + o.size, 0);
       cursor = page.truncated ? page.cursor : undefined;
     } while (cursor);
+    if (freed) await releaseStored(this.env, freed);
   }
 
   #touched() {
@@ -263,6 +279,8 @@ export class SceneRoom extends Agent<Env> {
       if (size > MAX_DOCUMENT) return this.#send(connection, { type: "studio:refused", reason: "This scene is too big to share yet." });
       this.#doc = message.doc;
       this.#size = size;
+      // From now its files may come (server/index.ts asks the budget, which keeps the rooms that hold a scene).
+      void roomHolding(this.env, this.name, true);
       if (typeof message.owner === "string" && message.owner.length >= 16 && message.owner.length <= 128) this.sql`INSERT OR REPLACE INTO room_owner (id, token) VALUES (1, ${message.owner})`;
       this.#snapshot();
       this.#touched();
@@ -310,13 +328,6 @@ export class SceneRoom extends Agent<Env> {
       if (waiting?.to !== connection.id) return;
       waiting.done(message.result && Array.isArray(message.result.content) ? message.result : { isError: true, content: [{ type: "text", text: "The tab answered with nothing." }] });
       this.#tabCalls.delete(message.call);
-      return;
-    }
-    if (message.type === "studio:missing" && Array.isArray(message.hashes)) {
-      // Passed on to everyone else: the room holds no files, its people do.
-      if (!allowed(this.#writeBuckets, connection.id, WRITE_RATE)) return;
-      const hashes = message.hashes.filter((h) => typeof h === "string" && /^[0-9a-f]{64}$/.test(h)).slice(0, 64);
-      if (hashes.length) this.broadcast(JSON.stringify({ type: "studio:missing", hashes } satisfies ServerMessage), [connection.id]);
       return;
     }
     if (message.type === "studio:writes" && this.#doc && Array.isArray(message.writes) && message.writes.length) this.#writes(connection, peer, message.writes);
@@ -480,7 +491,7 @@ export class SceneRoom extends Agent<Env> {
       this.#fetching = true;
       let got: Awaited<ReturnType<typeof fetchImage>>;
       try {
-        got = await fetchImage(this.env, this.name, String(call.params?.arguments?.url ?? ""), request.url);
+        got = await fetchImage(this.env, this.name, request.headers.get("cf-connecting-ip") ?? "local", String(call.params?.arguments?.url ?? ""), request.url);
       } finally {
         this.#fetching = false;
       }

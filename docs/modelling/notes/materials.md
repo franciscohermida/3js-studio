@@ -53,5 +53,15 @@ change a material, so they made new ones and left the old ones behind.
 - A procedural material exports as its plain colour: bake it first ([baking](baking.md)), or use images.
 - Glass: see [glass](glass.md).
 
+**Seen elsewhere, untested here** (the scan-to-threejs skill of the open-source 3D Model Anything project, read
+2026-12-15):
+- A colour sampled from a photo is darker than the material, since the photo's lighting is in it: brighten it about
+  1.3–1.4×, then nudge it toward the photo.
+- Clearcoat roughness below 0.05 under strong lights overflowed half floats into black frames; anisotropy on a mesh
+  without tangents gave NaNs. Keep clearcoat roughness at 0.05 or above, and give an anisotropic mesh tangents.
+- For the app that draws the model: every forward light is evaluated on every lit pixel and costs more than linearly
+  (there, 1 light about 7 ms, 10 about 40 ms), and transmission re-renders the scene each frame. Let emissive parts
+  and bloom stand in for small glow lights, and prefer alpha to transmission where the two look the same.
+
 **Open, to measure:** which of the grain maps reads as leather at a viewer's distance and close up, with UVs from
 `studio.unwrap` against the 3D maps that need none; OpenPBR's fuzz and coat for leather against plain roughness.

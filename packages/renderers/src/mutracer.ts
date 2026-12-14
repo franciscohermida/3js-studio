@@ -159,11 +159,11 @@ function linearDenoiser(model: "small" | "standard"): Denoiser & { dispose(): vo
     async denoise({ device, width, height, color, albedo, normal, output }, { signal }) {
       const unet = await load(device);
       if (signal.aborted) return;
-      // The preview (at most 1.5 MP) as one tile where the device allows it (0.7 falls back to tiles past its limits,
-      // 0.6's wholeImage failed instead); a still, up to 4K, as the library tiles it (the same output, 0.7's notes say),
-      // since one tile that size can run the GPU out of memory, which 0.7 reports rather than tiling round. An abort rejects: the preview has moved on, so it is not a failure.
+      // The preview (at most 1.5 MP) for throughput, as one tile where the device allows it; a still, up to 4K, responsive,
+      // in the strips the library chooses (the same output, 0.7.1's notes say), since one tile that size can run the GPU
+      // out of memory. 0.7.1's priority replaced 0.7.0's tiling: "none" was "throughput". An abort rejects: the preview has moved on, so it is not a failure.
       const result = await unet
-        .denoise({ color: { data: color, width, height }, albedo: { data: albedo, width, height }, normal: { data: normal, width, height } }, { signal, tiling: model === "small" ? "none" : "auto" })
+        .denoise({ color: { data: color, width, height }, albedo: { data: albedo, width, height }, normal: { data: normal, width, height } }, { signal, priority: model === "small" ? "throughput" : "responsive" })
         .catch((error: unknown) => {
           if (error instanceof DOMException && error.name === "AbortError") return null;
           throw error;

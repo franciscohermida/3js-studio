@@ -1,48 +1,181 @@
-// The whole site's daily upload budget for a shared scene's files. R2 has no quota per bucket, and anyone with an
-// address can upload (accounts come later): the budget, with the bucket's 30-day expiry, holds what it stores to about
-// 30 days of it. Uploads (PUT /api/files) and the images rooms fetch for agents both spend from it; once a UTC day's is
-// spent, both are refused until the next day. One Durable Object counts it, so every upload in the world goes through
-// one place: a few bytes of storage, one call per upload.
+// The site's limits on shared scenes' files. R2 has no quota per bucket, and anyone with an address can upload
+// (accounts come later), so every new file is counted twice:
+// - against three shares of a UTC day: the whole site's (the ceiling), the uploading address's (an IPv6 address by its
+//   /64, which one machine usually holds whole), and the room's, so one client can't spend the whole day for everyone;
+// - against what the bucket may hold in all, the bytes stored by rooms, which a room's deletion gives back
+//   (SceneRoom.expireIfIdle). Nothing expires by age; a room's files go with the room.
+// Uploads (PUT /api/rooms/<room>/files) and the images rooms fetch for agents both count; a file already stored counts
+// nothing, and a file two people upload at once is counted once (the second waits: `pending`). One Durable Object counts
+// it all, so every upload in the world goes through one place: a few bytes of storage, one call per upload. Its calls run
+// one at a time (input gates), so a check and its count can't interleave. Once a day it counts the bucket's rooms/
+// afresh, which corrects whatever the running count missed (a Worker stopped between a put and its settle).
+// A stopgap until files need sign-in (boa's platform workscope, "Accounts, files and storage").
 import { DurableObject } from "cloudflare:workers";
 
-/** The budget when DAILY_UPLOAD_BYTES isn't set: 5 GB a day. */
-const DEFAULT_BUDGET = 5_000_000_000;
+/** The defaults when wrangler.jsonc's vars don't say: a day's 5 GB for the site, 500 MB an address, 1 GB a room; 100 GB stored. */
+const DEFAULTS = { site: 5_000_000_000, address: 500_000_000, room: 1_000_000_000, stored: 100_000_000_000 };
 
+type Share = "site" | "address" | "room";
+type Limits = typeof DEFAULTS;
+type Count = { used: number; warned?: boolean };
+type From = { address: string; room: string };
+
+const DAY = 86_400_000;
 const today = () => new Date().toISOString().slice(0, 10);
+const SHARES: Share[] = ["site", "address", "room"];
+/** A day's counts are kept under d:, so a new day drops them and nothing else. */
+const dayKeys = (from: From): Record<Share, string> => ({ site: "d:site", address: `d:address:${from.address}`, room: `d:room:${from.room}` });
+
+/** What a refused upload is told, by the limit that was reached. */
+const SPENT: Record<Share | "stored", string> = {
+  site: "Today's uploads for shared scenes are used up; try again tomorrow (UTC).",
+  address: "Today's uploads from this address are used up; try again tomorrow (UTC).",
+  room: "Today's uploads for this shared scene are used up; try again tomorrow (UTC).",
+  stored: "Shared scenes' storage is full for now; files free up as unused shared scenes expire.",
+};
+/** What the second of two uploads of one file at once is told: the first is on its way. */
+export const UPLOADING = "This file is being uploaded already.";
+/** What an upload into a room that holds no scene is told. */
+export const NO_SCENE = "No shared scene has that address.";
+
+/** An address as the daily share counts it: an IPv6 address by its /64 (its first four groups), IPv4 whole. */
+export function addressKey(ip: string): string {
+  if (!ip.includes(":")) return ip;
+  const [head = "", tail = ""] = ip.split("::");
+  const front = head ? head.split(":") : [];
+  const back = tail ? tail.split(":") : [];
+  const groups = ip.includes("::") ? [...front, ...Array(Math.max(0, 8 - front.length - back.length)).fill("0"), ...back] : front;
+  return `${groups.slice(0, 4).map((g) => g.toLowerCase().replace(/^0+(?=.)/, "")).join(":")}::/64`;
+}
 
 export class UploadBudget extends DurableObject<Env> {
-  /**
-   * Takes `bytes` from today's budget: true when it fit. A refusal is logged once a day, as an error, so Workers'
-   * Issues shows the day the budget ran out.
-   */
-  async spend(bytes: number, budget: number): Promise<boolean> {
+  /** Uploads counted and not yet stored, by R2 key, with when each started (forgotten after ten minutes). */
+  #pending = new Map<string, { bytes: number; from: From; at: number }>();
+
+  /** Today's counts: a new day starts them again. */
+  async #day(): Promise<void> {
     const day = today();
-    const kept = (await this.ctx.storage.get<{ day: string; used: number; warned?: boolean }>("today")) ?? { day, used: 0 };
-    const now = kept.day === day ? kept : { day, used: 0 };
-    if (now.used + bytes > budget) {
-      if (!now.warned) {
-        console.error(`Upload budget spent for ${day}: ${now.used} of ${budget} bytes used; uploads refused until tomorrow (UTC).`);
-        await this.ctx.storage.put("today", { ...now, warned: true });
-      }
-      return false;
-    }
-    await this.ctx.storage.put("today", { ...now, used: now.used + bytes });
-    return true;
+    if ((await this.ctx.storage.get<string>("day")) === day) return;
+    const old = await this.ctx.storage.list({ prefix: "d:" });
+    for (let i = 0; i < old.size; i += 128) await this.ctx.storage.delete([...old.keys()].slice(i, i + 128));
+    await this.ctx.storage.put("day", day);
+    // The daily recount, set going by the first upload.
+    if (!(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(Date.now() + DAY);
   }
 
-  /** Gives back what an upload took and didn't store (its bytes didn't match its hash). */
-  async refund(bytes: number): Promise<void> {
-    const kept = await this.ctx.storage.get<{ day: string; used: number; warned?: boolean }>("today");
-    if (kept?.day === today()) await this.ctx.storage.put("today", { ...kept, used: Math.max(0, kept.used - bytes) });
+  /** Logs a limit reached, once a day each, as an error, so Workers' Issues shows it. */
+  async #warn(key: string, count: Count, text: string): Promise<void> {
+    if (count.warned) return;
+    console.error(text);
+    await this.ctx.storage.put(key, { ...count, warned: true });
+  }
+
+  /**
+   * Counts `bytes` for a file about to be stored under `key`: null when it fits, else what was reached, or UPLOADING
+   * when the same file is on its way already (nothing is counted then). The caller settles it once the put is done.
+   */
+  async spend(key: string, bytes: number, from: From, limits: Limits): Promise<string | null> {
+    await this.#day();
+    const now = Date.now();
+    for (const [k, p] of this.#pending) if (now - p.at > 600_000) this.#pending.delete(k);
+    if (!(await this.ctx.storage.get<boolean>(`r:${from.room}`))) return NO_SCENE;
+    if (this.#pending.has(key)) return UPLOADING;
+    const keys = dayKeys(from);
+    const counts = (await this.ctx.storage.get<Count>([...Object.values(keys), "d:stored-warned"])) as Map<string, Count>;
+    const stored = (await this.ctx.storage.get<number>("stored")) ?? 0;
+    if (stored + bytes > limits.stored) {
+      await this.#warn("d:stored-warned", counts.get("d:stored-warned") ?? { used: 0 }, `Upload budget: storage is full: ${stored} of ${limits.stored} bytes held by rooms; new files refused.`);
+      return SPENT.stored;
+    }
+    for (const share of SHARES) {
+      const count = counts.get(keys[share]) ?? { used: 0 };
+      if (count.used + bytes <= limits[share]) continue;
+      await this.#warn(keys[share], count, `Upload budget: the ${share} share (${keys[share]}) is spent for ${today()}: ${count.used} of ${limits[share]} bytes; refused until tomorrow (UTC).`);
+      return SPENT[share];
+    }
+    const next: Record<string, Count | number> = { stored: stored + bytes };
+    for (const share of SHARES) {
+      const count = counts.get(keys[share]) ?? { used: 0 };
+      next[keys[share]] = { ...count, used: count.used + bytes };
+    }
+    await this.ctx.storage.put(next);
+    this.#pending.set(key, { bytes, from, at: now });
+    return null;
+  }
+
+  /** The put under `key` is done: kept, or not (its bytes didn't match its hash), when what it counted is given back. */
+  async settle(key: string, kept: boolean): Promise<void> {
+    const p = this.#pending.get(key);
+    this.#pending.delete(key);
+    if (kept || !p) return;
+    await this.#day();
+    const keys = Object.values(dayKeys(p.from));
+    const counts = (await this.ctx.storage.get<Count>(keys)) as Map<string, Count>;
+    const next: Record<string, Count | number> = { stored: Math.max(0, ((await this.ctx.storage.get<number>("stored")) ?? 0) - p.bytes) };
+    for (const k of keys) {
+      const count = counts.get(k);
+      if (count) next[k] = { ...count, used: Math.max(0, count.used - p.bytes) };
+    }
+    await this.ctx.storage.put(next);
+  }
+
+  /**
+   * The rooms that hold a scene, kept here (r:<id>, untouched by a new day) so an upload is checked without waking a
+   * room, or making one for a made-up id: a room says so when it takes its scene or wakes holding one, and takes it
+   * back before it deletes its files.
+   */
+  async holding(room: string, holds: boolean): Promise<void> {
+    if (holds) {
+      if (!(await this.ctx.storage.get<boolean>(`r:${room}`))) await this.ctx.storage.put(`r:${room}`, true);
+    } else await this.ctx.storage.delete(`r:${room}`);
+  }
+
+  /** What a room's deletion freed. */
+  async release(bytes: number): Promise<void> {
+    await this.ctx.storage.put("stored", Math.max(0, ((await this.ctx.storage.get<number>("stored")) ?? 0) - bytes));
+  }
+
+  /** Counts what rooms hold from the bucket itself (rooms/), and puts it in place of the running count. Returns it. */
+  async recount(): Promise<number> {
+    let total = 0;
+    let cursor: string | undefined;
+    do {
+      const page = await this.env.FILES.list({ prefix: "rooms/", cursor });
+      total += page.objects.reduce((sum, o) => sum + o.size, 0);
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor);
+    // Uploads still on their way were counted and aren't listed yet.
+    total += [...this.#pending.values()].reduce((sum, p) => sum + p.bytes, 0);
+    await this.ctx.storage.put("stored", total);
+    return total;
+  }
+
+  override async alarm(): Promise<void> {
+    try {
+      await this.recount();
+    } finally {
+      await this.ctx.storage.setAlarm(Date.now() + DAY);
+    }
   }
 }
 
-/** What the day's budget is: DAILY_UPLOAD_BYTES in wrangler.jsonc's vars, or 5 GB. */
-const budgetOf = (env: Env) => Number(env.DAILY_UPLOAD_BYTES) || DEFAULT_BUDGET;
+/** The limits: wrangler.jsonc's vars, or the defaults. */
+const limitsOf = (env: Env): Limits => ({
+  site: Number(env.DAILY_UPLOAD_BYTES) || DEFAULTS.site,
+  address: Number(env.DAILY_UPLOAD_BYTES_PER_ADDRESS) || DEFAULTS.address,
+  room: Number(env.DAILY_UPLOAD_BYTES_PER_ROOM) || DEFAULTS.room,
+  stored: Number(env.STORED_BYTES_LIMIT) || DEFAULTS.stored,
+});
 
-/** Spends `bytes` of the site's day; false when it's spent. */
-export const spendUpload = (env: Env, bytes: number) => env.UPLOAD_BUDGET.get(env.UPLOAD_BUDGET.idFromName("site")).spend(bytes, budgetOf(env));
-export const refundUpload = (env: Env, bytes: number) => env.UPLOAD_BUDGET.get(env.UPLOAD_BUDGET.idFromName("site")).refund(bytes);
+const budget = (env: Env) => env.UPLOAD_BUDGET.get(env.UPLOAD_BUDGET.idFromName("site"));
 
-/** What an upload refused for the budget is told. */
-export const BUDGET_SPENT = "Today's uploads for shared scenes are used up; try again tomorrow (UTC).";
+/**
+ * Counts `bytes` for `key`, a file from `address` into `room`: null when it fits, else why not. Settle it once the put is
+ * done (settleUpload), kept or not.
+ */
+export const spendUpload = (env: Env, key: string, bytes: number, from: From) => budget(env).spend(key, bytes, from, limitsOf(env));
+export const settleUpload = (env: Env, key: string, kept: boolean) => budget(env).settle(key, kept);
+/** Whether `room` holds a scene, as the upload check knows it. */
+export const roomHolding = (env: Env, room: string, holds: boolean) => budget(env).holding(room, holds);
+/** Gives back the bytes of files a room deleted. */
+export const releaseStored = (env: Env, bytes: number) => budget(env).release(bytes);

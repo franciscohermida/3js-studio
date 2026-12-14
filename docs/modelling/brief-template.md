@@ -8,7 +8,7 @@ changes").
 Model [the object] in 3js Studio.
 
 - **Reference:** [paths to the images; which one wins where they disagree].
-- **Sizes and placement:** [dimensions in metres, axes, origin, front].
+- **Sizes and placement:** [dimensions in metres, axes, origin, front; for a real product, its published size].
 - **What it is for:** [where it is used and how close it is seen].
 - **The bar:** rate your own work against the reference, honestly, with the evidence for each score. Keep working until
   it is at least [8/10].

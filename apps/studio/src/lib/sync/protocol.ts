@@ -64,9 +64,7 @@ export type ClientMessage =
   /** The tab that shared the scene pressed Stop (or Resume): the room refuses its agents' calls until it resumes. */
   | { type: "studio:pauseAgents"; paused: boolean; owner?: string }
   /** The answer to an agent's call the room handed this tab. */
-  | { type: "studio:agentResult"; call: number; result: ToolAnswer }
-  /** Files of the scene (their hashes) that aren't up there any more: expired, 30 days after they were stored. */
-  | { type: "studio:missing"; hashes: string[] };
+  | { type: "studio:agentResult"; call: number; result: ToolAnswer };
 
 export type ServerMessage =
   /** On joining: who you are, the document (null for an empty room), its sequence, who else is here. */
@@ -81,9 +79,7 @@ export type ServerMessage =
   | { type: "studio:notice"; text: string }
   | { type: "studio:left"; id: string }
   /** An agent's call for the tab that offered itself: run it there, answer with studio:agentResult. */
-  | { type: "studio:agentCall"; call: number; name: string; args: Record<string, unknown>; agent: string }
-  /** Someone here found these files gone: whoever has them sends them again (roomFiles.ts, resend). */
-  | { type: "studio:missing"; hashes: string[] };
+  | { type: "studio:agentCall"; call: number; name: string; args: Record<string, unknown>; agent: string };
 
 /**
  * The page tools a tab may lend a room's agents, by name: the views, selection,

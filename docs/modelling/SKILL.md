@@ -13,14 +13,18 @@ your model has that feature. A note says what exists and what has been measured;
    cut, sizes as asked.
 3. **Work against the reference.** List its visible features first and tick them off at the end. Get each main
    part's shape and section right beside the reference before its detail, and size what people use against a person
-   (a seat, a handle).
+   (a seat, a handle). When the reference is a real product, look up its published dimensions before reading sizes
+   off a picture. Primitives are parts of a shape, not the shape: a box standing in for a cushion is a first pass.
 4. **Parametric first:** primitives and shapes with their modifiers, looked up in the index (the studio may have the
    tool). Where a shape is better made by hand, poly-model it: a low-poly cage (an Editable Poly) subdivided by
    TurboSmooth keeps it light and its smoothness a setting. Where parts share a shape or a size, make them share it in
    the scene (one shape used by both, as an instance or a reference), so a change carries to every part. When fixes
    pile up on a part, rebuild it cleanly before the next fix.
 5. **Rate your own work before you stop.** Score it against the reference, honestly, with the evidence for each score.
-   If the request set a score, keep working until you reach it.
+   If the request set a score, keep working until you reach it. To get there, look at the model beside the reference
+   from the reference's own angle and at the distance it will be seen, name the largest difference, fix it, and look
+   again. The page tool `look` with `reference: { image, crop, opacity, mode: "blend" }` draws the reference over
+   the view from any camera, so this needs no render. A capture only shows the two; the judging is yours.
 
 ## Index
 
