@@ -10,6 +10,7 @@ import { type Modifier, modifierParameters, polyEdges } from "@open-formats/thre
 import { computed, shallowRef } from "vue";
 
 import { type ModifierChoice, modifierChoices, SHAPE_MODIFIERS } from "./modifierChoices.ts";
+import type { OperandNote, PassedSelection } from "./cookMessage.ts";
 import { docVersion, model, sceneView, selectedRow, showEndResult } from "./studio.ts";
 import { builderTypes, generatorType, placedScenes, placedVersion } from "./generatorTypes.ts";
 
@@ -83,44 +84,43 @@ export function settingsOf(id: string, row: StackRow): Modifier | null {
 export function errorOf(id: string, row: StackRow): string | null {
   const object = objectOf(id);
   // A file's object runs its stack when it's edited, not to be looked at.
-  const stack = object && (object.base.kind !== "import" || sceneView.isEvaluated(object.id)) ? sceneView.stackOf(object.id) : null;
-  if (!stack || row.live === null) return null;
-  return stack.error(row.live);
+  if (!object || (object.base.kind === "import" && !sceneView.isEvaluated(object.id)) || row.live === null) return null;
+  // Read without building the stack of an object cooked off the page: the engine's word came with its geometry.
+  return sceneView.modifierError(object.id, row.live);
 }
 
 /** What the engine notes about a modifier that works ("approximate: …"): said, not shown as an error. */
 export function noteOf(id: string, row: StackRow): string | null {
   const object = objectOf(id);
-  const stack = object && (object.base.kind !== "import" || sceneView.isEvaluated(object.id)) ? sceneView.stackOf(object.id) : null;
-  if (!stack || row.live === null || stack.error(row.live)) return null;
-  return stack.note(row.live);
+  if (!object || (object.base.kind === "import" && !sceneView.isEvaluated(object.id)) || row.live === null) return null;
+  if (sceneView.modifierError(object.id, row.live)) return null;
+  return sceneView.modifierNote(object.id, row.live);
+}
+
+/**
+ * A Boolean row's operands the engine applied that did nothing useful (a cut that misses the part, an added piece apart
+ * from it, an intersection that leaves nothing), each by its id: notes beside the operand, not errors.
+ */
+export function operandNotesOf(id: string, row: StackRow): OperandNote[] {
+  const object = objectOf(id);
+  if (!object || (object.base.kind === "import" && !sceneView.isEvaluated(object.id)) || row.live === null) return [];
+  return sceneView.operandNotes(object.id, row.live);
 }
 
 /** A sub-object selection on its way up the stack: its level, how many parts are picked, and how many more vertices soft selection reaches. */
-export interface PassedSelection {
-  level: string;
-  count: number;
-  soft: number;
-}
+export type { PassedSelection } from "./cookMessage.ts";
 
 /**
  * The sub-object selection leaving a row, as the engine evaluated it: the one an Editable Poly, Edit
  * Poly or Poly Select makes, carried on through the modifiers above it until one that changes the
- * polygons drops it. Null at object level. Max marks each such row with the level's icon.
+ * polygons drops it. Null at object level. Max marks each such row with the level's icon. Read without building the stack of
+ * an object cooked off the page.
  */
 export function selectionAt(id: string, row: StackRow): PassedSelection | null {
   const object = objectOf(id);
-  const stack = object && (object.base.kind !== "import" || sceneView.isEvaluated(object.id)) ? sceneView.stackOf(object.id) : null;
   const index = row.base ? -1 : row.live;
-  if (!stack || index === null) return null;
-  try {
-    const s = stack.selection(index);
-    if (!s) return null;
-    const picked = s.weights.filter((w: number) => w >= 1).length;
-    return { level: s.level, count: s.indices.length, soft: s.weights.filter((w: number) => w > 0).length - picked };
-  } catch {
-    return null;
-  }
+  if (!object || (object.base.kind === "import" && !sceneView.isEvaluated(object.id)) || index === null) return null;
+  return sceneView.selectionLeaving(object.id, index);
 }
 
 export function setEnabled(id: string, row: StackRow, enabled: boolean): void {
@@ -181,13 +181,21 @@ export function addModifier(id: string, choice: ModifierChoice): void {
 /** What the Modifier List offers at the selected row: the shape modifiers only where it is still a shape, as Max lists them. */
 export function choicesFor(id: string): ModifierChoice[] {
   const object = objectOf(id);
-  const stack = object && object.base.kind !== "import" ? sceneView.stackOf(object.id) : null;
   const row = rowsOf(id)?.[rowOf(id)];
   let shape = false;
-  try {
-    shape = !!stack?.shape({ upTo: !row || row.base ? -1 : (row.live ?? -1) });
-  } catch {
-    // Not evaluated yet: the plain list.
+  if (object && object.base.kind !== "import") {
+    // The end result and the base are known without the stack (an object cooked off the page has none until it is needed):
+    // a row in between asks the stack.
+    const count = object.modifiers.filter((m) => model.doc.modifiers[m]).length;
+    const upTo = !row || row.base ? -1 : (row.live ?? -1);
+    if (upTo === count - 1 && count > 0) shape = sceneView.endsInShape(object.id);
+    else if (upTo === -1 && (object.base.kind === "spline" || object.base.kind === "shape")) shape = true;
+    else
+      try {
+        shape = !!sceneView.stackOf(object.id)?.shape({ upTo });
+      } catch {
+        // Not evaluated yet: the plain list.
+      }
   }
   return modifierChoices.filter((c) => shape || !SHAPE_MODIFIERS.has(c.key));
 }
@@ -255,7 +263,8 @@ export function baseOf(id: string): { spec: PrimitiveSpec; params: Record<string
   }
   if (base?.kind !== "primitive" && base?.kind !== "light" && base?.kind !== "camera" && base?.kind !== "shape" && base?.kind !== "helper") return null;
   const spec = objectSpec(base.type);
-  return spec ? { spec, params: base.params } : null;
+  if (!spec) return null;
+  return { spec, params: base.params };
 }
 
 export function updateBase(id: string, name: string, value: Value): void {

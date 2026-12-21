@@ -1,11 +1,28 @@
 {
-  "extends": "../../tsconfig.base.json",
+  "extends": ["../../tsconfig.base.json", "../../tsconfig.vue.json"],
   "compilerOptions": {
     "jsx": "preserve",
     "types": ["vite/client", "node"],
     // The linked engine packages carry their own @types/three; one copy for the whole program, as
     // vite.config.ts dedupes three itself.
-    "paths": { "three": ["./node_modules/@types/three"], "three/*": ["./node_modules/@types/three/*"] }
+    "paths": {
+      "three": ["./node_modules/@types/three"],
+      "three/webgpu": ["./node_modules/@types/three/src/Three.WebGPU.d.ts"],
+      "three/tsl": ["./node_modules/@types/three/src/Three.TSL.d.ts"],
+      "three/*": ["./node_modules/@types/three/*"],
+      // A plugin's files (plugins/<name>/, which has no packages of its own) import what the studio has, from here.
+      "vue": ["./node_modules/vue/dist/vue.d.mts"],
+      // What the Vue content mapper's output for a `.vue` file imports.
+      "vue/jsx-runtime": ["./node_modules/vue/jsx-runtime/index.d.ts"],
+      "@vueuse/core": ["./node_modules/@vueuse/core/dist/index.d.ts"],
+      "@lucide/vue": ["./node_modules/@lucide/vue/dist/lucide-vue.d.ts"],
+      "@3js-studio/scene": ["../../packages/scene/src/index.ts"],
+      "@3js-studio/script": ["../../packages/script/src/index.ts"],
+      "@3js-studio/viewport": ["../../packages/viewport/src/index.ts"],
+      "@open-formats/vdb": ["./node_modules/@open-formats/vdb/src/index.ts"],
+      "@3js-studio/materials": ["../../packages/materials/src/index.ts"]
+    }
   },
-  "include": ["src/**/*.ts", "src/**/*.vue", "vite.config.ts"]
+  // Plugins beside the studio (plugins/<name>/studio and server.ts) are type-checked with it; a checkout without them has none.
+  "include": ["src/**/*.ts", "src/**/*.vue", "vite.config.ts", "../../plugins/*/studio/**/*.ts", "../../plugins/*/studio/**/*.vue", "../../plugins/*/server.ts", "../../plugins/*/server/**/*.ts", "../../plugins/*/solver/**/*.ts"]
 }

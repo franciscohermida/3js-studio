@@ -10,6 +10,7 @@ import { isKeyable, isKeyableValue, trackId } from "./animation.ts";
 const slopeOk = (v: unknown) => v === undefined || Number.isFinite(v) || (Array.isArray(v) && v.length <= 4 && v.every(Number.isFinite));
 import { objectSpec } from "./lights.ts";
 import { nodeNoteProblem, noteProblem } from "./notes.ts";
+import { lookProblem } from "./look.ts";
 
 /** Frames a scene may name, and the longest segment or range: 100,000 frames is over an hour at 24. */
 const MAX_FRAME = 10_000_000;
@@ -29,7 +30,7 @@ function countProblem(type: string, params: Record<string, unknown>): string | n
   for (const p of objectSpec(type)?.parameters ?? []) {
     const v = params[p.name];
     // Words a client sends (a Text's) are laid out by every other client: a sign's worth, not a book.
-    if (p.kind === "text" && v !== undefined && (typeof v !== "string" || v.length > 2000)) return `${p.label} is too long`;
+    if ((p.kind === "text" || p.kind === "file") && v !== undefined && (typeof v !== "string" || v.length > 2000)) return `${p.label} is too long`;
     if (p.kind !== "integer" || v === undefined) continue;
     if (!Number.isFinite(v) || (v as number) > (p.max ?? 200) * 5) return `${p.label} is too many`;
   }
@@ -82,6 +83,11 @@ export function documentProblem(doc: SceneDocument): string | null {
     if (r.time !== undefined && !["single", "segment", "range"].includes(r.time)) return "the render setting time is malformed";
     // A camera since deleted renders the active view: only its kind is checked.
     if (r.camera !== undefined && typeof r.camera !== "string") return "the render setting camera is malformed";
+    for (const name of ["reflectCaustics", "refractCaustics"]) if (r[name] !== undefined && typeof r[name] !== "boolean") return `the render setting ${name} is malformed`;
+  }
+  if (doc.look !== undefined) {
+    const wrong = lookProblem(doc.look);
+    if (wrong) return wrong;
   }
   // A grid deleted since leaves the home grid in use, not a broken scene.
   if (doc.activeGrid !== undefined && typeof doc.activeGrid !== "string") return "the active grid is malformed";
@@ -203,9 +209,10 @@ export function documentProblem(doc: SceneDocument): string | null {
       const count = (v: unknown, min: number, max: number) => typeof v === "number" && Number.isInteger(v) && v >= min && v <= max;
       const key = (v: unknown) => v === undefined || (typeof v === "string" && v.length > 0);
       const finite = (v: unknown) => v === undefined || (typeof v === "number" && Number.isFinite(v));
-      if (!isRecord(b) || !count(b.channel, 1, 99) || !key(b.recipe) || !key(b.lightMap) || !key(b.occlusionMap) || !key(b.completeMap)) return `node ${id}'s bake is malformed`;
+      if (!isRecord(b) || !count(b.channel, 1, 99) || !key(b.recipe) || !key(b.lightMap) || !key(b.direction) || !key(b.occlusionMap) || !key(b.completeMap)) return `node ${id}'s bake is malformed`;
       // A lightmap says how it was made.
       if (b.lightMap !== undefined && ((b.light !== "bounce" && b.light !== "all") || !count(b.size, 1, 16384) || !count(b.samples, 0, 1e6))) return `node ${id}'s bake is malformed: its lightmap needs light, size and samples`;
+      if (b.live !== undefined && !(Array.isArray(b.live) && b.live.every((l) => typeof l === "string"))) return `node ${id}'s bake is malformed: its live lights are a list of nodes`;
       if (!finite(b.intensity) || !finite(b.exposure)) return `node ${id}'s bake is malformed`;
       const v = b.vertexOcclusion;
       if (v !== undefined && !(isRecord(v) && typeof v.asset === "string" && count(v.count, 1, 1e9))) return `node ${id}'s bake has a malformed vertexOcclusion`;
@@ -307,4 +314,93 @@ function polyProblem(mesh: unknown): string | null {
   }
   if (edges !== undefined && (!isIndexList(edges, vertices, 0) || (edges as unknown[]).length % 2)) return "has malformed edges";
   return null;
+}
+
+/**
+ * Brings a document from before the Density Map and the Volume Grid up to date, in place; answers whether it changed
+ * anything. Deterministic, so every studio and a room make the same document from the same one.
+ * - A Fog Volume's Density From (and the `noise: true` before it) is gone. Noise becomes a Noise map in World XYZ in its
+ *   Density Map slot, with its settings, and its keyed offsets and phase become the map's keys; a file becomes a Volume
+ *   Grid in the same place, its extinction (Density over Fog Distance) its Density ×; even stays as it is.
+ * A Direct light from before its Light Cone gets Overshoot, which is how it lit: the whole world.
+ * The old settings each read as the renderers read them, a missing one as its fallback there, so what renders is the same.
+ */
+export function migrateDocument(doc: SceneDocument): boolean {
+  // What a room is sent is checked after this (documentProblem): anything not shaped as a document is left to that.
+  if (!isRecord(doc) || !isRecord(doc.objects) || !isRecord(doc.nodes) || (doc.maps !== undefined && !isRecord(doc.maps))) return false;
+  let changed = false;
+  const tracks = isRecord(doc.animation) && isRecord(doc.animation.tracks) ? doc.animation.tracks : undefined;
+  const trackOf = (path: string) => tracks?.[trackId(path)];
+  const moveTrack = (from: string, to: string | null, value: (v: number) => number = (v) => v) => {
+    const track = trackOf(from);
+    if (!isRecord(track) || !Array.isArray(track.keys) || !tracks) return;
+    delete tracks[trackId(from)];
+    if (to) tracks[trackId(to)] = { ...track, path: to, keys: track.keys.map((k) => (isRecord(k) && typeof k.v === "number" ? { ...k, v: value(k.v) } : k)) };
+  };
+  const num = (p: Record<string, unknown>, name: string, d: number) => (typeof p[name] === "number" && Number.isFinite(p[name]) ? (p[name] as number) : d);
+  const OLD = ["source", "noise", "noiseType", "noiseSize", "noiseLow", "noiseHigh", "noiseLevels", "noisePhase", "noiseX", "noiseY", "noiseZ", "file", "grid"];
+  for (const object of Object.values(doc.objects)) {
+    const base = isRecord(object) ? object.base : undefined;
+    // A Direct light saved before it had a cone lit the whole world, which is Overshoot.
+    if (isRecord(base) && base.kind === "light" && base.type === "directLight" && isRecord(base.params) && base.params.overshoot === undefined) {
+      base.params.overshoot = true;
+      changed = true;
+    }
+    if (!isRecord(base) || base.kind !== "helper" || base.type !== "fogVolume" || !isRecord(base.params) || !OLD.some((k) => k in base.params)) continue;
+    const p = base.params;
+    const source = p.source === "noise" || p.source === "file" || p.source === "even" ? p.source : p.noise === true ? "noise" : "even";
+    const at = `object:${object.id}/base/params`;
+    changed = true;
+    if (source === "file") {
+      // Extinction a unit is Density over Fog Distance (lightView's fallbacks for a missing one: 1 and 1).
+      const distance = Math.max(num(p, "distance", 1), 1e-6);
+      base.type = "volumeGrid";
+      base.params = {
+        file: typeof p.file === "string" ? p.file : "",
+        grid: typeof p.grid === "string" && p.grid.trim() ? p.grid : "density",
+        density: num(p, "density", 1) / distance,
+        color: typeof p.color === "string" ? p.color : "#ffffff",
+        anisotropy: num(p, "anisotropy", 0),
+        scatterGI: p.scatterGI === true,
+      };
+      moveTrack(`${at}/density`, `${at}/density`, (v) => v / distance);
+      for (const k of [...OLD, "shape", "length", "width", "height", "radius", "distance"]) if (k !== "file" && k !== "grid") moveTrack(`${at}/${k}`, null);
+      continue;
+    }
+    if (source === "noise") {
+      let id = `${object.id}-density`;
+      for (let k = 2; doc.maps?.[id]; k++) id = `${object.id}-density${k}`;
+      const node = Object.values(doc.nodes).find((n) => isRecord(n) && n.object === object.id);
+      const type = p.noiseType === "fractal" ? "Fractal" : p.noiseType === "turbulence" ? "Turbulence" : "Regular";
+      doc.maps ??= {};
+      doc.maps[id] = {
+        id,
+        name: `${node?.name ?? "Fog"} Density`,
+        type: "noise",
+        params: {
+          coords: "World XYZ",
+          noiseType: type,
+          color1: "#000000",
+          color2: "#ffffff",
+          size: Math.max(num(p, "noiseSize", 40), 1e-6),
+          low: num(p, "noiseLow", 0.3),
+          high: num(p, "noiseHigh", 0.7),
+          levels: num(p, "noiseLevels", 3),
+          phase: num(p, "noisePhase", 0),
+          offsetX: num(p, "noiseX", 0),
+          offsetY: num(p, "noiseY", 0),
+          offsetZ: num(p, "noiseZ", 0),
+        },
+        maps: {},
+      };
+      p.densityMap = id;
+      const into: Record<string, string> = { noiseSize: "size", noiseLow: "low", noiseHigh: "high", noiseLevels: "levels", noisePhase: "phase", noiseX: "offsetX", noiseY: "offsetY", noiseZ: "offsetZ" };
+      for (const [from, to] of Object.entries(into)) moveTrack(`${at}/${from}`, `map:${id}/params/${to}`);
+    }
+    for (const k of OLD) {
+      delete p[k];
+      moveTrack(`${at}/${k}`, null);
+    }
+  }
+  return changed;
 }

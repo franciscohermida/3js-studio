@@ -578,6 +578,12 @@
           {
             "label": "Compound Objects",
             "objects": []
+          },
+          {
+            "label": "VRay",
+            "objects": [
+              "volumeGrid"
+            ]
           }
         ]
       },
@@ -637,6 +643,12 @@
             ]
           },
           {
+            "label": "Daylight",
+            "objects": [
+              "sunLight"
+            ]
+          },
+          {
             "label": "Photometric",
             "objects": [
               "iesLight"
@@ -672,6 +684,12 @@
             "label": "Atmospheric Apparatus",
             "objects": [
               "fogVolume"
+            ]
+          },
+          {
+            "label": "Footsteps",
+            "objects": [
+              "footstep"
             ]
           }
         ]

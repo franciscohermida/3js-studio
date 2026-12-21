@@ -23,7 +23,8 @@ let failed = false;
 /** A file's relative imports, static and dynamic; one that isn't a file (written without its extension) fails the check, as it can't be followed. */
 function importsOf(file: string): string[] {
   const text = readFileSync(file, "utf8");
-  const found = [...text.matchAll(IMPORT), ...text.matchAll(DYNAMIC)].map((m) => resolve(dirname(file), m[1]!));
+  // A query (`?raw`, `?url`) is Vite's: the file is the path before it.
+  const found = [...text.matchAll(IMPORT), ...text.matchAll(DYNAMIC)].map((m) => resolve(dirname(file), m[1]!.replace(/\?.*$/, "")));
   for (const f of found)
     if (!existsSync(f)) {
       console.error(`Not followed: ${shown(file)} imports ${shown(f)}, which isn't a file (write its extension).`);

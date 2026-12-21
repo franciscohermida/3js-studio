@@ -27,24 +27,27 @@ import {
   viewSize,
   usedRenderer,
   frameToPng,
+  grainFrame,
   boaRayBackend,
   warnings,
   windowOpen,
 } from "../lib/render/render.ts";
 import { tracerKind } from "@3js-studio/renderers";
 import { useFloatingWindow } from "../lib/floatingWindow.ts";
-import { grade, gradeImage } from "../lib/render/grade.ts";
+import { display, gradeImage, look } from "../lib/render/grade.ts";
 import GradePanel from "./GradePanel.vue";
 import { denoised, denoiseInfo, denoiseQuality, showDenoised } from "../lib/render/denoise.ts";
+import { changing, renderWaits } from "../lib/render/warm.ts";
 import { actions, keymap } from "../lib/studio.ts";
 import WindowResize from "./WindowResize.vue";
 
 const header = useTemplateRef<HTMLElement>("header");
-const { style, startResize } = useFloatingWindow(
+const { style, startResize, raise } = useFloatingWindow(
   "render-window",
   header,
   { x: 260, y: 80, width: 860, height: 620 },
   { width: 360, height: 240 },
+  () => windowOpen.value,
 );
 
 // The image area: its size is what Fit resolution to window renders at.
@@ -60,9 +63,8 @@ const canvas = useTemplateRef<HTMLCanvasElement>("canvas");
  * out), as Max's Scene Linear Exposure in a view's colour management. The image's own exposure is the Exposure layer.
  */
 const exposure = computed({
-  get: () => grade.value.display.exposure,
-  set: (value: number) =>
-    (grade.value = { ...grade.value, display: { ...grade.value.display, exposure: value } }),
+  get: () => display.value.exposure,
+  set: (value: number) => (display.value = { ...display.value, exposure: value }),
 });
 const showGrade = useLocalStorage("3js-studio:render-show-grade", false);
 const showWarnings = ref(false);
@@ -82,20 +84,32 @@ const shownDenoised = computed(() => {
     : null;
 });
 
-function draw() {
-  const f = frame.value;
-  const c = canvas.value;
-  if (!f || !c) return;
-  if (c.width !== f.width) c.width = f.width;
-  if (c.height !== f.height) c.height = f.height;
-  const d = shownDenoised.value;
-  c.getContext("2d")?.putImageData(
-    gradeImage(f.width, f.height, d ? d.color : f.color, f.alpha, grade.value, true),
-    0,
-    0,
-  );
+/** The finish is on the GPU and comes back later: while one runs, frames that arrive are drawn once after it, the latest. */
+let drawing = false;
+let again = false;
+async function draw() {
+  if (drawing) {
+    again = true;
+    return;
+  }
+  drawing = true;
+  try {
+    do {
+      again = false;
+      const f = frame.value;
+      const c = canvas.value;
+      if (!f || !c) return;
+      const d = shownDenoised.value;
+      const image = await gradeImage(f.width, f.height, d ? d.color : f.color, f.alpha, look.value, display.value, true, false, grainFrame());
+      if (c.width !== f.width) c.width = f.width;
+      if (c.height !== f.height) c.height = f.height;
+      c.getContext("2d")?.putImageData(image, 0, 0);
+    } while (again);
+  } finally {
+    drawing = false;
+  }
 }
-watch([frame, canvas, shownDenoised, grade], draw, { deep: true });
+watch([frame, canvas, shownDenoised, look, display], draw, { deep: true });
 
 // Zoom and pan: 1 fits the image to the area; the wheel zooms about the cursor, a middle drag pans.
 const view = reactive({ zoom: 1, x: 0, y: 0 });
@@ -139,8 +153,9 @@ const elapsed = computed(() => {
 });
 const statusText = computed(() => {
   const seq = sequence.value ? `Frame ${sequence.value.frame} (${sequence.value.at} of ${sequence.value.total}) · ` : "";
-  if (status.value === "preparing") return `${seq}Preparing the scene…`;
+  if (status.value === "preparing") return `${seq}${renderWaits.value ? "Preparing the renderer…" : "Preparing the scene…"}`;
   if (status.value === "error") return problem.value;
+  if (changing.value) return `${seq}Preparing the renderer for the change…`;
   const f = frame.value;
   if (!f) return status.value === "idle" ? "Render the active perspective view (Shift+Q)." : "";
   const passes = f.coarse ? "first look" : `${f.passes} ${f.passes === 1 ? "pass" : "passes"}`;
@@ -191,7 +206,9 @@ const lit = "bg-sodium/90 text-sunken hover:bg-sodium hover:text-sunken";
 <template>
   <section
     v-if="windowOpen"
-    class="fixed z-40 flex flex-col overflow-hidden rounded-[4px] border border-rule bg-panel shadow-[0_12px_32px_rgb(0_0_0/0.5)]"
+    @pointerdown.capture="raise"
+    @focusin="raise"
+    class="fixed flex flex-col overflow-hidden rounded-[4px] border border-rule bg-panel shadow-[0_12px_32px_rgb(0_0_0/0.5)]"
     :style="style"
     aria-label="Rendered Frame Window"
   >

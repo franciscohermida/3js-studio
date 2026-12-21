@@ -8,9 +8,10 @@ import * as THREE from "three";
 import { computed, ref, shallowRef, watch } from "vue";
 
 import { actions, docVersion, model, viewports } from "../studio.ts";
-import { boaRaySource, lensOntoView, mode, startRender, stopRender } from "./render.ts";
+import { boaRaySource, directionalUnfollowed, lensOntoView, mode, startRender, stopRender } from "./render.ts";
 import { choiceOf, RENDERER_CHOICES } from "./renderers.ts";
 import { TraceScene } from "./traceScene.ts";
+import { onVolumeFrame } from "../volumes/fileVolume.ts";
 
 /** Which tracer ActiveShade uses (Max's Assign Renderer slot). */
 export const activeShadeTracer = useLocalStorage<TracerId>("3js-studio:active-shade-tracer", "mutracer");
@@ -67,7 +68,7 @@ export async function startTraced(index: number, id: TracerId = activeShadeTrace
     view.update(rect.width / Math.max(rect.height, 1));
     // Depth of field from the camera the view looks through, for the GPU tracers (boa-ray's comes in its scene).
     let lensKey = id === "boa-ray" ? "" : lensOntoView(camera as THREE.PerspectiveCamera, index);
-    const mirror = new TraceScene(camera);
+    const mirror = new TraceScene(camera, id === "mutracer");
     mirror.sync();
     const canvas = document.createElement("canvas");
     canvas.className = "block size-full";
@@ -94,6 +95,8 @@ export async function startTraced(index: number, id: TracerId = activeShadeTrace
       if (viewExposure() !== exposure) made.setViewExposure?.((exposure = viewExposure()));
       else edited = true;
     });
+    // A sequence's volume shows another frame's file: sent again (the time alone changes no document).
+    const stopFrames = onVolumeFrame(() => (edited = true));
     timer = window.setInterval(() => {
       const changed = mirror.sync();
       // Whether geometry changed, so three-gpu-pathtracer rebuilds its BVH only then (an edit in place is seen by version).
@@ -107,7 +110,7 @@ export async function startTraced(index: number, id: TracerId = activeShadeTrace
       }
       edited = false;
       const progress = made.progress();
-      traceProgress.value = progress;
+      traceProgress.value = id === "boa-ray" ? progress : { ...progress, notes: [...directionalUnfollowed(tracerKind(id)?.label ?? id), ...progress.notes] };
       // Shown a moment after its first samples: the tracer's canvas paints its first image a little after it counts
       // them (later with the denoiser), and until then the view would show black.
       if (!traceShowing.value && progress.phase === "error") readyAt = 0;
@@ -134,7 +137,10 @@ export async function startTraced(index: number, id: TracerId = activeShadeTrace
       }
     };
     frame = requestAnimationFrame(watchCamera);
-    stopping = stopDoc;
+    stopping = () => {
+      stopDoc();
+      stopFrames();
+    };
   } catch (error) {
     if (mine === run) fail(error);
   }
@@ -175,13 +181,16 @@ let lastSize = { width: 0, height: 0 };
 
 watch(activeShadeDenoise, (on) => tracer?.setDenoise(on));
 
-// The Rendered Frame Window's ActiveShade takes over from this one.
-watch(mode, (m) => {
-  if (m === "activeShade") stopTraced();
-});
-
 /** ActiveShade in the view (the view menu's items run startTraced directly). */
 export function registerActiveShadeActions(): void {
+  // The Rendered Frame Window's ActiveShade takes over from this one.
+  watch(mode, (m) => {
+    if (m === "activeShade") stopTraced();
+  });
+  // Another scene (File > New, Open, a room's scene) ends the trace: the tracer goes, its workers ended at once.
+  model.onChange((_changes, cause) => {
+    if (cause === "load" && tracedView.value !== null) stopTraced();
+  });
   // The ActiveShade slot: boa-ray in the Rendered Frame Window, the others in the perspective view.
   actions.register("render.activeShade", () => {
     if (activeShadeTracer.value !== "boa-ray") return actions.run("render.activeShadeInView");

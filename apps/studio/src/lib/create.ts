@@ -108,7 +108,10 @@ const PROMPTS: Record<CreationStep, string> = {
   radius2: "Move to set the second radius, then click.",
   point: "Click to place it.",
   aim: "Drag from where the camera stands to what it looks at.",
-  line: LINE_PROMPT,
+  // Read when asked: createLine.ts and this module import each other.
+  get line() {
+    return LINE_PROMPT;
+  },
 };
 
 /** Sets the object's parameters as the steps so far define them. */
@@ -228,8 +231,8 @@ function begin(type: string, hit: ToolHit) {
   const shape = isShapeType(type);
   const helper = isHelperType(type);
   const params = inSceneUnits(model.doc, spec.parameters, light ? lightDefaults(type) : camera ? cameraDefaults(type) : shape ? shapeDefaults(type) : helper ? helperDefaults(type) : primitiveDefaults(type));
-  // The sizes the mouse sets start at zero; a shape's others (a wall's thickness, a corner's radius) keep their defaults.
-  for (const p of spec.parameters) if (p.unit === "length" && !helper && (!shape || SHAPE_SIZES.has(p.name))) params[p.name] = 0;
+  // The sizes the mouse sets start at zero; a shape's or a light's others (a wall's thickness, a Direct light's cone) keep their defaults.
+  for (const p of spec.parameters) if (p.unit === "length" && !helper && ((!shape && !light) || SHAPE_SIZES.has(p.name))) params[p.name] = 0;
   const object: SceneObject = {
     id: newId(),
     base: light ? { kind: "light", type: lightTypeOf(type), params } : camera ? { kind: "camera", type, params } : shape ? { kind: "shape", type, params } : helper ? { kind: "helper", type, params } : { kind: "primitive", type, params },

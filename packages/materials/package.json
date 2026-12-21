@@ -9,7 +9,7 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "type-check": "tsc --noEmit",
+    "type-check": "tsrs --noEmit",
     "release": "vpx ./scripts/release.ts"
   },
   "dependencies": {
@@ -21,6 +21,7 @@
   "devDependencies": {
     "@types/three": "catalog:",
     "three": "catalog:",
+    "tsrs": "catalog:",
     "typescript": "catalog:"
   }
 }

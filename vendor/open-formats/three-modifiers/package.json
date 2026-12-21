@@ -1,6 +1,6 @@
 {
   "name": "@open-formats/three-modifiers",
-  "version": "0.9.9",
+  "version": "0.9.12",
   "license": "(MIT OR Apache-2.0) AND Apache-2.0 AND MIT",
   "private": true,
   "type": "module",
@@ -10,7 +10,7 @@
     "./parameters": "./src/parameters.ts"
   },
   "scripts": {
-    "type-check": "tsc --noEmit"
+    "type-check": "tsrs --noEmit -p tsconfig.json"
   },
   "peerDependencies": {
     "three": ">=0.160.0"
@@ -19,6 +19,7 @@
     "@types/node": "^26.6.5",
     "@types/three": "^0.187.0",
     "three": "^0.187.0",
-    "typescript": "~5.9.3"
+    "tsrs": "7.1.0",
+    "typescript": "7.1.2"
   }
 }

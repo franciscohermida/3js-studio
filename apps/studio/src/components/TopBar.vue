@@ -6,6 +6,10 @@ import { FolderOpen } from "@lucide/vue";
 import { onMounted, ref } from "vue";
 
 import { unsavedChanges } from "../lib/files.ts";
+import { whereProjectIs } from "../lib/project/browser.ts";
+import { projectToReopen, reopenProject, tabProject } from "../lib/project/project.ts";
+import { projectWork } from "../lib/project/projectFiles.ts";
+import { sizeText } from "../lib/project/sequences.ts";
 import { actions, fileName, keymap, open } from "../lib/studio.ts";
 import MenuBar from "./MenuBar.vue";
 import AgentPrompt from "./AgentPrompt.vue";
@@ -52,6 +56,31 @@ async function openSample() {
     </div>
     <MenuBar class="mr-3 self-center" />
     <div class="flex min-w-0 items-end">
+      <!-- The tab's project (File > New Project, Open Project), its folder in the tooltip. -->
+      <button
+        v-if="tabProject"
+        type="button"
+        class="mr-1 mb-1 flex h-6 max-w-56 items-center gap-1.5 self-center rounded-[3px] border border-rule px-2 text-muted hover:bg-hover"
+        :title="`Project ${tabProject.name}: ${whereProjectIs(tabProject)}`"
+        @click="actions.run('file.openProject')"
+      >
+        <FolderOpen class="size-3.5 shrink-0" aria-hidden="true" />
+        <span class="truncate text-ink">{{ tabProject.name }}</span>
+      </button>
+      <!-- A picked folder's project the tab was in: the browser asks again for permission, on this click. -->
+      <button
+        v-else-if="projectToReopen"
+        type="button"
+        class="mr-1 mb-1 flex h-6 max-w-64 items-center gap-1.5 self-center rounded-[3px] border border-sodium/60 px-2 text-sodium hover:bg-hover"
+        :title="`This tab's project, ${projectToReopen.name}: the browser asks to let the studio open its folder again`"
+        @click="reopenProject()"
+      >
+        <FolderOpen class="size-3.5 shrink-0" aria-hidden="true" />
+        <span class="truncate">Reopen {{ projectToReopen.name }}</span>
+      </button>
+      <span v-if="projectWork" class="mr-2 mb-1 self-center truncate text-muted tabular-nums" role="status">
+        {{ projectWork.what }}: {{ sizeText(projectWork.done) }} of {{ sizeText(projectWork.of) }}
+      </span>
       <div
         class="flex h-7 max-w-72 items-center rounded-t-[3px] border border-b-0 border-rule bg-panel px-3"
         :title="(fileName || 'Untitled') + (unsavedChanges ? ': changes not saved to a file' : '')"

@@ -6,10 +6,11 @@
   "description": "Max-style viewports for any three.js scene: one to four views of one scene, Max's navigation, grids, shading modes and selection brackets",
   "exports": {
     ".": "./src/index.ts",
+    "./support": "./src/support.ts",
     "./maxGizmo": "./src/maxGizmo.ts"
   },
   "scripts": {
-    "type-check": "tsc --noEmit"
+    "type-check": "tsrs --noEmit"
   },
   "dependencies": {
     "@3js-studio/behaviour": "workspace:*",
@@ -21,6 +22,7 @@
   "devDependencies": {
     "@types/three": "catalog:",
     "three": "catalog:",
+    "tsrs": "catalog:",
     "typescript": "catalog:"
   }
 }

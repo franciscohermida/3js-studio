@@ -16,7 +16,7 @@
     }
   },
   "scripts": {
-    "type-check": "tsc --noEmit",
+    "type-check": "tsrs --noEmit",
     "test": "vp exec vitest run"
   },
   "license": "MIT OR Apache-2.0",
@@ -32,6 +32,7 @@
     "@cloudflare/workers-types": "catalog:",
     "@types/node": "catalog:",
     "hono": "catalog:",
+    "tsrs": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:"
   }

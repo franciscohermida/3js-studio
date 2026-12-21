@@ -22,6 +22,11 @@ VectorCraft's Illustrator import (https://github.com/storytold/vectorcraft, crat
 and crates/eps/src/import/ate.rs), Copyright (c) 2026 ArtCraft Team and the VectorCraft contributors,
 under the MIT License or the Apache License, Version 2.0.
 
+crates/vdb was written from OpenVDB's source (https://github.com/AcademySoftwareFoundation/openvdb), Copyright
+Contributors to the OpenVDB Project, under the Apache License, Version 2.0, and reads Blosc as c-blosc
+(https://github.com/Blosc/c-blosc) lays it out, Copyright (c) 2009-2018 Francesc Alted and the Blosc Development
+Team, under the BSD 3-Clause License. No code of either is copied.
+
 crates/polystrata is a copy of the kernel of polystrata (https://github.com/pboyer/polystrata),
 Copyright (c) 2026 Peter Boyer, under the MIT License (crates/polystrata/LICENSE).
 

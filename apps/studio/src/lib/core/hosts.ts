@@ -7,6 +7,7 @@ import { newId } from "@3js-studio/scene";
 import { LAYER } from "@3js-studio/viewport";
 import { applyModifiers, type Modifier } from "@open-formats/three-modifiers";
 import * as THREE from "three";
+import type { WebGPURenderer } from "three/webgpu";
 import { MeshBVH } from "three-mesh-bvh";
 
 import { type CookHost, MAX_TO_THREE, type Pivot, pivotOf, recipeFrame, tidy, toMax, toModifier } from "@3js-studio/cook";
@@ -62,7 +63,8 @@ export type ReferencePart = { name: string; geometry: THREE.BufferGeometry } | {
 
 /** What a host's `prepare` is handed. */
 export interface HostDrawContext {
-  renderer: THREE.WebGLRenderer | object;
+  /** The views' renderer: WebGPU only. */
+  renderer: WebGPURenderer;
   scene: THREE.Scene;
   camera(name: string, aspect: number): THREE.PerspectiveCamera | null;
   layer: number;

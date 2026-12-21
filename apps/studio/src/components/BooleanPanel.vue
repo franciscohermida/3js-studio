@@ -2,7 +2,8 @@
 // The Boolean modifier's rollouts, as Max 2024 on lays them out: Add Operands (an operation's
 // button, then clicks on objects), the Operands list ([Base Object] first, each operand with its
 // operation, Use Material, order and Extract; a click on its name picks it for the transform tools),
-// Display (which operands the views show), and the engine's note when it can't run one.
+// Display (which operands the views show), and the engine's word when it can't run one, or when one it ran did nothing
+// useful (a cut that misses the part), said quietly under that operand.
 import type { Id } from "@3js-studio/scene";
 import { ArrowDown, ArrowUp, X } from "@lucide/vue";
 import { computed, ref } from "vue";
@@ -13,7 +14,12 @@ import { createShapeFromEdges } from "../lib/createShape.ts";
 import { docVersion, model } from "../lib/studio.ts";
 import Rollout from "./Rollout.vue";
 
-const props = defineProps<{ modifier: Id; error?: string | null }>();
+const props = defineProps<{ modifier: Id; error?: string | null; operandNotes?: { id: string; note: string }[] }>();
+/** The engine's note on an operand it applied that did nothing useful, sentence-cased. */
+const noteFor = (id: Id) => {
+  const note = props.operandNotes?.find((n) => n.id === id)?.note;
+  return note ? note[0]!.toUpperCase() + note.slice(1) : null;
+};
 const operands = computed(() => {
   void docVersion.value;
   return operandList(props.modifier);
@@ -97,6 +103,7 @@ const colorOf = (op: BooleanOperation) => BOOLEAN_OPERATIONS.find((o) => o.id ==
             <input type="checkbox" class="size-3 accent-sodium" :checked="o.applyMaterial === 'operand'" @change="setUseMaterial(modifier, k, ($event.target as HTMLInputElement).checked)" />Use Material
           </label>
           </span>
+          <p v-if="noteFor(o.id)" class="col-start-2 col-end-5 pb-1 text-muted">{{ noteFor(o.id) }}</p>
         </li>
       </ol>
       <p v-if="!operands.length" class="mt-1 text-faint">Click an operation above, then the objects to combine with this one.</p>

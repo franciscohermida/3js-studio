@@ -10,13 +10,14 @@
     "./vite": "./src/vite.ts"
   },
   "scripts": {
-    "type-check": "tsc --noEmit"
+    "type-check": "tsrs --noEmit"
   },
   "peerDependencies": {
     "vite": "*"
   },
   "devDependencies": {
     "@types/node": "catalog:",
+    "tsrs": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:"
   }

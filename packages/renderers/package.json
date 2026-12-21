@@ -8,13 +8,14 @@
   "exports": {
     ".": "./src/index.ts",
     "./boa-ray": "./src/boaRay.ts",
+    "./vrmesh": "./src/vrmesh.ts",
     "./mutracer": "./src/mutracer.ts",
     "./three-gpu-pathtracer": "./src/threeGpuPathtracer.ts",
     "./bench": "./src/bench/index.ts",
     "./sky": "./src/sky.ts"
   },
   "scripts": {
-    "type-check": "tsc --noEmit",
+    "type-check": "tsrs --noEmit",
     "release": "vpx ./scripts/release.ts"
   },
   "peerDependencies": {
@@ -23,7 +24,6 @@
     "@meimu/mutracer": "0.4.0",
     "@pmndrs/upscaler": "0.3.0",
     "oidn-webgpu": "0.7.1",
-    "onnxruntime-web": "*",
     "three": ">=0.187.0",
     "three-gpu-pathtracer": "0.0.31",
     "three-mesh-bvh": ">=0.10.1"
@@ -44,9 +44,6 @@
     "oidn-webgpu": {
       "optional": true
     },
-    "onnxruntime-web": {
-      "optional": true
-    },
     "three-gpu-pathtracer": {
       "optional": true
     },
@@ -61,10 +58,10 @@
     "@pmndrs/upscaler": "catalog:",
     "@types/three": "catalog:",
     "oidn-webgpu": "catalog:",
-    "onnxruntime-web": "catalog:",
     "three": "catalog:",
     "three-gpu-pathtracer": "catalog:",
     "three-mesh-bvh": "catalog:",
+    "tsrs": "catalog:",
     "typescript": "catalog:"
   }
 }

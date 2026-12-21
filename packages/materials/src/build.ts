@@ -10,7 +10,7 @@ import { type Id, type MapRecord, type MaterialRecord, type SceneDocument, wired
 import * as THREE from "three";
 import { MeshPhysicalNodeMaterial } from "three/webgpu";
 import { luminance } from "three/tsl";
-import { mapNode, mapsUnder, type NodeContext, normalOf, TEXTURE_MAPS } from "./nodes.ts";
+import { isTextureMap, mapNode, mapsUnder, type NodeContext, normalOf, TEXTURE_MAPS } from "./nodes.ts";
 import { setting, specOf } from "./specs.ts";
 
 /** Where a Bitmap's image comes from: the app's (the studio's assets and project folder; a game's own files). */
@@ -18,11 +18,16 @@ export interface MaterialImages {
   /** What a Bitmap's image depends on besides its settings (whether its file has arrived): a key that changes with it. */
   keyOf(map: MapRecord): string;
   /** Its image, handed to `ready` when it is there (now or later); `failed` with the file's name when it can't be read. */
-  load(map: MapRecord, ready: (image: TexImageSource) => void, failed: (name: string) => void): void;
+  load(map: MapRecord, ready: (image: TexImageSource) => void, failed: (name: string) => void, absent: () => void): void;
   /** A value that changes when any image may have arrived (a shared scene's files coming in late). */
   version?(): unknown;
   /** Its file's type (image/jpeg …): an exporter writes a JPEG or WebP as one, not as a PNG several times its size. */
   mimeOf?(map: MapRecord): string | undefined;
+  /**
+   * A Bitmap's texture made by the app itself (one compressed on the GPU), in place of one made here from its image: `color` when it
+   * holds colour (sRGB) rather than data. Its placing, tiling and colour space are still set here.
+   */
+  textureOf?(map: MapRecord, color: boolean): THREE.Texture | undefined;
 }
 
 /** A node material's plain twin, for the renderers that read three's ordinary materials (MuTracer, V-Ray, glTF). */
@@ -50,6 +55,26 @@ let onFailed: (name: string) => void = () => {};
 /** Where Bitmaps' images come from, set once by the app that draws (the studio, a game). */
 export function useMaterialImages(source: MaterialImages): void {
   images = source;
+}
+
+/** The images asked for and not there yet, by texture (one that can't be read, or that no map names any more, leaves too). */
+const loadingImages = new Map<string, object>();
+/** MaterialX materials whose graphs are still compiling: the views show an earlier version of each meanwhile. */
+const compiling = new Set<object>();
+
+/**
+ * Waits for the materials to be whole, at most `limit` milliseconds: their images loaded, and MaterialX graphs compiled, which
+ * an image arriving starts again. What is still missing: a picture or a render taken before shows those surfaces blank, or
+ * as they were.
+ */
+export async function materialsReady(limit: number): Promise<{ images: number; compiling: number }> {
+  const until = performance.now() + limit;
+  // Quiet twice over: an image that has just come is drawn, and its material made again, a moment later.
+  for (let quiet = 0; quiet < 2 && performance.now() < until; ) {
+    quiet = loadingImages.size || compiling.size ? 0 : quiet + 1;
+    if (quiet < 2) await new Promise((r) => setTimeout(r, 40));
+  }
+  return { images: loadingImages.size, compiling: compiling.size };
 }
 
 /** Called when a bitmap's image has loaded, to draw again. */
@@ -102,8 +127,11 @@ function checkerCanvas(c1: string, c2: string): HTMLCanvasElement {
   return canvas;
 }
 
-/** One tile of Max's Noise: fractal value noise that wraps, between its two colours. */
-function noiseCanvas(c1: string, c2: string, size: number, levels: number, phase: number): HTMLCanvasElement {
+/**
+ * One tile of Max's Noise on the UVs: value noise that wraps, between its two colours. Regular is one level, Fractal its
+ * Levels, Turbulence their folded sizes; Low and High stretch it.
+ */
+function noiseCanvas(c1: string, c2: string, size: number, levels: number, phase: number, type: string, low: number, high: number): HTMLCanvasElement {
   const n = 256;
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = n;
@@ -128,12 +156,13 @@ function noiseCanvas(c1: string, c2: string, size: number, levels: number, phase
     for (let i = 0; i < n; i++) {
       let sum = 0;
       let weight = 0;
-      for (let l = 0; l < levels; l++) {
+      for (let l = 0; l < (type === "Regular" ? 1 : levels); l++) {
         const w = 1 / 2 ** l;
-        sum += noise(i / n, j / n, cells * 2 ** l, l) * w;
+        const v = noise(i / n, j / n, cells * 2 ** l, l);
+        sum += (type === "Turbulence" ? Math.abs(2 * v - 1) : v) * w;
         weight += w;
       }
-      const t = sum / weight;
+      const t = Math.min(1, Math.max(0, (sum / weight - low) / Math.max(high - low, 1e-6)));
       const k = 4 * (j * n + i);
       image.data[k] = 255 * (a.r + (b.r - a.r) * t) ** (1 / 2.2);
       image.data[k + 1] = 255 * (a.g + (b.g - a.g) * t) ** (1 / 2.2);
@@ -268,45 +297,84 @@ export function surfaceOf(record: MaterialRecord) {
 
 /** Whether a material needs node drawing: a map three can't draw as a texture, or a glossiness map (read inverted). */
 export function needsNodes(doc: SceneDocument, record: MaterialRecord): boolean {
-  if (mapsUnder(doc, record.maps).some((m) => !TEXTURE_MAPS.has(m.type))) return true;
+  // A normal map of an image in the bump slot is three's own normalMap (update): no node for it. As nodes, its material
+  // reached boa-ray and MuTracer without any of its images, and three-gpu-pathtracer compiled a graph for each one.
+  const bump = surfaceOf(record).bump.slot;
+  const wire = record.maps[bump];
+  const normal = wire ? doc.maps?.[wiredId(wire).id] : undefined;
+  const image = normal && NORMAL_MAPS[normal.type]?.image;
+  const imageMap = image && normal.maps[image] ? doc.maps?.[wiredId(normal.maps[image]).id] : undefined;
+  const plain = !!imageMap && isTextureMap(imageMap);
+  const maps = plain ? Object.fromEntries(Object.entries(record.maps).filter(([slot]) => slot !== bump)) : record.maps;
+  if (mapsUnder(doc, maps).some((m) => !isTextureMap(m))) return true;
   return record.type === "vrayMtl" && !!record.maps.reflection_glossiness;
 }
 
-function textureOf(doc: SceneDocument, id: Id, colorData: boolean): THREE.Texture | null {
+/**
+ * What a map shows until its image arrives (an app may release images a few a frame, so a heavy scene's uploads don't hold one
+ * frame for most of a second): a plain grey, or for the slots where grey would mislead, what leaves the surface as it is (a flat
+ * normal, full opacity, no metal, no glow).
+ */
+export type Placeholder = "grey" | "normal" | "white" | "black";
+const PLACEHOLDERS: Record<Placeholder, [number, number, number]> = { grey: [128, 128, 128], normal: [128, 128, 255], white: [255, 255, 255], black: [0, 0, 0] };
+const placeholders = new WeakSet<object>();
+const placeholderOf = (kind: Placeholder) => {
+  const [r, g, b] = PLACEHOLDERS[kind];
+  const image = typeof ImageData === "undefined" ? { data: new Uint8ClampedArray([r, g, b, 255]), width: 1, height: 1 } : new ImageData(new Uint8ClampedArray([r, g, b, 255]), 1, 1);
+  placeholders.add(image);
+  return image;
+};
+/** Whether a texture's image is still its placeholder: what reads the map's image (an export, a renderer's file) waits for it. */
+export const isPlaceholder = (image: unknown): boolean => !!image && typeof image === "object" && placeholders.has(image);
+
+function textureOf(doc: SceneDocument, id: Id, colorData: boolean, placeholder: Placeholder = "grey"): THREE.Texture | null {
   const map: MapRecord | undefined = doc.maps?.[id];
-  if (!map || !(TEXTURE_MAPS.has(map.type) || map.type === "vrayBitmap")) return null;
+  if (!map || !(isTextureMap(map) || map.type === "vrayBitmap")) return null;
   const spec = specOf(map.type);
   const p = (name: string) => setting(map.params, spec, name);
   // The image is made again only when what it shows changes (the file, the checker's colours);
   // tiling, offset and angle change on the texture as it is, so a spinner drag decodes nothing. A
   // map wired into a colour slot and a data slot keeps a texture for each.
   const key = `${id}:${colorData}`;
-  const baked = map.type === "noise" ? ["color1", "color2", "size", "levels", "phase"] : map.type === "gradient" ? ["color1", "color2", "color3", "center", "gradientType"] : map.type === "checker" ? ["color1", "color2"] : ["asset", "uTile", "vTile"];
+  const baked = map.type === "noise" ? ["color1", "color2", "size", "levels", "phase", "noiseType", "low", "high"] : map.type === "gradient" ? ["color1", "color2", "color3", "center", "gradientType"] : map.type === "checker" ? ["color1", "color2"] : ["asset", "uTile", "vTile"];
   // Whether the image is here yet counts: in a shared scene it may arrive after the map does.
   const source = JSON.stringify([map.type, map.params.path ?? null, images.keyOf(map), ...baked.map(p)]);
   let made = textures.get(key);
   if (!made || made.json !== source) {
     made?.texture.dispose();
+    loadingImages.delete(key);
     let texture: THREE.Texture;
-    if (map.type === "checker") texture = new THREE.CanvasTexture(checkerCanvas(String(p("color1")), String(p("color2"))));
-    else if (map.type === "noise") texture = new THREE.CanvasTexture(noiseCanvas(String(p("color1")), String(p("color2")), num(p("size")), Math.round(num(p("levels"))), num(p("phase"))));
+    const own = map.type === "bitmap" || map.type === "vrayBitmap" ? images.textureOf?.(map, colorData) : undefined;
+    if (own) texture = own;
+    else if (map.type === "checker") texture = new THREE.CanvasTexture(checkerCanvas(String(p("color1")), String(p("color2"))));
+    else if (map.type === "noise") texture = new THREE.CanvasTexture(noiseCanvas(String(p("color1")), String(p("color2")), num(p("size")), Math.round(num(p("levels"))), num(p("phase")), String(p("noiseType")), num(p("low")), num(p("high"))));
     else if (map.type === "gradient") texture = new THREE.CanvasTexture(gradientCanvas(String(p("color1")), String(p("color2")), String(p("color3")), num(p("center")), p("gradientType") === "Radial"));
     else {
       const fresh = new THREE.Texture();
       texture = fresh;
+      fresh.image = placeholderOf(placeholder);
+      fresh.needsUpdate = true;
       // GLTFExporter writes an image in the type its texture names (PNG otherwise).
       const mime = images.mimeOf?.(map);
       if (mime === "image/jpeg" || mime === "image/webp") fresh.userData.mimeType = mime;
+      const loading = {};
+      loadingImages.set(key, loading);
+      const settled = () => void (loadingImages.get(key) === loading && loadingImages.delete(key));
       images.load(
         map,
         (image) => {
+          settled();
           fresh.image = untiled(image, tiles(map.type, p("uTile")), tiles(map.type, p("vTile")));
           fresh.needsUpdate = true;
           // A MaterialX document that went without this image (it hadn't loaded) is written again with it.
           if (waitingImages.delete(id)) imageArrivals.set(id, (imageArrivals.get(id) ?? 0) + 1);
           onReady();
         },
-        (name) => onFailed(name),
+        (name) => {
+          settled();
+          onFailed(name);
+        },
+        settled,
       );
     }
     texture.wrapS = tiles(map.type, p("uTile")) ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
@@ -344,7 +412,7 @@ const waitingImages = new Set<Id>();
 const imageArrivals = new Map<Id, number>();
 function imageUrlOf(image: unknown): string | null {
   const source = image as (CanvasImageSource & { width?: number; height?: number }) | null;
-  if (!source || !source.width || !source.height) return null;
+  if (!source || !source.width || !source.height || isPlaceholder(source)) return null;
   let url = imageUrls.get(source);
   if (url) return url;
   const canvas = document.createElement("canvas");
@@ -448,7 +516,7 @@ const NORMAL_MAPS: Record<string, { image: string; strength: string }> = {
 
 function update(doc: SceneDocument, record: MaterialRecord, m: THREE.MeshPhysicalMaterial | MeshPhysicalNodeMaterial) {
   const s = surfaceOf(record);
-  const map = (name: string, colorData: boolean) => (record.maps[name] ? textureOf(doc, record.maps[name], colorData) : null);
+  const map = (name: string, colorData: boolean, placeholder?: Placeholder) => (record.maps[name] ? textureOf(doc, record.maps[name], colorData, placeholder) : null);
   m.name = record.name;
   // What the V-Ray export and Back to Max read: the record as it is, its own family's settings.
   m.userData.record = { type: record.type, params: record.params };
@@ -457,10 +525,12 @@ function update(doc: SceneDocument, record: MaterialRecord, m: THREE.MeshPhysica
   // A map wired into a colour takes its place, as in Max (three would multiply the two).
   m.map = map(s.base, true);
   m.color = m.map ? new THREE.Color(1, 1, 1).multiplyScalar(baseWeightOf(record)) : s.color;
-  m.roughness = s.rough.value;
+  // So does a map wired into roughness or metalness: three multiplies the value by the map, and a Metalness left at its
+  // default 0 drew a brass map as plastic. The renderers' exports read these, so they agree.
   m.roughnessMap = s.rough.inverted ? null : map(s.rough.slot, false);
-  m.metalness = s.metal.value;
-  m.metalnessMap = map(s.metal.slot, false);
+  m.roughness = m.roughnessMap ? 1 : s.rough.value;
+  m.metalnessMap = map(s.metal.slot, false, "black");
+  m.metalness = m.metalnessMap ? 1 : s.metal.value;
   m.ior = Math.min(Math.max(s.ior, 1), 2.333);
   m.specularIntensity = s.specular;
   m.specularColor = s.specularColor;
@@ -472,7 +542,7 @@ function update(doc: SceneDocument, record: MaterialRecord, m: THREE.MeshPhysica
   m.sheen = s.sheen;
   m.sheenColor = s.sheenColor;
   m.sheenRoughness = s.sheenRoughness;
-  m.emissiveMap = map(s.emit, true);
+  m.emissiveMap = map(s.emit, true, "black");
   m.emissive = m.emissiveMap ? new THREE.Color(1, 1, 1) : s.emitColor;
   m.emissiveIntensity = s.emitIntensity;
   m.bumpMap = map(s.bump.slot, false);
@@ -483,13 +553,14 @@ function update(doc: SceneDocument, record: MaterialRecord, m: THREE.MeshPhysica
   const bumpMap = bumpWire ? doc.maps?.[wiredId(bumpWire).id] : undefined;
   const normalKind = bumpMap ? NORMAL_MAPS[bumpMap.type] : undefined;
   const normalImage = bumpMap && normalKind && bumpMap.maps[normalKind.image];
-  m.normalMap = normalImage ? textureOf(doc, wiredId(normalImage).id, false) : null;
+  m.normalMap = normalImage ? textureOf(doc, wiredId(normalImage).id, false, "normal") : null;
   if (m.normalMap && bumpMap && normalKind) {
-    const k = (num(setting(bumpMap.params, specOf(bumpMap.type), normalKind.strength)) || 1) * s.bump.scale;
+    // The normal map's own amount, 0 for none; not the material's Bump, which is a height map's, as the node form has it.
+    const k = num(setting(bumpMap.params, specOf(bumpMap.type), normalKind.strength));
     m.normalScale = new THREE.Vector2(k, k);
     m.bumpMap = null;
   }
-  m.alphaMap = map(s.cutout, false);
+  m.alphaMap = map(s.cutout, false, "white");
   m.alphaTest = m.alphaMap ? 0.5 : 0;
   // OpenPBR's inputs three's physical material has besides those (thin film, dispersion, anisotropy, a thin wall,
   // opacity), and every input for MuTracer, which takes OpenPBR as it is. Set back for the other types: the same three
@@ -695,7 +766,10 @@ export function materialFor(doc: SceneDocument, id: Id, options: { keepFile?: bo
           onCompiled(id);
         };
         made.material = build();
-        compileAhead(made.material).then(show, show);
+        compiling.add(made);
+        void compileAhead(made.material)
+          .then(show, show)
+          .finally(() => compiling.delete(made));
       }
     }
     return held.shown ?? held.material;

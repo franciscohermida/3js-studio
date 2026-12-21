@@ -14,7 +14,7 @@
 // at most MAX_PEOPLE connections, a rate per connection for writes and presence, and a room nobody
 // has edited for EXPIRE_AFTER_DAYS deletes itself (checked daily). Joining is rate limited per
 // address in the Worker (index.ts).
-import { apply, type Change, documentProblem, type Path, peek, type SceneDocument, write } from "@3js-studio/scene";
+import { apply, type Change, documentProblem, migrateDocument, type Path, peek, type SceneDocument, write } from "@3js-studio/scene";
 import { type Editable, runTool, toolByName, TOOLS } from "@3js-studio/script";
 
 import { fetchImage, roomKey } from "./files.ts";
@@ -171,6 +171,9 @@ export class SceneRoom extends Agent<Env> {
       this.#seq = seq;
       this.#sinceSnapshot++;
     }
+    // A scene stored before its Fog Volumes' Density From became a map slot and a Volume Grid is held as studios open it
+    // (each brings an older document up to date the same way, in SceneModel.load).
+    migrateDocument(this.#doc);
     this.#size = JSON.stringify(this.#doc).length;
     await this.#keepExpiring();
   }
@@ -269,6 +272,7 @@ export class SceneRoom extends Agent<Env> {
     if (message.type === "studio:init") {
       // Only an empty room takes a document, and only a whole one of a size it keeps.
       if (this.#doc) return;
+      migrateDocument(message.doc);
       const problem = documentProblem(message.doc);
       if (problem) {
         this.#send(connection, { type: "studio:refused", reason: `This scene can't be shared as it is: ${problem}.` });

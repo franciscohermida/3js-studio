@@ -4,7 +4,7 @@
 //
 // Listeners hear every change, whatever made it (an edit, undo, redo), with the paths that changed,
 // so a renderer updates only what moved.
-import { apply, type Change, emptyDocument, type Path, type SceneDocument, type Value, write } from "@3js-studio/scene";
+import { apply, type Change, emptyDocument, migrateDocument, type Path, type SceneDocument, type Value, write } from "@3js-studio/scene";
 
 import { History } from "./history.ts";
 
@@ -170,8 +170,9 @@ export class SceneModel {
     return { failed };
   }
 
-  /** Replaces the document; undo starts over. */
+  /** Replaces the document, brought up to date if it is older (migrateDocument); undo starts over. */
   load(doc: SceneDocument): void {
+    migrateDocument(doc);
     const session = this.session;
     this.session = null;
     this.#open = null;

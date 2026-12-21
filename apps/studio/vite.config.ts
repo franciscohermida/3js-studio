@@ -1,25 +1,27 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { fileURLToPath, URL } from "node:url";
+import { fileURLToPath, pathToFileURL, URL } from "node:url";
 
 import { cloudflare } from "@cloudflare/vite-plugin";
 import tailwindcss from "@tailwindcss/vite";
 import { templateCompilerOptions } from "@tresjs/core";
 import vue from "@vitejs/plugin-vue";
-import { build as viteBuild } from "vite";
-import { defineConfig, type Plugin } from "vite-plus";
+import { build as viteBuild, defineConfig, type Plugin } from "vite-plus";
 
 // The page's tools for an agent at /__mcp, dev only: the page-tools bridge (@boxofapps/page-mcp; docs/scripting.md).
 import { isLocalRequest, pageMcp } from "@boxofapps/page-mcp/vite";
+import { LEAN_INSTRUCTIONS } from "@3js-studio/script/agent-text";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const repo = fileURLToPath(new URL("../..", import.meta.url));
+/** Where a folder really is: a worktree's neighbours are links (scripts/worktree.ts), and modules are served from their real path. */
+const real = (path: string) => (existsSync(path) ? realpathSync.native(path) : path);
 // The engine, open-formats (README, "Setup").
-const openFormats = fileURLToPath(new URL("../../vendor/open-formats", import.meta.url));
+const openFormats = real(fileURLToPath(new URL("../../vendor/open-formats", import.meta.url)));
 // Its generated .max fixtures, where the checkout has them (Samples lists none otherwise).
 const samples = join(openFormats, "fixtures/max");
 // boa-ray, the renderer (Render, ActiveShade): its @boxofapps/ray-wasm package.
-const boaRay = fileURLToPath(new URL("../../vendor/boa-ray", import.meta.url));
+const boaRay = real(fileURLToPath(new URL("../../vendor/boa-ray", import.meta.url)));
 // The page tools' bridge (@boxofapps/page-mcp): its source is served from where its link points.
 const pageMcpLib = realpathSync(fileURLToPath(new URL("./node_modules/@boxofapps/page-mcp", import.meta.url)));
 
@@ -61,6 +63,8 @@ const KEEP_ON_DISK = 40;
 // A stack's mesh for open-formats, written by the page tool save_repro: PUT /@repros/<name>.bin | <name>.md into
 // scratch/repros (git ignores scratch/), where its examples/repro_bin.rs reads them as they are.
 const reprosFolder = join(repo, "scratch/repros");
+/** Scenes exported for a renderer outside the page. */
+const exportsFolder = join(repo, "scratch/exports");
 const sessionsPlugin: Plugin = {
   name: "3js-studio:sessions",
   apply: "serve",
@@ -80,6 +84,37 @@ const sessionsPlugin: Plugin = {
           writeFileSync(join(reprosFolder, name), Buffer.concat(chunks));
           res.setHeader("Content-Type", "text/plain");
           res.end(join(reprosFolder, name).replaceAll("\\", "/"));
+        } catch (error) {
+          res.statusCode = 500;
+          res.end(String(error));
+        }
+      });
+    });
+    // A scene exported for a renderer outside the page (export_vrscene with a folder): its files written here, a range of
+    // frames being too much to hand over as text.
+    server.middlewares.use("/@exports", (req, res) => {
+      const [folder = "", name = ""] = decodeURIComponent((req.url ?? "/").split("?")[0]!.slice(1)).split("/");
+      const plain = /^[A-Za-z0-9_][\w.-]{0,120}$/;
+      // DELETE /@exports/<folder>: the folder of an export that has been used.
+      if (isLocalRequest(req) && req.method === "DELETE" && plain.test(folder) && !name) {
+        rmSync(join(exportsFolder, folder), { recursive: true, force: true });
+        res.setHeader("Content-Type", "text/plain");
+        res.end("removed");
+        return;
+      }
+      if (!isLocalRequest(req) || req.method !== "PUT" || !plain.test(folder) || !plain.test(name)) {
+        res.statusCode = isLocalRequest(req) ? 400 : 403;
+        res.end();
+        return;
+      }
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        try {
+          mkdirSync(join(exportsFolder, folder), { recursive: true });
+          writeFileSync(join(exportsFolder, folder, name), Buffer.concat(chunks));
+          res.setHeader("Content-Type", "text/plain");
+          res.end(join(exportsFolder, folder).replaceAll("\\", "/"));
         } catch (error) {
           res.statusCode = 500;
           res.end(String(error));
@@ -266,6 +301,7 @@ function oneLine(value: unknown): string {
   }
   return JSON.stringify(value) ?? "null";
 }
+
 const hostsPlugin: Plugin = {
   name: "3js-studio:hosts",
   resolveId: (id) => (id === "virtual:studio-hosts" ? "\0virtual:studio-hosts" : undefined),
@@ -408,57 +444,13 @@ const leanMcpPlugin: Plugin = {
           const body = (await answer.json()) as { result?: { tools?: { name: string }[]; instructions?: string } };
           if (msg.method === "tools/list" && body.result?.tools) body.result.tools = [...body.result.tools.filter((t) => LEAN.has(t.name)), NEW_SCENE, UNDO];
           if (msg.method === "initialize" && body.result)
-            body.result.instructions =
-              "3js Studio, the lean set: a 3D editor that works as 3ds Max does, open in a browser tab. Read script_reference first (the script API in brief, how a Max modeller builds), then build with run_script: parametric objects and modifiers first, a Boolean for holes and cuts. Every writing call answers with a geometry report; check with measure, mesh_check and look; undo takes a step back. Every tool is at /__mcp.";
+            body.result.instructions = LEAN_INSTRUCTIONS;
           reply(body);
         } catch (error) {
           if (!res.headersSent) reply({ jsonrpc: "2.0", id: msg.id ?? null, error: { code: -32603, message: `The lean set couldn't reach /__mcp: ${error instanceof Error ? error.message : String(error)}` } });
         }
       });
     });
-  },
-};
-
-// The site's showcase of modelling runs at /showcase (models, pictures and reports), served while developing from a
-// folder the published repository doesn't carry, and its published copy (index.published.html, whose pictures come
-// from the public bucket through /api/public/) shipped in the client build as /showcase/. Without that folder, both
-// do nothing.
-const showcaseDir = join(repo, "bench/modelling/showcase");
-const showcaseFiles = (dir = showcaseDir): string[] =>
-  existsSync(dir)
-    ? readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? (e.name === "scripts" ? [] : showcaseFiles(join(dir, e.name))) : e.name === "index.html" || e.name === "scene.json" || /\.(png|glb)$/.test(e.name) || /^reference\.(jpg|png)$/.test(e.name) ? [join(dir, e.name)] : []))
-    : [];
-const showcasePlugin: Plugin = {
-  name: "3js-studio:showcase",
-  configureServer(server) {
-    server.middlewares.use("/showcase", (req, res, next) => {
-      let path: string;
-      try {
-        path = decodeURIComponent((req.url ?? "/").split("?")[0]!);
-      } catch {
-        res.statusCode = 400;
-        res.end("Bad request");
-        return;
-      }
-      if ((path === "" || path === "/") && !req.originalUrl?.split("?")[0]!.endsWith("/")) {
-        res.statusCode = 301;
-        res.setHeader("location", "/showcase/");
-        res.end();
-        return;
-      }
-      const file = resolve(showcaseDir, `.${path === "/" || path === "" ? "/index.html" : path}`);
-      if (!file.startsWith(showcaseDir) || !showcaseFiles().includes(file)) return next();
-      // A model's reference photo is served here, on this machine only (it is never staged for the bucket).
-      res.setHeader("content-type", file.endsWith(".png") ? "image/png" : file.endsWith(".jpg") ? "image/jpeg" : file.endsWith(".glb") ? "model/gltf-binary" : file.endsWith(".json") ? "application/json" : "text/html; charset=utf-8");
-      res.end(readFileSync(file));
-    });
-  },
-  writeBundle(options) {
-    // The client environment's output (dist/client), the one the Worker serves as assets: the page alone.
-    const page = join(showcaseDir, "index.published.html");
-    if (this.environment?.name !== "client" || !options.dir || !existsSync(page)) return;
-    mkdirSync(join(options.dir, "showcase"), { recursive: true });
-    writeFileSync(join(options.dir, "showcase", "index.html"), readFileSync(page));
   },
 };
 
@@ -516,6 +508,20 @@ const fullReloadPlugin: Plugin = {
   },
 };
 
+// Plugins' local-server sides (plugins/README.md): each plugins/<name>/server.ts that is there exports `server`, a plugin of
+// this server (a simulator runs its native programs through one). A checkout without the folder has none.
+const pluginsDir = join(repo, "plugins");
+const pluginServers: Plugin[] = [];
+for (const name of existsSync(pluginsDir) ? readdirSync(pluginsDir) : []) {
+  const at = join(pluginsDir, name, "server.ts");
+  if (existsSync(at)) pluginServers.push(((await import(pathToFileURL(at).href)) as { server: Plugin }).server);
+}
+
+// What only one site has, pages and routes of its own: site.ts beside this file exports `plugins`, and `pages`, the build's entries
+// beyond the studio's by name. A checkout without the file has none; a fork can write one.
+const siteFile = join(here, "site.ts");
+const site: { plugins: Plugin[]; pages: Record<string, string> } = existsSync(siteFile) ? await import(pathToFileURL(siteFile).href) : { plugins: [], pages: {} };
+
 // Port 8440.
 // The folder by its real name. Started from a path in another case (a terminal opened in a folder spelt in other letter case than its real name), the
 // server watched files under that spelling while the linked packages were served under the real one, so an edit to
@@ -529,7 +535,10 @@ try {
 export default defineConfig({
   root: realpathSync.native(here),
   // samplesPlugin before cloudflare(), so /@samples is served before requests reach the Worker.
-  plugins: [vue({ ...templateCompilerOptions }), tailwindcss(), samplesPlugin, sessionsPlugin, hostsPlugin, leanMcpPlugin, showcasePlugin, sandboxPlugin, fullReloadPlugin,
+  plugins: [vue({ ...templateCompilerOptions }), tailwindcss(), samplesPlugin, sessionsPlugin, hostsPlugin, leanMcpPlugin, sandboxPlugin, fullReloadPlugin,
+    (await import("./projectsPlugin.ts")).projectsPlugin, // Projects on this computer, and volumes' headers (projectsPlugin.ts).
+    ...pluginServers,
+    ...site.plugins,
     pageMcp({
       name: "studio-page",
       instructions:
@@ -544,9 +553,8 @@ export default defineConfig({
   // three-mesh-bvh once too: a host's generators (on a vendored 0.10.0 branch, whose changes are all in src/webgpu)
   // brought a second copy beside the studio's, "Multiple instances of three-mesh-bvh being imported", each with its own
   // BVH class for a mesh's boundsTree.
-  resolve: { dedupe: ["three", "three-mesh-bvh", "@open-formats/three-modifiers", "@3js-studio/cook"] },
-  // ONNX Runtime (the denoiser) finds its .wasm files next to its own module; pre-bundling would
-  // move it away from them.
+  // Plugins (plugins/, beside apps/) have no packages of their own: what they import is the studio's, resolved from here.
+  resolve: { dedupe: ["three", "three-mesh-bvh", "@open-formats/three-modifiers", "@3js-studio/cook", "vue", "@vueuse/core", "@lucide/vue", "@3js-studio/scene", "@3js-studio/script", "@3js-studio/viewport", "@3js-studio/realtime", "@open-formats/vdb", "@3js-studio/materials"] },
   // three itself is bundled in one go: found piecemeal (three, then three/webgpu), the pre-bundler
   // leaves two copies of its core, and WebGPU can't then recognise a light made from the other.
   // MuTracer and three-gpu-pathtracer stay out too: they find their workers and WebAssembly next to
@@ -554,11 +562,13 @@ export default defineConfig({
   // three-mesh-bvh stays out as well: the pre-bundler keeps one copy a name, and a host's module may bring its own build
   // (a 0.10 branch, where intersectsTriangle is renamed). Whichever loaded first was served to everyone, and
   // three-gpu-pathtracer failed to load ("does not provide an export named 'intersectsTriangle'").
-  optimizeDeps: { exclude: ["@open-formats/geo", "onnxruntime-web", "@meimu/mutracer", "three-gpu-pathtracer", "three-mesh-bvh", "three-mesh-bvh/webgpu", "three-mesh-bvh/worker"], include: ["three", "three/webgpu", "three/tsl", "oidn-webgpu"] },
+  optimizeDeps: { exclude: ["@open-formats/geo", "@meimu/mutracer", "three-gpu-pathtracer", "three-mesh-bvh", "three-mesh-bvh/webgpu", "three-mesh-bvh/worker"], include: ["three", "three/webgpu", "three/tsl", "oidn-webgpu"] },
   // The compare page (src/compare) is a page of its own, loading none of the editor. Client only: at the
   // top level this would also be the Worker's entry.
-  environments: { client: { build: { rollupOptions: { input: { main: join(here, "index.html"), compare: join(here, "compare.html") } } } } },
-  server: { port: 8440, fs: { allow: [repo, openFormats, boaRay, pageMcpLib, ...hosts.map((h) => h.root)] } },
+  environments: { client: { build: { rollupOptions: { input: { main: join(here, "index.html"), compare: join(here, "compare.html"), ...site.pages } } } } },
+  // STUDIO_FROZEN=1 serves the code as it stood when each module was first asked for, and watches nothing: for a long job in
+  // a tab, which an edit here, in open-formats or in boa-ray would otherwise reload.
+  server: { port: 8440, ...(process.env.STUDIO_FROZEN && { watch: null }), fs: { allow: [repo, openFormats, boaRay, pageMcpLib, ...hosts.map((h) => h.root)] } },
   // boa-ray renders in module workers that import its WebAssembly.
   worker: { format: "es" },
 });

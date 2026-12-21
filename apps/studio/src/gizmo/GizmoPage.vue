@@ -45,11 +45,12 @@ onBeforeUnmount(() => window.removeEventListener("keydown", keys));
   <div class="flex h-full flex-col bg-background text-foreground">
     <header class="flex flex-wrap items-center gap-x-6 gap-y-2 border-b px-4 py-2 text-sm">
       <h1 class="font-medium">Transform gizmos</h1>
-      <ToggleGroup v-model="kind" type="single" size="sm" variant="outline" aria-label="Gizmo">
+      <!-- One of each is always pressed: pressing the pressed item again (reka writes undefined) changes nothing. -->
+      <ToggleGroup :model-value="kind" type="single" size="sm" variant="outline" aria-label="Gizmo" @update:model-value="(v) => v && (kind = v)">
         <ToggleGroupItem value="max">3ds Max</ToggleGroupItem>
         <ToggleGroupItem value="three">three.js</ToggleGroupItem>
       </ToggleGroup>
-      <ToggleGroup v-model="mode" type="single" size="sm" variant="outline" aria-label="Transform">
+      <ToggleGroup :model-value="mode" type="single" size="sm" variant="outline" aria-label="Transform" @update:model-value="(v) => v && (mode = v)">
         <ToggleGroupItem value="translate">Move <Kbd class="bg-raised text-foreground">W</Kbd></ToggleGroupItem>
         <ToggleGroupItem value="rotate">Rotate <Kbd class="bg-raised text-foreground">E</Kbd></ToggleGroupItem>
         <ToggleGroupItem value="scale">Scale <Kbd class="bg-raised text-foreground">R</Kbd></ToggleGroupItem>

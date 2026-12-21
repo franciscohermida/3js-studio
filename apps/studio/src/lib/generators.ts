@@ -12,6 +12,7 @@ import { geometryFromThree } from "@open-formats/geo";
 import { LAYER } from "@3js-studio/viewport";
 import { loadModifiers } from "@open-formats/three-modifiers";
 import * as THREE from "three";
+import type { WebGPURenderer } from "three/webgpu";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { hosts } from "virtual:studio-hosts";
 import { ref, shallowRef, watch } from "vue";
@@ -867,7 +868,7 @@ export function hostMaterialFor(node: SceneNode): THREE.Material | null {
 const HOST_LAYER = 16;
 
 /** Just before the views draw: the open asset's host prepares what its materials read (a projector's depth). */
-export function prepareHosts(renderer: { getRenderTarget(): unknown; setRenderTarget(target: never): void }, scene: THREE.Scene): void {
+export function prepareHosts(renderer: WebGPURenderer, scene: THREE.Scene): void {
   const host = currentAsset ? loaded.get(currentAsset.host) : undefined;
   if (!host?.module.prepare) return;
   const target = renderer.getRenderTarget();

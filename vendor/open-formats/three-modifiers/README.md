@@ -27,7 +27,7 @@ module. A package of their own would mean a second copy of that module or a shar
 
 ```sh
 node build.ts                                   # the wasm, into pkg/
-npx tsc --noEmit -p .                           # types
+pnpm type-check                                 # types (tsrs, TypeScript 7.1)
 node release.ts --to <folder>                   # a versioned tarball, recording its commit
 ```
 

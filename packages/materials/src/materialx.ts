@@ -422,8 +422,12 @@ ${fallback ? `    ${fallback}
     // loader reads a wired normal in the object's space. For the views, turned from world to object first, so one
     // graph draws the same in the views, the tracers and a game (a model's stippled normal, 2026-12-13). The document a
     // tracer or a file gets says world, as MaterialX does.
-    // In Max's world, a normal the graph made in three's (X, Y, Z) is (X, −Z, Y).
-    if (text && options.maxAxes && NORMALS.has(n) && text.includes("nodename=")) {
+    // In Max's world, a normal the graph made in three's (X, Y, Z) is (X, −Z, Y). Not one that bends the
+    // surface's own normal (a normal map, a bump): the renderer gives it that one, in its world already, and turned again
+    // an upright wall's faced the ground.
+    const mapped = wire ? doc.maps?.[wiredId(wire).id] : undefined;
+    const ownNormal = !!bump || mapped?.type === "normalBump" || mapped?.type === "vrayNormalMap" || ((mapped?.type === "mx_normalmap" || mapped?.type === "mx_bump") && !mapped.maps.normal);
+    if (text && options.maxAxes && !ownNormal && NORMALS.has(n) && text.includes("nodename=")) {
       const from = /nodename="([^"]+)"(?: output="([^"]+)")?/.exec(text)!;
       const p = `max_${n}`;
       nodes.push(

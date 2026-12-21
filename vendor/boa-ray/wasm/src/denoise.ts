@@ -172,7 +172,8 @@ async function onnxRuntime(
  * frame already scaled by OIDN's whole-frame autoexposure and zero-padded to a multiple of 16, and
  * runs it as one tile. oidn-webgpu's own exposure (per tile), padding (repeated edge pixels) and tiling
  * (seams) each put its result up to 70 sRGB steps from native OIDN; this way it matches it within 3.5.
- * A device that can't hold the whole frame falls back to oidn-webgpu's tiles.
+ * A device that can't hold the whole frame gets oidn-webgpu's row strips (`priority: "throughput"` falls back to
+ * them by itself), which since 0.7.1 run the downsampled layers over the whole image.
  */
 async function oidnWeb(tza: Uint8Array): Promise<Denoiser> {
   if (typeof navigator === "undefined" || !navigator.gpu) throw new Error("no WebGPU");
@@ -183,33 +184,27 @@ async function oidnWeb(tza: Uint8Array): Promise<Denoiser> {
     requiredFeatures: adapter.features.has("shader-f16") ? ["shader-f16"] : [],
     requiredLimits: { maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize, maxBufferSize: adapter.limits.maxBufferSize },
   });
-  const { initUNetFromBuffer } = await import("oidn-webgpu");
-  let unet: Awaited<ReturnType<typeof initUNetFromBuffer>>;
+  const { loadDenoiser } = await import("oidn-webgpu");
+  let denoiser: Awaited<ReturnType<typeof loadDenoiser>>;
   try {
-    const weights = tza.buffer.slice(tza.byteOffset, tza.byteOffset + tza.byteLength) as ArrayBuffer;
-    unet = await initUNetFromBuffer(weights, { device }, { aux: true, hdr: true, precision: "auto" });
+    // Albedo and normal guides are inferred from the weights
+    denoiser = await loadDenoiser(tza, { device, hdr: true, precision: "auto" });
   } catch (err) {
     device.destroy();
     throw err;
   }
 
   let frame: { W: number; H: number; buffers: GPUBuffer[]; readback: GPUBuffer } | undefined;
-  let wholeImage = true;
   const free = () => {
     for (const b of [...(frame?.buffers ?? []), frame?.readback]) b?.destroy();
     frame = undefined;
   };
-  const execute = (W: number, H: number) =>
-    new Promise<GPUBuffer>((resolve, reject) => {
-      const [color, albedo, normal] = frame!.buffers.map((data) => ({ data, width: W, height: H }));
-      unet.tileExecute({ color: color!, albedo, normal, wholeImage, done: (o) => resolve(o.data), error: reject });
-    });
 
   return {
     backend: OIDN_WEB,
     dispose: () => {
       free();
-      unet.dispose();
+      denoiser.dispose();
       device.destroy();
     },
     run: serial(async (width, height, color, albedo, normal) => {
@@ -240,14 +235,13 @@ async function oidnWeb(tza: Uint8Array): Promise<Denoiser> {
           planes[0][p + 3] = planes[1][p + 3] = planes[2][p + 3] = 1;
         }
       planes.forEach((plane, i) => device.queue.writeBuffer(frame!.buffers[i]!, 0, plane));
-      let output: GPUBuffer;
-      try {
-        output = await execute(W, H);
-      } catch (err) {
-        if (!wholeImage) throw err;
-        wholeImage = false;
-        output = await execute(W, H);
-      }
+      // The frame is already exposed, so oidn-webgpu's inputScale stays at its GPU default of 1
+      const [gpuColor, gpuAlbedo, gpuNormal] = frame.buffers.map((data) => ({ data, width: W, height: H }));
+      const { output: result } = await denoiser.denoise(
+        { color: gpuColor!, albedo: gpuAlbedo, normal: gpuNormal },
+        { priority: "throughput" },
+      );
+      const output = result.data;
       const encoder = device.createCommandEncoder();
       encoder.copyBufferToBuffer(output, 0, frame.readback, 0, bytes);
       device.queue.submit([encoder.finish()]);

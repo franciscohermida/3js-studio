@@ -71,7 +71,7 @@ import Spinner from "./Spinner.vue";
 import WindowResize from "./WindowResize.vue";
 
 const header = useTemplateRef<HTMLElement>("header");
-const { style, startResize } = useFloatingWindow("geometry-graph-window", header, { x: 150, y: 80, width: 1100, height: 660 }, { width: 680, height: 380 });
+const { style, startResize, raise } = useFloatingWindow("geometry-graph-window", header, { x: 150, y: 80, width: 1100, height: 660 }, { width: 680, height: 380 }, () => graphEditorOpen.value);
 const NODE_W = 208;
 const vFocus = { mounted: (el: HTMLInputElement) => el.focus() };
 
@@ -398,8 +398,10 @@ const guideNames = computed(() => {
 <template>
   <section
     v-if="graphEditorOpen"
+    @pointerdown.capture="raise"
+    @focusin="raise"
     ref="root"
-    class="fixed z-40 flex flex-col overflow-hidden rounded-[4px] border bg-panel shadow-[0_12px_32px_rgb(0_0_0/0.5)]"
+    class="fixed flex flex-col overflow-hidden rounded-[4px] border bg-panel shadow-[0_12px_32px_rgb(0_0_0/0.5)]"
     :class="active ? 'border-sodium/60' : 'border-rule'"
     :style="style"
     aria-label="Geometry Graph Editor"

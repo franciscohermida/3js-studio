@@ -77,7 +77,7 @@ export const TOOLS: ToolDef[] = [
   {
     name: "boolean",
     description:
-      "A Boolean of an object with others, as 3ds Max's Boolean modifier: union, subtract, intersect, split, merge, attach or insert. The operands stay objects of the scene, hidden as picking them does, so they can still be moved, resized or animated (a hole follows its cutter). Goes into the object's topmost Boolean, or adds one. Returns the modifier's id.",
+      "A Boolean of an object with others, as 3ds Max's Boolean modifier: union, subtract, intersect, split, merge, attach or insert. The operands stay objects of the scene, hidden as picking them does, so they can still be moved, resized or animated (a hole follows its cutter). Goes into the object's topmost Boolean, or adds one. Returns the modifier's id. An operand that did nothing useful (a cut that misses the part, an added piece that touches nothing, an intersection that leaves nothing) is named in the object's notes in the studio's geometry report: a note, not a fault.",
     inputSchema: object({ node: NODE, operation: { type: "string", enum: ["union", "subtract", "intersect", "split", "merge", "attach", "insert"] }, operands: { type: "array", items: { type: "string" }, minItems: 1, description: "The other objects, by name or id." } }, ["node", "operation", "operands"]),
     writes: true,
     run: (s, a) => ({ id: s.need(String(a.node)).boolean(String(a.operation), ...(a.operands as string[])) }),
@@ -219,6 +219,21 @@ export const TOOLS: ToolDef[] = [
       }),
   },
   {
+    name: "set_map_slot",
+    description:
+      'Wires a map into an object\'s map slot, as a material\'s maps are wired: a Fog Volume\'s `densityMap` (V-Ray\'s Density texture: the density multiplied by the map at each point). `map` is a map made before (its name or id), a new one as { type, params } (boa-ray and the views read Max\'s Noise, Smoke and Cellular through space, coords "World XYZ" or "Object XYZ": { type: "noise", params: { coords: "World XYZ", noiseType: "Fractal", size, low, high, levels, phase, offsetX, offsetY, offsetZ, color1, color2 } }, { type: "smoke", params: { coords, size, phase, iterations, exponent, color1, color2 } }, { type: "cellular", params: { coords, type: "Circular" or "Chips", fractal, iterations, roughness, size, spread, low, mid, high, cellColor, divColor1, divColor2 } }; and its Gradient and Gradient Ramp planar, coords "Planar from World XYZ" or "Planar from Object XYZ", one repeat each 1/uTiling scene units: { type: "gradient", params: { coords, color1, color2, color3, center, gradientType, uOffset, vOffset, uTiling, vTiling } }, { type: "gradientRamp", params: { coords, gradientType: "Linear" (or "4 Corner", "Box", "Diagonal", "Pong", "Radial", "Spiral", "Sweep", "Tartan"), interpolation, flags: 2 to 7, flag1Pos: 0 to 100, flag1Color, … } }; a map wired into a colour (make it with run_script\'s studio.map(type, { params, maps: { color2: other } })) is read the same way, any tree of these; anything else renders as even fog, said in the render\'s warnings. Key a map\'s offsets with set_key on its path `map:<id>/params/offsetX` or with run_script for drifting fog), or null for none (even fog). One undo step. Answers the map\'s id and settings, which set_map or studio.setMap change.',
+    inputSchema: object({ node: NODE, slot: { type: "string", description: "The slot (densityMap by default)." }, map: { description: "A map's name or id, { type, params } for a new one, or null." } }, ["node", "map"]),
+    writes: true,
+    run: (s, a) =>
+      s.step("Set Map Slot", () => {
+        const n = s.need(String(a.node));
+        n.param(typeof a.slot === "string" && a.slot ? a.slot : "densityMap", a.map ?? null);
+        const id = n.params[typeof a.slot === "string" && a.slot ? a.slot : "densityMap"];
+        const map = typeof id === "string" && id ? s.maps().find((m) => m.id === id) : undefined;
+        return { node: n.name, map: map ?? null };
+      }),
+  },
+  {
     name: "assign_material",
     description: "Assigns a material to objects by its id or name; null clears it.",
     inputSchema: object({ nodes: { type: "array", items: { type: "string" } }, material: { type: ["string", "null"] } }, ["nodes", "material"]),
@@ -250,11 +265,11 @@ export const TOOLS: ToolDef[] = [
   {
     name: "set_render_settings",
     description:
-      'Render Setup: width and height in pixels, passes, maxDepth (bounces), what to render (time "single", "segment" for the active time segment, or "range" with rangeStart, rangeEnd and every), and camera, View to Render (a camera\'s name; null for the active view). Returns the settings.',
-    inputSchema: object({ width: { type: "number" }, height: { type: "number" }, passes: { type: "number" }, maxDepth: { type: "number" }, time: { type: "string", enum: ["single", "segment", "range"] }, rangeStart: { type: "number" }, rangeEnd: { type: "number" }, every: { type: "number" }, camera: { type: ["string", "null"] } }),
+      'Render Setup: width and height in pixels, passes, maxDepth (bounces), what to render (time "single", "segment" for the active time segment, or "range" with rangeStart, rangeEnd and every), camera, View to Render (a camera\'s name; null for the active view), and V-Ray\'s GI caustics: reflectCaustics (light off mirrors and water) and refractCaustics (light through glass), both on by default as in 3ds Max. Returns the settings.',
+    inputSchema: object({ width: { type: "number" }, height: { type: "number" }, passes: { type: "number" }, maxDepth: { type: "number" }, time: { type: "string", enum: ["single", "segment", "range"] }, rangeStart: { type: "number" }, rangeEnd: { type: "number" }, every: { type: "number" }, camera: { type: ["string", "null"] }, reflectCaustics: { type: "boolean" }, refractCaustics: { type: "boolean" } }),
     writes: true,
     run: (s, a) => {
-      const known = ["width", "height", "passes", "maxDepth", "time", "rangeStart", "rangeEnd", "every", "camera"];
+      const known = ["width", "height", "passes", "maxDepth", "time", "rangeStart", "rangeEnd", "every", "camera", "reflectCaustics", "refractCaustics"];
       return s.renderSettings(Object.fromEntries(Object.entries(a).filter(([k]) => known.includes(k))) as never);
     },
   },

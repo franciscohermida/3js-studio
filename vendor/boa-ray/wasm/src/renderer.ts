@@ -13,11 +13,21 @@
 // renderer runs on the GPU instead: no workers, one pass at a time in growing batches, read back as the
 // frame. An anodised recorder scene at 1080p: 128 passes in about 2 s on an RTX 4070 Ti SUPER natively, where
 // the workers took 8 minutes. `backend` says which it took, `gpuReason` why not the GPU.
-import { gpuRendererFor, type GpuRenderer } from "./gpu";
+import { gpuRendererFor, guarded, type GpuRenderer } from "./gpu";
 import type { FromWorker, ToWorker } from "./worker";
 
 /** A bitmap or mesh the scene names, found by its file name whatever the path in the scene says. */
 export type BoaRayFile = { name: string; bytes: Uint8Array };
+
+/** Part of a scene that changed, for `BoaRayRenderer.update`: what it leaves out stays as it was. */
+export type BoaRayEdit = {
+  /** .vrscene text of the plugins that changed or are new, each in full: one of a name already there replaces it. */
+  plugins?: string;
+  /** Names of the plugins that are gone. */
+  removed?: string[];
+  /** Files that are new or changed, under the names the scene calls them. */
+  files?: BoaRayFile[];
+};
 
 export type BoaRayOptions = {
   /** Web Workers to render with (default: the cores less one, at most 16). */
@@ -70,7 +80,7 @@ type Done = Extract<FromWorker, { type: "done" }>;
 // Floats per pixel from a worker (boa_ray_cpu::ROW_STRIDE): RGBA, albedo, normal, then the alpha's parts
 const STRIDE = 17;
 
-function pack(files: BoaRayFile[]) {
+export function pack(files: BoaRayFile[]) {
   const sizes = files.map((f) => f.bytes.byteLength);
   const total = sizes.reduce((a, b) => a + b, 0);
   // On a cross-origin isolated page the workers read one copy; otherwise each is sent its own
@@ -150,6 +160,7 @@ export class BoaRayRenderer {
   private readonly options: Required<BoaRayOptions>;
   private kernel: number[];
   private listeners = new Set<(frame: BoaRayFrame) => void>();
+  private failures = new Set<(message: string) => void>();
   private nextId = 0;
   // Edits sent to every worker, by id: how many have yet to answer, and the last answer
   private pending = new Map<number, { left: number; rebuilt: boolean; last: Done | null; resolve: (d: { rebuilt: boolean; last: Done | null }) => void; reject: (e: Error) => void }>();
@@ -178,23 +189,23 @@ export class BoaRayRenderer {
   guides: boolean;
   private edits: Promise<unknown> = Promise.resolve();
   private stopped = false;
+  // The size setResolution asked for, which an edit that leaves the scene's own size alone keeps
+  private resized: { width: number; height: number } | null = null;
   // The scene's version, raised by each scene edit, and the version the light cache was built for:
   // parts built for an older version are dropped
   private version = 0;
   private cached = -1;
   private parts = new Map<number, (data: Uint8Array | null) => void>();
-  /** Where it renders: on the page's GPU, or in Web Workers on the CPU. */
+  /** Where it renders: on the page's GPU (from a worker of its own), or in Web Workers on the CPU. */
   backend: "gpu" | "cpu" = "cpu";
   /** Why it isn't on the GPU, when it isn't: no WebGPU, or what the scene uses that the GPU kernel lacks, one entry per
    * cause with how many materials, objects or lights have it ("a MaterialX texture (47 materials)"). */
   gpuReason = "";
   /** Which materials, objects and lights have each cause in `gpuReason`, one a line: for debugging. */
   gpuDetails = "";
-  // The GPU path: the renderer, every file the scene was given (an edit sends only new ones, the GPU
-  // renderer is made again from all of them), the current run, and the read in flight (edits wait for it:
-  // the renderer is busy while a read is)
+  // The GPU path: the renderer, the current run, and the read in flight (edits wait for it: the renderer is
+  // busy while a read is)
   private gpu: GpuRenderer | null = null;
-  private gpuFiles = new Map<string, BoaRayFile>();
   private gpuRun = 0;
   private gpuIdle: Promise<unknown> = Promise.resolve();
   private gpuGuides: { albedo: Float32Array; normal: Float32Array } | null = null;
@@ -220,7 +231,6 @@ export class BoaRayRenderer {
         const r = new BoaRayRenderer([], o, { width: g.width(), height: g.height(), warnings: g.warnings() }, [1]);
         r.gpu = g;
         r.backend = "gpu";
-        for (const file of files) r.gpuFiles.set(file.name.toLowerCase(), file);
         void r.runGpu();
         return r;
       }
@@ -266,15 +276,49 @@ export class BoaRayRenderer {
     return () => this.listeners.delete(listener);
   }
 
-  /** Replaces the scene with an edited `vrscene`; send only bitmaps that are new or changed. Resolves to whether the geometry was rebuilt. */
-  update(vrscene: string, files: BoaRayFile[] = []): Promise<boolean> {
-    if (this.gpu) return this.updateGpu(vrscene, files);
-    const packed = pack(files);
-    return this.edit((id) => ({ type: "update", id, scene: vrscene, ...packed }), (m) => {
+  /**
+   * Calls `listener` when rendering on the GPU stops on an error (its device lost, the module out of memory), with the
+   * message: no more frames come for this image. Returns a function that removes it.
+   */
+  onError(listener: (message: string) => void): () => void {
+    this.failures.add(listener);
+    return () => this.failures.delete(listener);
+  }
+
+  /**
+   * Edits the scene and starts a new image: the whole edited `.vrscene` with the files that are new or changed, or only
+   * what changed ({@link BoaRayEdit}), which saves writing and reading a heavy scene. Either way what is the same isn't
+   * decoded or built again, and on the GPU isn't sent again. An edit of some plugins leaves the camera and size set here
+   * as they are, unless it holds the camera's plugins or SettingsOutput. Resolves to whether geometry was rebuilt.
+   *
+   * On the GPU an edit that moves an object keeps that object in a tree of its own from then on, so the next edit sends
+   * only it, where a scene made from scratch has it in the one tree with the rest. Rays meet it in its own space instead of
+   * the world's, which differs in the last bits, and paths branch differently from there: the image is the same in
+   * expectation (the same mean, noise of the same size) but not the same to the bit as the edited scene made new. An edit
+   * that moves nothing, or a resize, renders the same to the bit.
+   */
+  update(scene: string | BoaRayEdit, files: BoaRayFile[] = []): Promise<boolean> {
+    const whole = typeof scene === "string";
+    const text = whole ? scene : (scene.plugins ?? "");
+    const removed = whole ? undefined : (scene.removed ?? []);
+    const packed = pack(whole ? files : (scene.files ?? []));
+    const sized = (width: number, height: number) => {
+      if (whole || /\bSettingsOutput\b/.test(text)) this.resized = null;
+      return this.resized ?? { width, height };
+    };
+    if (this.gpu)
+      return this.editGpu(async (g) => {
+        const rebuilt = await guarded(g.update(text, removed, packed.names, Uint32Array.from(packed.sizes), packed.blob) as Promise<boolean>);
+        const size = sized(g.width(), g.height());
+        if (size.width !== g.width() || size.height !== g.height()) await g.set_resolution(size.width, size.height);
+        Object.assign(this.scene, { ...size, warnings: g.warnings() });
+        return rebuilt;
+      });
+    return this.edit((id) => ({ type: "update", id, scene: text, removed, ...packed }), (m) => {
       // Raised here, once the workers have the edit: raised when it was queued, an edit still building
       // its cache from the old scene would have filed it under the new version
       this.version++;
-      Object.assign(this.scene, { width: m.width, height: m.height, warnings: m.warnings });
+      Object.assign(this.scene, { ...sized(m.width, m.height), warnings: m.warnings });
       this.kernel = m.kernel;
     });
   }
@@ -295,11 +339,33 @@ export class BoaRayRenderer {
   /** Renders at another size (keep the aspect ratio: the horizontal field of view stays). */
   setResolution(width: number, height: number): Promise<boolean> {
     if (this.gpu)
-      return this.editGpu((g) => {
-        g.set_resolution(width, height);
+      return this.editGpu(async (g) => {
+        await g.set_resolution(width, height);
+        this.resized = { width, height };
         Object.assign(this.scene, { width, height });
       });
-    return this.edit((id) => ({ type: "resolution", id, width, height }), () => Object.assign(this.scene, { width, height }));
+    return this.edit((id) => ({ type: "resolution", id, width, height }), () => {
+      this.resized = { width, height };
+      Object.assign(this.scene, { width, height });
+    });
+  }
+
+  /**
+   * Renders the image to `passes` samples a pixel (Infinity: until edited or stopped), going on from where it is: what it
+   * has is kept, and one stopped or finished starts again. So a renderer made in the background at a small size and one
+   * pass, the scene read, decoded and on the GPU, can be the one that renders: `setResolution`, then `setPasses`.
+   */
+  setPasses(passes: number) {
+    this.options.passes = passes;
+    this.stopped = false;
+    if (this.gpu) {
+      void this.editGpu(() => undefined);
+      return;
+    }
+    if (this.size.coarse) return; // the full-size image starts with the new count
+    const bands = Math.ceil(this.size.height / this.options.band);
+    this.jobsTotal = Number.isFinite(passes) ? bands * passes : Infinity;
+    for (const w of this.workers) this.dispatch(w);
   }
 
   /** Stops rendering; the last frame stays the last. An edit starts it again. */
@@ -316,9 +382,18 @@ export class BoaRayRenderer {
     for (const w of this.workers) w.terminate();
     const g = this.gpu;
     this.gpu = null;
-    // Freed once a read in flight is done with it
-    if (g) void this.gpuIdle.then(() => g.free());
+    // Freed once a read in flight is done with it. A module that trapped can't free it: a borrow the trap cut short stays
+    // taken, and freeing threw ("attempted to take ownership of Rust value while it was borrowed")
+    if (g)
+      void this.gpuIdle.then(() => {
+        try {
+          g.free();
+        } catch {
+          // The module is done with either way
+        }
+      });
     this.listeners.clear();
+    this.failures.clear();
     // Nothing answers now: what was waiting ends
     for (const p of this.pending.values()) p.resolve({ rebuilt: false, last: null });
     this.pending.clear();
@@ -327,51 +402,26 @@ export class BoaRayRenderer {
   }
 
   /** A GPU edit: once the renderer is idle, `change` it and start a new image. */
-  private editGpu(change: (g: GpuRenderer) => void): Promise<boolean> {
+  private editGpu(change: (g: GpuRenderer) => void | Promise<boolean | void>): Promise<boolean> {
     this.gpuRun++;
     const run = this.edits.then(async () => {
+      // The edit before this one set the renderer going again: it stops after the read under way
+      this.gpuRun++;
       await this.gpuIdle;
       if (this.disposed || !this.gpu) return false;
+      const changing = (async () => (await change(this.gpu!)) ?? false)();
+      // Disposing waits for it too
+      this.gpuIdle = changing.catch(() => undefined);
       try {
-        change(this.gpu);
+        return await changing;
       } finally {
-        // A refused edit keeps the old view rendering, as the workers keep theirs
-        this.gpuGuides = null;
-        this.stopped = false;
-        void this.runGpu();
+        // A refused edit keeps the old scene rendering, as the workers keep theirs
+        if (!this.disposed) {
+          this.gpuGuides = null;
+          this.stopped = false;
+          void this.runGpu();
+        }
       }
-      return false;
-    });
-    this.edits = run.catch(() => undefined);
-    return run;
-  }
-
-  /** An edited scene on the GPU: the renderer made again from it and every file it was given. */
-  private updateGpu(vrscene: string, files: BoaRayFile[]): Promise<boolean> {
-    this.gpuRun++;
-    const run = this.edits.then(async () => {
-      await this.gpuIdle;
-      if (this.disposed || !this.gpu) return false;
-      const all = new Map(this.gpuFiles);
-      for (const file of files) all.set(file.name.toLowerCase(), file);
-      const found = await gpuRendererFor(vrscene, pack([...all.values()]), this.options.maxDepth);
-      if (!("renderer" in found)) {
-        // The edit uses what the GPU kernel lacks: the old scene stays, as the workers keep theirs on a refused edit
-        void this.runGpu();
-        throw new Error(`boa-ray can't render the edited scene on the GPU: ${found.reason}`);
-      }
-      if (this.disposed) {
-        found.renderer.free();
-        return false;
-      }
-      this.gpu?.free();
-      this.gpu = found.renderer;
-      this.gpuFiles = all;
-      Object.assign(this.scene, { width: found.renderer.width(), height: found.renderer.height(), warnings: found.renderer.warnings() });
-      this.gpuGuides = null;
-      this.stopped = false;
-      void this.runGpu();
-      return true;
     });
     this.edits = run.catch(() => undefined);
     return run;
@@ -396,13 +446,15 @@ export class BoaRayRenderer {
       const n = Math.min(batch, left);
       const start = performance.now();
       g.render(n);
-      const reading = g.read() as Promise<Float32Array>;
+      const reading = guarded(g.read() as Promise<Float32Array>);
       this.gpuIdle = reading.catch(() => undefined);
       let rgba: Float32Array;
       try {
         rgba = await reading;
       } catch (e) {
-        console.error(`boa-ray on the GPU: ${e instanceof Error ? e.message : String(e)}`);
+        const message = `boa-ray on the GPU: ${e instanceof Error ? e.message : String(e)}`;
+        console.error(message);
+        for (const l of this.failures) l(message);
         return;
       }
       if (run !== this.gpuRun || this.disposed) return;
@@ -412,7 +464,7 @@ export class BoaRayRenderer {
       const passes = g.passes();
       const final = passes >= target;
       if (this.guides && (final || performance.now() - guidesAt > 1000)) {
-        const reading = g.read_guides() as Promise<Float32Array>;
+        const reading = guarded(g.read_guides() as Promise<Float32Array>);
         this.gpuIdle = reading.catch(() => undefined);
         const both = await reading.catch(() => null);
         if (run !== this.gpuRun || this.disposed) return;
@@ -491,6 +543,7 @@ export class BoaRayRenderer {
       await this.broadcast((id) => ({ type: "resolution", id, width: cw, height: ch }));
       this.begin(cw, ch, true, 1);
     } else {
+      if (this.resized) await this.broadcast((id) => ({ type: "resolution", id, width, height }));
       await this.buildCache();
       if (this.disposed) return;
       this.begin(width, height, false, this.options.passes);

@@ -41,6 +41,36 @@
       "description": "A script that rebuilds this scene in 3ds Max, with live objects and modifiers."
     },
     {
+      "id": "file.newProject",
+      "label": "New Project...",
+      "description": "Make a project: a folder on this computer with its project.json, scenes, assets, renders and exports, and an AGENTS.md; this tab works in it."
+    },
+    {
+      "id": "file.openProject",
+      "label": "Open Project...",
+      "description": "Work in a project on this computer, by its folder's path: files are named by their path in it, and exports go to its exports folder."
+    },
+    {
+      "id": "file.closeProject",
+      "label": "Close Project",
+      "description": "This tab leaves its project; the scene stays open."
+    },
+    {
+      "id": "file.addFiles",
+      "label": "Add Files to Project...",
+      "description": "Copy files you pick into the project's assets folder, so scenes name them by their path in it."
+    },
+    {
+      "id": "file.addFolder",
+      "label": "Add Folder to Project...",
+      "description": "Copy a folder you pick, with its folders, into the project's assets folder (a volume's frames, a set of maps)."
+    },
+    {
+      "id": "file.downloadProject",
+      "label": "Download Project (.zip)",
+      "description": "The whole project as one zip: its project.json, scenes, assets, renders and exports."
+    },
+    {
       "id": "file.projectFolder",
       "label": "Set Project Folder",
       "description": "Choose the folder on this computer where a scene's maps are found by name."
@@ -445,6 +475,11 @@
       "id": "graph.curveEditor",
       "label": "Track View - Curve Editor",
       "description": "Open or close the Curve Editor: the selected objects' animation as curves, their keys moved, their tangents and out-of-range types set."
+    },
+    {
+      "id": "footsteps.alongPath",
+      "label": "Footsteps Along Path...",
+      "description": "Open or close Footsteps Along Path: footsteps spaced along the selected shape, left and right of it in turn, each landing a number of frames after the last, as Biped's Create Multiple Footsteps makes a walk."
     },
     {
       "id": "graph.geometryGraph",

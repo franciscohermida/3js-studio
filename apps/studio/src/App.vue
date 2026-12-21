@@ -16,6 +16,8 @@ import UnitsSetup from "./components/UnitsSetup.vue";
 import BakeWindow from "./components/BakeWindow.vue";
 import SummaryInfo from "./components/SummaryInfo.vue";
 import RecoverScene from "./components/RecoverScene.vue";
+import FileDialog from "./components/FileDialog.vue";
+import ProjectDialog from "./components/ProjectDialog.vue";
 import RenderSetup from "./components/RenderSetup.vue";
 import ScriptListener from "./components/ScriptListener.vue";
 import UvEditor from "./components/UvEditor.vue";
@@ -23,12 +25,14 @@ import RenderWindow from "./components/RenderWindow.vue";
 import SlateEditor from "./components/SlateEditor.vue";
 import CurveEditor from "./components/CurveEditor.vue";
 import GraphEditor from "./components/GraphEditor.vue";
+import FootstepsWindow from "./components/FootstepsWindow.vue";
 import SceneExplorer from "./components/SceneExplorer.vue";
 import StatusBar from "./components/StatusBar.vue";
 import TimeSlider from "./components/TimeSlider.vue";
 import TopBar from "./components/TopBar.vue";
 import ViewportArea from "./components/ViewportArea.vue";
 import { explorerOpen } from "./lib/panels.ts";
+import { pluginWindows } from "./lib/plugins/plugins.ts";
 import { noRestore, openFile as openAny, restoreAutosave, startSessionForLink } from "./lib/files.ts";
 import { restoreFolder } from "./lib/projectFolder.ts";
 import { roomId } from "./lib/sync/client.ts";
@@ -115,6 +119,8 @@ onBeforeUnmount(() => stopKeys());
     <SummaryInfo />
     <SpaceMouseSetup />
     <RecoverScene />
+    <ProjectDialog />
+    <FileDialog />
     <RenderSetup />
     <ScriptListener />
     <UvEditor />
@@ -122,6 +128,8 @@ onBeforeUnmount(() => stopKeys());
     <SlateEditor />
     <CurveEditor />
     <GraphEditor />
+    <FootstepsWindow />
+    <component :is="w" v-for="(w, k) in pluginWindows" :key="k" />
     <StatusBar />
     <input ref="picker" type="file" accept=".3js,.max,.glb,.mtlx" class="hidden" @change="onPicked" />
   </div>

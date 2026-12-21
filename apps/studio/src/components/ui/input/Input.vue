@@ -1,19 +1,23 @@
-<script setup lang="ts">
+<script setup lang="ts" generic="T extends string | number | null = string">
 import type { HTMLAttributes } from "vue";
 import { useVModel } from "@vueuse/core";
 import { cn } from "../../../lib/utils.ts";
 
+// Generic over the value it holds, so `v-model` types what it writes back: TypeScript 7.1 checks the
+// `update:modelValue` payload against the bound ref.
 const props = defineProps<{
-  defaultValue?: string | number;
-  modelValue?: string | number;
+  defaultValue?: T;
+  modelValue?: T;
   class?: HTMLAttributes["class"];
 }>();
 
 const emits = defineEmits<{
-  (e: "update:modelValue", payload: string | number): void;
+  (e: "update:modelValue", payload: T): void;
 }>();
 
-const modelValue = useVModel(props, "modelValue", emits, {
+// With T open, Vue's DefineProps<…> type hides `modelValue` from useVModel's overloads (TS2769): it gets the plain shape
+// the props have at run time.
+const modelValue = useVModel(props as { modelValue?: T; defaultValue?: T }, "modelValue", emits, {
   passive: true,
   defaultValue: props.defaultValue,
 });

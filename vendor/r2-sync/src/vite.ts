@@ -203,7 +203,18 @@ export function localPublicAssets(opts: LocalPublicAssetsOptions): Plugin {
       // quietly break for exactly the art you just made.
       server.watcher.add(root);
       let known = new Set(localKeys(root));
+      /**
+       * Once per burst, not once per file. A build writes its files one after another, and every event
+       * re-listed the whole stage and reloaded every open tab: 2,747 voice clips were 2,747 reloads
+       * , and the dev pages hung until the server was restarted. A short trailing
+       * wait makes a build one re-list and one reload, and a single file still shows within a blink.
+       */
+      let pending: ReturnType<typeof setTimeout> | undefined;
       const recheck = () => {
+        clearTimeout(pending);
+        pending = setTimeout(recheckNow, 300);
+      };
+      const recheckNow = () => {
         const now = localKeys(root);
         if (now.length === known.size && now.every((k) => known.has(k))) return;
         known = new Set(now);

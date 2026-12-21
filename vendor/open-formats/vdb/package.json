@@ -1,0 +1,18 @@
+{
+  "name": "@open-formats/vdb",
+  "private": true,
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "description": "Read and write OpenVDB volume files (.vdb) in the browser, Workers and Node, through WebAssembly",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "type-check": "tsrs --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "tsrs": "7.1.0",
+    "typescript": "7.1.2"
+  }
+}

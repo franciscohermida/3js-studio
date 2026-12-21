@@ -10,7 +10,7 @@
     "./models/*": "./src/wasm/*"
   },
   "scripts": {
-    "type-check": "tsc --noEmit"
+    "type-check": "tsrs --noEmit -p tsconfig.json"
   },
   "peerDependencies": {
     "onnxruntime-web": "1.30.0"
@@ -24,9 +24,10 @@
     "@types/node": "^26.6.5",
     "@webgpu/types": "0.1.74",
     "onnxruntime-web": "1.30.0",
-    "typescript": "~6.0.3"
+    "tsrs": "7.1.0",
+    "typescript": "7.1.2"
   },
   "dependencies": {
-    "oidn-webgpu": "0.7.0"
+    "oidn-webgpu": "0.7.1"
   }
 }

@@ -27,6 +27,11 @@ export interface TraceOptions {
   /** Open Image Denoise over the image, guided by albedo and normals (default off). */
   denoise?: boolean;
   /**
+   * Another network for the denoised still than the tracer's own, as the address of its OIDN weights (.tza, for HDR colour
+   * with albedo and normals): a larger one for a final.
+   */
+  denoiseWeights?: string;
+  /**
    * Trace at this fraction of the size and upscale to it (default 1, the whole size): for a viewport, where an image
    * that settles four times sooner matters more than every pixel. A tracer that can't upscale ignores it.
    */
@@ -53,7 +58,8 @@ export interface TraceImage {
 }
 
 export interface TraceProgress {
-  phase: "preparing" | "rendering" | "finished" | "error";
+  /** `stopped`: stop() ended it before its samples were done; the image so far stays. */
+  phase: "preparing" | "rendering" | "finished" | "stopped" | "error";
   /** Samples per pixel of the current image. */
   samples: number;
   /** From the start, or the last restart, to the first full sample. */
@@ -89,6 +95,11 @@ export interface Tracer {
    * tracer has nothing to show yet (the albedo and normal need the denoiser on).
    */
   debug?(view: "samples" | "albedo" | "normal"): Promise<string | null>;
+  /**
+   * Stops tracing (optional): the image so far stays, progress says `stopped`, and work already handed out finishes. A camera
+   * move or a scene edit starts it again; dispose() ends it for good, its workers at once.
+   */
+  stop?(): void;
   /** Starts the image again from no samples, at once (optional): a sequence's next frame on a kept tracer. */
   restart?(): void;
   resize(width: number, height: number): void;

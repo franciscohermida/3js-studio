@@ -13,13 +13,19 @@ allowBuilds:
   workerd: false
 # Shared versions. The vite / vite-plus pair must come from one Vite+ release.
 catalog:
-  vite: npm:@voidzero-dev/vite-plus-core@8.3.8000
-  vite-plus: 1.7.0
-  typescript: ~6.0.3
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.4001
+  vite-plus: 1.11.1
+  # 7.1: `--runExternalCode` type-checks `.vue` through @vue/content-mapper (tsconfig.vue.json), replacing vue-tsc. Moves
+  # with tsrs and the mapper: the mapper parses with the project's TypeScript 7.1 API.
+  typescript: 7.1.2
+  # The type-checker every `type-check` script runs: oxc-project/tsrs, TypeScript 7.1.2 ported to Rust, the same errors
+  # as `tsc`, faster and in about half the memory. `typescript` stays: the content mapper peers on it and editors run it.
+  tsrs: 7.1.0
+  # Alpha, pinned exact: each alpha changes what it reports. Vue's v4 PR (vuejs/language-tools#6170) is still a draft.
+  "@vue/content-mapper": 4.0.0-alpha.14
   "@types/node": ^26.6.2
   "@vitejs/plugin-vue": ^6.0.9
   vue: ^3.5.43
-  vue-tsc: ^3.3.14
   "@tailwindcss/vite": ^4.3.3
   tailwindcss: ^4.3.3
   "@lucide/vue": ^1.47.0
@@ -38,7 +44,6 @@ catalog:
   "@vue-flow/controls": ^1.1.3
   "@vue-flow/minimap": ^1.5.4
   # boa-ray's denoiser (@boxofapps/ray-wasm/denoise) runs Open Image Denoise's network on it; boa-ray's version.
-  onnxruntime-web: 1.30.0
   tailwind-merge: ^3.7.0
   clsx: ^2.1.1
   class-variance-authority: ^0.7.1
@@ -54,8 +59,23 @@ catalog:
   # three-gpu-pathtracer's FSRUpscaler takes its Upscaler class from the app; exact, the 0.3 line its wrapper is written
   # against (0.6's init resolves later, and the wrapper doesn't wait for it).
   "@pmndrs/upscaler": 0.3.0
+# The toolchain is days old when it moves (TypeScript 7.1, its content mapper and Vite+ follow their releases closely), so
+# these skip the day's wait. Remove typescript, its platform packages and @vue/content-mapper once the mapper is stable
+# (vuejs/language-tools#6170 merged and released).
+minimumReleaseAgeExclude:
+  - vite-plus
+  - "@voidzero-dev/*"
+  - oxlint
+  - "@oxlint/*"
+  - oxfmt
+  - "@oxfmt/*"
+  - tsrs
+  - "@tsrs/*"
+  - typescript
+  - "@typescript/typescript-*"
+  - "@vue/content-mapper"
 overrides:
-  vite: "catalog:"
+  vite@*: "catalog:"
   # MuTracer 0.4.0 asks for ^0.6.0; 0.7.0 keeps the 0.6 calls working (deprecated) and fixes 0.6.x's seams between
   # tiles. One copy for MuTracer's denoiser and ours. MuTracer's next release moves to 0.7 itself (its dev branch).
   oidn-webgpu: "catalog:"

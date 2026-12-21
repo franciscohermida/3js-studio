@@ -13,6 +13,8 @@ import { pickedNode } from "@3js-studio/cook";
 import { cancelPicking, pickingTarget, pickPrompt } from "../lib/picking.ts";
 import { editor } from "../lib/studio.ts";
 import { displayUnit, toDisplay } from "../lib/units.ts";
+import FileField from "./FileField.vue";
+import MapSlot from "./MapSlot.vue";
 import Spinner from "./Spinner.vue";
 
 const props = defineProps<{
@@ -23,6 +25,8 @@ const props = defineProps<{
   scale: number;
   /** The control alone, its label left to a row that holds it beside others (Count X, Y and Z). */
   bare?: boolean;
+  /** The label shown, where it reads otherwise than the spec's. */
+  label?: string;
   /** Greyed and out of reach: another setting switches it off (Max greys it the same way); its value is kept. */
   disabled?: boolean;
 }>();
@@ -35,7 +39,7 @@ const picking = ref(false);
 /** Whether a node draws a spline or shape: what its stack ends in is lines. */
 function splineNode(id: Id): boolean {
   const object = editor.model.doc.nodes[id]?.object;
-  return !!object && !!editor.sceneView.stackOf(object)?.shape();
+  return !!object && editor.sceneView.endsInShape(object);
 }
 watch(pickingTarget, (target) => {
   if (!target) picking.value = false;
@@ -70,12 +74,12 @@ async function chooseFile(event: Event) {
 
 <template>
   <div
-    :class="[bare ? 'min-w-0' : 'grid grid-cols-[minmax(0,6.5rem)_minmax(0,1fr)] items-center gap-x-2', disabled && 'opacity-40']"
+    :class="[bare ? 'min-w-0' : (spec.kind as string) === 'file' ? 'grid gap-1' : 'grid grid-cols-[minmax(0,6.5rem)_minmax(0,1fr)] items-center gap-x-2', disabled && 'opacity-40']"
     :title="spec.hint"
     :inert="disabled || undefined"
     :aria-disabled="disabled || undefined"
   >
-    <span v-if="!bare" class="truncate text-muted">{{ spec.label }}</span>
+    <span v-if="!bare" class="truncate text-muted">{{ label ?? spec.label }}</span>
 
     <div v-if="(spec.kind as string) === 'shape'" class="flex h-6 min-w-0 items-center gap-1">
       <button
@@ -112,6 +116,24 @@ async function chooseFile(event: Event) {
       :value="String(value ?? spec.default ?? '#ffffff')"
       :aria-label="spec.label"
       @input="emit('change', ($event.target as HTMLInputElement).value)"
+    />
+
+    <!-- A file on this computer: Browse opens the studio's file dialog on the tab's project. -->
+    <FileField
+      v-else-if="(spec.kind as string) === 'file'"
+      :value="String(value ?? '')"
+      :label="spec.label"
+      :kind="'files' in spec ? (spec.files ?? null) : null"
+      @change="emit('change', $event)"
+    />
+
+    <!-- A map slot (a Fog Volume's Density Map), as Max's map buttons: None or the map in it; the browser, Slate, Copy and Paste. -->
+    <MapSlot
+      v-else-if="(spec.kind as string) === 'map'"
+      :value="String(value ?? '')"
+      :label="spec.label"
+      :use="'feeds' in spec ? spec.feeds : undefined"
+      @change="emit('change', $event)"
     />
 
     <!-- Words, as Max's Text box: each change redraws them; Enter starts a new line. -->

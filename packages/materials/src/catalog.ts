@@ -24,7 +24,7 @@ export const GROUPS: Record<string, string> = {
   "Materials / General": "Materials every renderer here draws.",
   "Materials / V-Ray": "V-Ray's material, for scenes from and to V-Ray.",
   Maps: "What feeds a material's settings: an image, a pattern, a value from the geometry, or arithmetic on others.",
-  "Maps / General": "Max's own maps. The views draw Bitmap, Checker, Noise and Gradient as images on the object's UVs.",
+  "Maps / General": "Max's own maps. The views draw Bitmap, Checker and Gradient as images on the object's UVs; Noise, Smoke and Cellular through space (Noise on the UVs too); Gradient and Gradient Ramp also planar from the object's or the world's X and Y.",
   "Maps / V-Ray": "V-Ray's maps, for scenes from and to V-Ray.",
   "Maps / MaterialX": "MaterialX's standard nodes: wired together into a graph on an OpenPBR material, drawn alike by the views and both path tracers.",
   "Maps / MaterialX / Procedural 2D": "Patterns over the UVs: noise, cells, checks, ramps.",
@@ -55,6 +55,8 @@ export const TAGS: Record<string, string> = {
   uv: "Works on texture coordinates.",
   vray: "V-Ray's, for scenes from and to V-Ray.",
   max: "Max's own, as Max has it.",
+  "3d": "Draws through space by position, with no UVs (Max's 3D maps): what a 3D map slot takes, such as a Fog Volume's Density Map.",
+  planar: "A 2D map that can read space instead of the UVs (Mapping: Planar from Object XYZ or World XYZ, as Max's Coordinates offer): a 3D map slot takes it so.",
 };
 
 const MATERIALS: Record<string, [string[], string, string[], true?]> = {
@@ -66,10 +68,13 @@ const MATERIALS: Record<string, [string[], string, string[], true?]> = {
 
 const MAX_MAPS: Record<string, [string, string[]]> = {
   bitmap: ["An image file on the UVs, tiled, offset and turned as Max's Bitmap.", ["image", "max"]],
+  code: ["Your own map as one WGSL function of the surface (UVs, object and world position, normal), the scene's time and its own inputs A, B (colours) and X, Y (numbers), each of which takes a map: what no other map or node does, animated by the timeline. The views and games draw it live; the path tracers get it baked. Nodes first: a group of MaterialX nodes reaches every renderer.", ["code", "shader", "pattern", "animated"]],
   checker: ["Two colours in checks over the UVs (Tiling sets how many): test patterns, tiles.", ["pattern", "max"]],
-  noise: ["Two colours mixed by fractal noise (Size, Levels, Phase), drawn as an image on the UVs: grain, stains, variation. For noise through space without UVs, MaterialX's fractal3d or noise3d.", ["pattern", "noise", "max"]],
-  gradient: ["Three colours from one end of the UVs to the other, linear or radial.", ["pattern", "mask", "max"]],
-  cellular: ["Cells (Voronoi) with their borders: scales, cracks, pebbles, leather grain.", ["pattern", "cells", "max"]],
+  noise: ["Two colours (each may be a map) mixed by Max's Noise (Regular, Fractal or Turbulence; Size, High and Low, Levels, Phase): on the UVs (Source Explicit Map Channel, drawn as an image) or through space (Object XYZ, World XYZ, with offsets to key for drift), as a Fog Volume's Density Map takes it. Surfaces render it through space in the views only so far.", ["pattern", "noise", "max", "3d"]],
+  smoke: ["Max's Smoke: wisps of turbulence (Size, Phase, # Iterations, Exponent) between two colours or maps, through space: smoke, steam, thin cloud in a Fog Volume's Density Map.", ["pattern", "noise", "max", "3d"]],
+  gradient: ["Three colours (each may be a map) from one end to the other, linear or radial: on the UVs, or planar from the object's or the world's X and Y (Mapping), as a Fog Volume's Density Map takes it, repeating each Tiling.", ["pattern", "mask", "max", "planar"]],
+  gradientRamp: ["Max's Gradient Ramp: up to 7 flags of colour (each may be a map) along a shape (4 Corner, Box, Diagonal, Linear, Pong, Radial, Spiral, Sweep, Tartan), on the UVs or planar from the object's or the world's X and Y: bands, rings, layered fog.", ["pattern", "mask", "max", "planar"]],
+  cellular: ["Cells (Voronoi) with their borders, Circular or Chips, plain or Fractal, through space: scales, cracks, pebbles, leather grain, clumped fog.", ["pattern", "cells", "max", "3d"]],
   falloff: ["A value by the angle to the view or a direction: rims, sheen, fake Fresnel.", ["mask", "geometry", "max"]],
   mix: ["Two colours or maps mixed by an amount or a mask.", ["color", "mask", "max"]],
   colorCorrection: ["Adjusts a map's colour: hue, saturation, brightness, contrast.", ["color", "max"]],
@@ -169,13 +174,19 @@ export const catalog: CatalogEntry[] = materialSpecs.map((spec) => {
   if (vray) return { ...base, path: ["Maps", "V-Ray"], description: vray, tags: ["vray"] };
   const category = spec.type.startsWith("mx_") ? spec.type.slice(3) : spec.type;
   const mx = MATERIALX[category];
-  if (mx) return { ...base, path: ["Maps", "MaterialX", mx[0]], description: mx[1], tags: mx[2] ?? [] };
+  if (mx) return { ...base, path: ["Maps", "MaterialX", mx[0]], description: mx[1], tags: [...(mx[2] ?? []), ...(mx[0] === "Procedural 3D" ? ["3d"] : [])] };
   return { ...base, path: [spec.category === "material" ? "Materials" : "Maps", "Other"], description: spec.label, tags: [] };
 });
 
 export const catalogOf = (type: string) => catalog.find((e) => e.type === type);
 /** The material made when none is named. */
 export const DEFAULT_MATERIAL = catalog.find((e) => e.kind === "material" && e.default)?.type ?? "physical";
+
+/** Whether a type answers a search, as Slate's searches take it: its name or its type holding the words, case ignored. */
+export function matchesSearch(entry: { label: string; type: string }, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  return !q || entry.label.toLowerCase().includes(q) || entry.type.toLowerCase().includes(q);
+}
 
 /** A group in the tree: what it holds, its entries, and the groups under it. */
 export interface CatalogGroup {
@@ -191,15 +202,15 @@ const ORDER = ["Materials", "Maps", "General", "V-Ray", "MaterialX", "Procedural
 const rank = (name: string) => (ORDER.includes(name) ? ORDER.indexOf(name) : ORDER.length);
 const sorted = (groups: CatalogGroup[]): CatalogGroup[] => groups.sort((a, b) => rank(a.name) - rank(b.name)).map((g) => ({ ...g, groups: sorted(g.groups) }));
 
-/** The registry as a tree of groups, for a browser or the reference. */
-export function catalogTree(kind?: "material" | "map"): CatalogGroup[] {
-  return sorted(unsortedTree(kind));
+/** The registry as a tree of groups, for a browser or the reference; `keep` leaves out the types a browser doesn't offer (a slot's misfits). */
+export function catalogTree(kind?: "material" | "map", keep?: (entry: CatalogEntry) => boolean): CatalogGroup[] {
+  return sorted(unsortedTree(kind, keep));
 }
 
-function unsortedTree(kind?: "material" | "map"): CatalogGroup[] {
+function unsortedTree(kind?: "material" | "map", keep?: (entry: CatalogEntry) => boolean): CatalogGroup[] {
   const roots: CatalogGroup[] = [];
   for (const entry of catalog) {
-    if (kind && entry.kind !== kind) continue;
+    if ((kind && entry.kind !== kind) || (keep && !keep(entry))) continue;
     let level = roots;
     let group: CatalogGroup | undefined;
     entry.path.forEach((name, k) => {

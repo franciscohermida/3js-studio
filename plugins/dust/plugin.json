@@ -1,0 +1,14 @@
+{
+  "name": "dust",
+  "label": "Dust",
+  "about": "Dust in the air as real geometry: a Dust object fills its box, or a camera's view, with motes made from its settings and seed, drifting, settling and turning, exact at any frame. Plain motes are tiny spheres, flakes flat discs that glint, lint bent threads: one mesh a frame, which the views draw and boa-ray traces, lit by the scene's lamps, shadowed by it and blurred by the camera's own lens.",
+  "experimental": true,
+  "needs": [],
+  "adds": {
+    "objects": ["dust"],
+    "windows": [],
+    "actions": ["dust.demo"],
+    "pageTools": ["dust", "dust_motes"],
+    "demo": "dust.demo"
+  }
+}

@@ -3,5 +3,7 @@
 // takes edits (camera, resolution, an edited scene) for interactive rendering; ./denoise runs Open
 // Image Denoise's network on a frame. Build the WebAssembly and the denoiser's models first:
 // `pnpm --filter @boxofapps/ray-wasm build`.
+export { bakeLight } from "./bake";
+export type { Bake, BakedAtlas, BakeNode, BakeOptions, BakeProgress, BakeSpec } from "./bake";
 export { convolve, BoaRayRenderer } from "./renderer";
-export type { BoaRayFile, BoaRayFrame, BoaRayOptions, BoaRayScene } from "./renderer";
+export type { BoaRayEdit, BoaRayFile, BoaRayFrame, BoaRayOptions, BoaRayScene } from "./renderer";

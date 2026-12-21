@@ -8,13 +8,14 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "type-check": "tsc --noEmit"
+    "type-check": "tsrs --noEmit"
   },
   "dependencies": {
     "@3js-studio/behaviour": "workspace:*",
     "@3js-studio/scene": "workspace:*"
   },
   "devDependencies": {
+    "tsrs": "catalog:",
     "typescript": "catalog:"
   }
 }

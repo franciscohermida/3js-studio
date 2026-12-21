@@ -12,7 +12,7 @@ scenes through each, a wipe between any two, and the numbers.
 | | boa-ray | MuTracer | three-gpu-pathtracer |
 | --- | --- | --- | --- |
 | **What it's for** | Production stills from a `.vrscene`, the scene file the studio exports | Interactive path tracing in the browser, heavy scenes included | Path tracing as part of three's own WebGPU renderer |
-| **Runs on** | WebGPU when the scene is within its GPU kernel (about 35× its workers, the same image within 0.2%), else the CPU in workers, said in `gpuReason` | The GPU: WebGPU. A WebGL 2 fallback exists, but gave no image here | The GPU: WebGPU only |
+| **Runs on** | WebGPU when the scene is within its GPU kernel (about 35× its workers, the same image within 0.2%), else the CPU in workers, said in `gpuReason` | The GPU: WebGPU only (its WebGL 2 fallback is refused: it gave no image here) | The GPU: WebGPU only |
 | **Who makes it** | Us (a sibling project) | One active author, 0.x, moving fast | The author of `three-mesh-bvh`; long-standing, 0.0.x |
 | **Reads** | `.vrscene`: its materials and lights as the format defines them | A three.js scene; OpenPBR underneath | A three.js scene |
 | **Materials today** | The format's own: diffuse, reflection with metalness, glass (refraction with fog, dispersion), coat, sheen, thin film, anisotropy, glow, bitmaps and bump; @boxofapps/ray-three writes three's physical material whole, glass included | Physical materials, glass, glow, plus OpenPBR's coat, fuzz, thin film, subsurface | Physical materials, glass, glow, subsurface, bump; node materials' graphs, MaterialX included (0.0.29) |
@@ -136,7 +136,7 @@ From an app using the packed build:
 - Install `oidn-webgpu` even though it is an optional peer: Vite resolves the denoiser's dynamic import when it builds
   the module, used or not.
 - For a headless check, run installed Chrome (Playwright's `channel: "chrome"`): Playwright's own Chromium has no
-  `dxil.dll` on Windows, so WebGPU fails and MuTracer falls back to WebGL 2, still compiling its shaders minutes later.
+  `dxil.dll` on Windows, so WebGPU fails (MuTracer used to fall back to WebGL 2 there and compile for minutes; it now fails at once).
 
 An app doesn't need to be on WebGPU itself: each tracer brings its own canvas and device.
 

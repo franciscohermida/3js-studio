@@ -17,7 +17,7 @@
 import { BufferAttribute, BufferGeometry, type Matrix4 } from "three";
 
 import { modifierParameters } from "./modifier-parameters.ts";
-import init, { noiseVolume as wasmNoiseVolume, takePanic, ConformSurface, ConformTargets, editSpline as editSplineJson, evaluate, PolyMesh, polyOperations as operationList, SdfField, SdfFields, sdfShapesFields, sdfSurfaceNets, sdfTrianglesField, shapeFromSettings, shapePoints as shapePointsJson, type Evaluated } from "../pkg/open_formats_geometry_wasm.js";
+import init, { noiseVolume as wasmNoiseVolume, takePanic, ConformSurface, OperandGroup, ConformTargets, editSpline as editSplineJson, evaluate, PolyMesh, polyOperations as operationList, SdfField, SdfFields, sdfShapesFields, sdfSurfaceNets, sdfTrianglesField, shapeFromSettings, shapePoints as shapePointsJson, type Evaluated } from "../pkg/open_formats_geometry_wasm.js";
 
 export { modifierParameters, primitiveParameters, shapeParameters, type ModifierSpec, type ParameterSpec } from "./parameters.ts";
 export { arrayAlongPath, framesAlongPath, type AlongPathOptions } from "./path.ts";
@@ -99,6 +99,8 @@ interface Operand {
   version: number;
 }
 
+const IDENTITY = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+
 /** One operand's step of a Boolean, kept so that a change to a later operand starts from here. */
 interface BooleanStep {
   id: string;
@@ -110,6 +112,10 @@ interface BooleanStep {
   mode: string;
   mesh: PolyMesh | null;
   problem: string | null;
+  /** What the step did that is likely not meant, though it didn't fail: a cut that removes nothing, a piece added apart. */
+  note: string | null;
+  /** On the first operand of a run cut in one Boolean (`groupOperands`), how many it holds; 1 alone; 0 on the others. */
+  span: number;
 }
 
 /** The selection as it leaves a row of the stack. */
@@ -772,6 +778,7 @@ export function applyModifiers(input: BufferGeometry, modifiers: Modifier[], opt
 function throughStack(input: BufferGeometry, modifiers: Modifier[], options: ApplyOptions): BufferGeometry {
   if (options.faces) throw new Error("applyModifiers: `faces` with a Boolean or a Conform is not built yet");
   const stack = ModifierStack.fromGeometry(input, options);
+  stack.groupOperands = true;
   // A geometry laid on by a Conform is made a target for this call only.
   const made: ConformTarget[] = [];
   try {
@@ -902,6 +909,14 @@ export class ModifierStack {
   frame: Matrix4 | undefined;
   /** Faces meeting at less than this angle (degrees) are shaded smoothly, on a base without smoothing groups. */
   smoothing: number;
+  /**
+   * Cut a run of operands in one Boolean where they allow it: consecutive subtracts (or unions) whose boxes meet none of
+   * the others' (2026-12-20: 33 vents one after another 0.5 to 5 s, in one Boolean 84 to 167
+   * ms). Off by default: an editor dragging one operand of a run would then redo the whole run, where alone it redoes
+   * that operand and those after. `applyModifiers` turns it on. Within a run, a cut that misses or a piece added apart is
+   * noted only when its box misses the base's.
+   */
+  groupOperands = false;
 
   private constructor(base: PolyMesh, smoothing: number) {
     this.#base = base;
@@ -1114,14 +1129,25 @@ export class ModifierStack {
   }
 
   /**
-   * A Boolean's operands that failed or were not set, once the stack has been evaluated that far, each by its id: what
-   * `error` says in one sentence, for an editor to mark the operand itself. The result was made without them (an outside
-   * review, 2026-12-13: a later operand ran on a result missing a cut, and only the sentence said so).
+   * A Boolean's operands with something to say, once the stack has been evaluated that far, each by its id, for an
+   * editor (or an agent) to mark the operand itself:
+   * - `failed` or `unset`: what `error` says in one sentence. The result was made without them:
+   *   a later operand ran on a result missing that cut.
+   * - `note`: the operand was applied, but did nothing useful: a cut that removes nothing, an added piece that touches
+   *   nothing, an intersection that leaves nothing. `error` stays null for
+   *   these: the result is right, just likely not what was meant.
    */
-  operandProblems(index: number): { id: string; problem: string }[] {
+  operandProblems(index: number): { id: string; problem: string; kind: "failed" | "unset" | "note" }[] {
     const entry = this.#entries[index];
     const steps = entry ? this.#steps.get(entry)?.steps : undefined;
-    return (steps ?? []).flatMap((s) => (s.problem ? [{ id: s.id, problem: s.problem }] : []));
+    type Problem = { id: string; problem: string; kind: "failed" | "unset" | "note" };
+    return (steps ?? []).flatMap((s): Problem[] =>
+      s.problem
+        ? [{ id: s.id, problem: s.problem, kind: s.version < 0 ? "unset" : "failed" }]
+        : s.note
+          ? [{ id: s.id, problem: s.note, kind: "note" }]
+          : [],
+    );
   }
 
   /** What the modifier at `index` is known to do differently from 3ds Max, if anything. */
@@ -1200,30 +1226,78 @@ export class ModifierStack {
     const steps = kept.steps;
     const list = modifier.operands ?? [];
     let current = mesh;
-    for (let i = 0; i < list.length; i++) {
+    const mode = `${modifier.clean === true} ${modifier.selectSeam === true}`;
+    const versionOf = (k: number) => operands?.get(list[k]!.id)?.version ?? -1;
+    const valid = (k: number) => {
+      const step = steps[k];
+      return !!step && step.id === list[k]!.id && step.op === list[k]!.op && step.version === versionOf(k) && step.mode === mode;
+    };
+    const run = (op: BooleanOperand["op"], operand: PolyMesh, matrix: Float32Array): PolyMesh => {
+      const clean = modifier.clean === true;
+      return clean || modifier.selectSeam ? current.withOperandSeam(op, operand, matrix, clean, current !== mesh) : current.withOperand(op, operand, matrix);
+    };
+    let i = 0;
+    while (i < list.length) {
+      // A run kept from before, every operand in it unchanged.
+      const kept = steps[i];
+      if (kept && kept.span > 0 && i + kept.span <= list.length && Array.from({ length: kept.span }, (_, j) => valid(i + j)).every(Boolean)) {
+        const last = steps[i + kept.span - 1]!;
+        if (last.mesh) current = last.mesh;
+        i += kept.span;
+        continue;
+      }
+      for (const stale of steps.splice(i)) stale.mesh?.free();
       const { id, op } = list[i]!;
       const operand = operands?.get(id);
-      const version = operand?.version ?? -1;
-      let step = steps[i];
-      const mode = `${modifier.clean === true} ${modifier.selectSeam === true}`;
-      if (!step || step.id !== id || step.op !== op || step.version !== version || step.mode !== mode) {
-        for (const stale of steps.splice(i)) stale.mesh?.free();
-        step = { id, op, version, mode, mesh: null, problem: null };
-        if (!operand) step.problem = `operand "${id}" has not been set`;
-        else {
-          try {
-            const clean = modifier.clean === true;
-            step.mesh =
-              clean || modifier.selectSeam
-                ? current.withOperandSeam(op, operand.mesh, operand.matrix, clean, current !== mesh)
-                : current.withOperand(op, operand.mesh, operand.matrix);
-          } catch (error) {
-            step.problem = `operand "${id}": ${failure(error, "Boolean")}`;
-          }
-        }
-        steps.push(step);
+      if (!operand) {
+        steps.push({ id, op, version: -1, mode, mesh: null, problem: `operand "${id}" has not been set`, note: null, span: 1 });
+        i++;
+        continue;
       }
-      if (step.mesh) current = step.mesh;
+      // The run: the operands after this one with the same operation, set, and apart from the run so far.
+      let members = [i];
+      let group: OperandGroup | null = null;
+      if (this.groupOperands && (op === "subtract" || op === "union")) {
+        group = new OperandGroup();
+        group.add(operand.mesh, operand.matrix);
+        for (let k = i + 1; k < list.length; k++) {
+          const next = operands?.get(list[k]!.id);
+          if (!next || list[k]!.op !== op || !group.add(next.mesh, next.matrix)) break;
+          members.push(k);
+        }
+      }
+      let made: PolyMesh | null = null;
+      let problem: string | null = null;
+      const notes: (string | null)[] = members.map(() => null);
+      if (group && members.length > 1) {
+        const merged = group.toMesh();
+        try {
+          made = run(op, merged, IDENTITY);
+          const outside = new Set(group.outside(current));
+          members.forEach((_, j) => {
+            if (outside.has(j)) notes[j] = op === "subtract" ? "the cut misses the part: it removes nothing" : "the added piece doesn't touch the rest: it stays a separate piece";
+          });
+        } catch {
+          // The run failed as one: each operand on its own instead, so the one at fault is named.
+          members = [i];
+        } finally {
+          merged.free();
+        }
+      } else members = [i];
+      group?.free();
+      if (members.length === 1) {
+        try {
+          made = run(op, operand.mesh, operand.matrix);
+        } catch (error) {
+          problem = `operand "${id}": ${failure(error, "Boolean")}`;
+        }
+        if (made) notes[0] = current.operandNote(op, operand.mesh, made) ?? null;
+      }
+      members.forEach((k, j) =>
+        steps.push({ id: list[k]!.id, op, version: versionOf(k), mode, mesh: j === members.length - 1 ? made : null, problem: j === 0 ? problem : null, note: notes[j] ?? null, span: j === 0 ? members.length : 0 }),
+      );
+      if (made) current = made;
+      i += members.length;
     }
     for (const gone of steps.splice(list.length)) gone.mesh?.free();
     const problems = steps.flatMap((s) => (s.problem ? [s.problem] : []));

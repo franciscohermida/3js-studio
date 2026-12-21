@@ -15,8 +15,10 @@ const props = withDefaults(
     integer?: boolean;
     suffix?: string;
     label: string;
+    /** Greyed out, as Max's spinners are when their setting doesn't apply: no typing, dragging or reset. */
+    disabled?: boolean;
   }>(),
-  { step: 0.1, min: -Infinity, max: Infinity, integer: false, suffix: "" },
+  { step: 0.1, min: -Infinity, max: Infinity, integer: false, suffix: "", disabled: false },
 );
 const emit = defineEmits<{ "update:modelValue": [value: number]; start: []; end: [] }>();
 
@@ -44,7 +46,7 @@ const increment = () => (props.integer ? 1 : props.step * 10);
 
 let drag: { y: number; from: number; moved: boolean; up: boolean } | null = null;
 function onDown(event: PointerEvent) {
-  if (event.button !== 0) return;
+  if (event.button !== 0 || props.disabled) return;
   const target = event.currentTarget as HTMLElement;
   target.setPointerCapture(event.pointerId);
   const box = target.getBoundingClientRect();
@@ -75,12 +77,13 @@ function onCancel() {
 </script>
 
 <template>
-  <div class="flex h-6 min-w-0 items-stretch rounded-[3px] border border-rule bg-sunken focus-within:border-sodium/70">
+  <div class="flex h-6 min-w-0 items-stretch rounded-[3px] border border-rule bg-sunken focus-within:border-sodium/70" :class="{ 'opacity-50': disabled }">
     <input
       v-model="text"
       class="w-full min-w-0 bg-transparent px-1.5 text-right outline-none"
       inputmode="decimal"
       :aria-label="label"
+      :disabled="disabled"
       @focus="($event.target as HTMLInputElement).select()"
       @keydown.enter="commit"
       @keydown.esc="text = format(modelValue)"
@@ -96,7 +99,7 @@ function onCancel() {
       @pointermove="onMove"
       @pointerup="onUp"
       @pointercancel="onCancel"
-      @contextmenu.prevent="set(0)"
+      @contextmenu.prevent="disabled || set(0)"
     >
       <svg viewBox="0 0 6 3" class="w-1.5"><path d="M0 3 3 0 6 3z" fill="currentColor" /></svg>
       <svg viewBox="0 0 6 3" class="w-1.5"><path d="M0 0 3 3 6 0z" fill="currentColor" /></svg>

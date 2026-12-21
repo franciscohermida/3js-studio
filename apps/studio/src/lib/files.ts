@@ -9,20 +9,21 @@
 // Save writes one (back to the same file where the browser can, else a download), Open reads
 // `.3js` or `.max`, New empties the scene, Export writes `.glb` with stacks baked. Autosave keeps
 // the scene in the browser's own storage and the next visit opens it again.
-import { documentProblem, emptyDocument, mergeWrites, metresPerUnit, newId, type NodeBake, NOTES_LAYER, rescaled, sampleTrack, type SceneDocument, unitsOf } from "@3js-studio/scene";
+import { documentProblem, emptyDocument, mergeWrites, metresPerUnit, migrateDocument, newId, type NodeBake, NOTES_LAYER, rescaled, sampleTrack, type SceneDocument, unitsOf } from "@3js-studio/scene";
 import { lightMapForGltf } from "./bake/light.ts";
 import { LIGHTMAP_EXTENSION } from "@3js-studio/cook";
 import { type ModifierSpec, modifierParameters } from "@open-formats/three-modifiers/parameters";
-import { LAYER, type ViewSnapshot } from "@3js-studio/viewport";
+import { LAYER, type Viewports, type ViewSnapshot } from "@3js-studio/viewport";
 import * as THREE from "three";
 import { GLTFExporter } from "three/addons/exporters/GLTFExporter.js";
-import { strFromU8, strToU8, unzipSync, zipSync } from "three/addons/libs/fflate.module.js";
+import { strFromU8, strToU8, unzipSync } from "three/addons/libs/fflate.module.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { loadModifiers } from "@open-formats/three-modifiers";
 import { until } from "@vueuse/core";
 import { computed, ref, watch } from "vue";
 
 import { addAsset, assetOf, keepOnly } from "./materials/assets.ts";
+import { putOffPage, zipOffPage } from "./offPage.ts";
 import { beforeReload } from "./reloadOnChange.ts";
 import { addMaterialX } from "./materials/editor.ts";
 import { canPickFolder, chooseFolder, folderToReconnect, linkMaps, reconnectFolder, withoutFolderMap } from "./projectFolder.ts";
@@ -30,7 +31,7 @@ import { cloneAsRendered } from "./render/renderMaterial.ts";
 import {
   actions,
   clear,
-  docVersion,
+  editVersion,
   fileName,
   importedBaseOf,
   importedBases,
@@ -197,7 +198,7 @@ export function assetsInUse(doc: SceneDocument): Set<string> {
     if (m.type === "bitmap" && typeof m.params.asset === "string" && m.params.asset)
       keys.add(m.params.asset);
   // What was baked for a node: its lightmap, occlusion, Complete image, per-vertex occlusion.
-  for (const n of Object.values(doc.nodes)) for (const key of [n.bake?.lightMap, n.bake?.occlusionMap, n.bake?.completeMap, n.bake?.vertexOcclusion?.asset]) if (key) keys.add(key);
+  for (const n of Object.values(doc.nodes)) for (const key of [n.bake?.lightMap, n.bake?.direction, n.bake?.occlusionMap, n.bake?.completeMap, n.bake?.vertexOcclusion?.asset]) if (key) keys.add(key);
   // A Dome's image and a Free Light's web.
   for (const o of Object.values(doc.objects))
     if (o.base.kind === "light") for (const key of [o.base.params.image, o.base.params.ies]) if (typeof key === "string" && key) keys.add(key);
@@ -260,7 +261,8 @@ export async function sceneFile(options: { only?: Set<string>; kept?: Record<str
   if (!options.only) files["scene.json"] = strToU8(JSON.stringify(doc));
   files["manifest.json"] = strToU8(JSON.stringify(manifest, null, 2));
   // Meshes are already compressed by nothing but are binary: deflate everything, lightly.
-  return zipSync(files, { level: 6 });
+  // Zipped in a worker: on a heavy scene (65 MB) deflating it stalled the views for seconds after every change.
+  return zipOffPage(files, 6);
 }
 
 /** Puts a mesh read from a `.3js` onto the views' layers, as the `.max` loader's are. */
@@ -376,19 +378,37 @@ async function frameWhenDrawn(given: Manifest["views"]): Promise<void> {
     pendingViews = null;
     keepViewsSoon();
   }
-  if (saved?.snapshots.length) {
-    v.adoptViews(saved.snapshots, saved.active);
-    // And how they were laid out and drawn.
-    saved.looks?.forEach((look, k) => {
-      const view = v.views[k];
-      if (!view) return;
-      if (view.shading !== look.shading) v.setShading(look.shading, k);
-      if (view.edgedFaces !== look.edgedFaces) v.toggleEdgedFaces(k);
-      if (view.surfaceLook !== look.look) v.setLook(look.look, k);
-    });
-    if (saved.maximized !== undefined && v.maximized !== saved.maximized) v.toggleMaximize();
-    if (saved.cameras) viewCameras.set(saved.cameras);
-  } else v.zoomExtents(null, true);
+  if (saved?.snapshots.length) adoptViewsState(v, saved);
+  else v.zoomExtents(null, true);
+}
+
+/** Views as a ViewsState says: each one's camera, the active one, how they are laid out and drawn. */
+function adoptViewsState(v: Viewports, saved: ViewsState) {
+  v.adoptViews(saved.snapshots, saved.active);
+  saved.looks?.forEach((look, k) => {
+    const view = v.views[k];
+    if (!view) return;
+    if (view.shading !== look.shading) v.setShading(look.shading, k);
+    if (view.edgedFaces !== look.edgedFaces) v.toggleEdgedFaces(k);
+    if (view.surfaceLook !== look.look) v.setLook(look.look, k);
+  });
+  if (saved.maximized !== undefined && v.maximized !== saved.maximized) v.toggleMaximize();
+  if (saved.cameras) viewCameras.set(saved.cameras);
+}
+
+/**
+ * The views as they stand, to put back on the views made afresh in their place (a lost GPU device's remount: the new
+ * ones start as a fresh tab's, four views at their default cameras). Call before the old ones go; what it answers puts
+ * them back once the new ones are up.
+ */
+export function keepViewsForRemount(): () => Promise<void> {
+  const old = viewports.value;
+  const state = viewsState();
+  return async () => {
+    if (!state) return;
+    const v = await until(viewports).toMatch((now) => !!now && now !== old, { timeout: 30_000 });
+    if (v && v !== old) adoptViewsState(v, state);
+  };
 }
 
 /**
@@ -515,6 +535,8 @@ export async function mergeFile(name: string, bytes: Uint8Array, { frame = true 
       const manifest = JSON.parse(strFromU8(files["manifest.json"] ?? strToU8("{}"))) as Partial<Manifest>;
       if (manifest.format !== FORMAT) throw new Error("not a 3js Studio scene");
       incoming = JSON.parse(strFromU8(files["scene.json"]!)) as SceneDocument;
+      // An older scene merged comes in as one opened would (its Fog Volumes' Density From as a map or a Volume Grid).
+      migrateDocument(incoming);
       const wrong = documentProblem(incoming);
       if (wrong) throw new Error(`the scene is damaged (${wrong})`);
       await takeFiles(files, manifest, (key) => {
@@ -578,7 +600,7 @@ export async function openFile(name: string, bytes: Uint8Array): Promise<void> {
     await openSceneFile(name, bytes);
     handle = null;
     fileNotice.value = "";
-    fileVersion.value = docVersion.value;
+    fileVersion.value = editVersion.value;
     releaseRestoreHold();
   } catch (error) {
     problem.value = `${name} did not open: ${error instanceof Error ? error.message : String(error)}`;
@@ -626,7 +648,7 @@ export async function save(asNew = false): Promise<void> {
       fileName.value = `${baseName()}.3js`;
     }
     fileNotice.value = `Saved ${fileName.value}`;
-    fileVersion.value = docVersion.value;
+    fileVersion.value = editVersion.value;
     await keepHandle();
     // The tab's own copy follows the file, so a reload brings back what was saved, and Recover stops listing it.
     await flushAutosave();
@@ -722,7 +744,7 @@ export function newScene({ keepNotes = false }: { keepNotes?: boolean } = {}): v
   handle = null;
   void keepHandle();
   fileNotice.value = "";
-  fileVersion.value = docVersion.value;
+  fileVersion.value = editVersion.value;
   releaseRestoreHold();
   // A New before the views a reload kept were put back (an agent's first step) still puts them back: until they are, none are kept.
   if (pendingViews) void frameOpened();
@@ -1049,7 +1071,7 @@ let savedVersion = 0;
 /** The scene's version when last saved to or opened from a .3js file; -1 when no file holds it. */
 const fileVersion = ref(-1);
 /** The scene has changes no file holds (the dot by its name in the top bar). */
-export const unsavedChanges = computed(() => docVersion.value !== fileVersion.value && Object.keys(model.doc.nodes).length > 0);
+export const unsavedChanges = computed(() => editVersion.value !== fileVersion.value && Object.keys(model.doc.nodes).length > 0);
 let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
 /** Set by the multiplayer client: a shared scene isn't autosaved here. */
 export const autosavePaused = ref(false);
@@ -1168,7 +1190,9 @@ async function pruneSessions(): Promise<void> {
   if (!dir) return;
   const keep = new Set((await recoverable()).slice(0, KEEP_SESSIONS).map((s) => s.id));
   const weekAgo = Date.now() - KEEP_DAYS * 86400000;
-  const drop = (await listSessions()).filter((s) => !s.live && !s.mine && !keep.has(s.id) && s.savedAt < weekAgo);
+  const sessions = await listSessions();
+  const drop = sessions.filter((s) => !s.live && !s.mine && !keep.has(s.id) && s.savedAt < weekAgo);
+  pruneJournals(new Set(sessions.filter((s) => !drop.includes(s)).map((s) => s.id).concat(sessionId)));
   for (const s of drop) {
     for (const ext of [".3js", ".json"])
       try {
@@ -1233,7 +1257,77 @@ const remember = () => {
   }
 };
 
+// The edits since the last autosave, so a reload or a closed tab never loses them. The autosave packs the whole scene
+// (2 s for a 44 MB one, on the page's thread), so it waits three seconds after an edit, and up to a minute while a render
+// runs, whose frames that packing would stall; a reload in that wait lost the edits. Each edit is noted here as the
+// paths it wrote, in memory (a drag noted once), and when the page is hidden or goes (pagehide, visibilitychange: a
+// reload, a closed tab, another app) the note is written to localStorage at once, synchronously, which finishes where
+// an asynchronous write wouldn't. The tab's next load (Recover, for a closed tab) applies it over the autosave, in order:
+// what the autosave already had is written again to the same values. An autosave that lands drops what it holds.
+// An image added in that wait comes back named but without its bytes, which only the autosave carries.
+const JOURNAL = "3js-studio:unsaved-edits:";
+let journal: { path: string; value?: unknown; v: number }[] = [];
+model.onChange((changes, cause) => {
+  if (cause === "animate") return;
+  if (cause === "load") {
+    journal = [];
+    return;
+  }
+  if (autosavePaused.value) return;
+  for (const c of changes) {
+    const last = journal.at(-1);
+    if (last?.path === c.path) Object.assign(last, { value: c.after, v: editVersion.value });
+    else journal.push({ path: c.path, value: c.after, v: editVersion.value });
+  }
+});
+/** The note of unsaved edits written for this session, at once (localStorage is synchronous), or removed when there are none. */
+function keepJournal(): void {
+  if (!sessionId || autosavePaused.value) return;
+  try {
+    if (journal.length) localStorage.setItem(JOURNAL + sessionId, JSON.stringify(journal.map(({ path, value }) => ({ path, value }))));
+    else localStorage.removeItem(JOURNAL + sessionId);
+  } catch {
+    // Too large for localStorage, or none: the autosave alone, as before.
+  }
+}
+addEventListener("pagehide", keepJournal);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") keepJournal();
+  else if (sessionId)
+    try {
+      // Back in view: the journal in memory goes on, and the note written is stale.
+      localStorage.removeItem(JOURNAL + sessionId);
+    } catch {
+      // No localStorage.
+    }
+});
+/** A session's note of unsaved edits, applied over its scene just opened (no undo step); answers how many writes. */
+function applyJournal(id: string): number {
+  let writes: { path: string; value?: unknown }[] = [];
+  try {
+    writes = JSON.parse(localStorage.getItem(JOURNAL + id) ?? "[]") as typeof writes;
+    localStorage.removeItem(JOURNAL + id);
+  } catch {
+    return 0;
+  }
+  if (!Array.isArray(writes) || !writes.length) return 0;
+  // Heard as from elsewhere: not an undo step, and every view and the next autosave follow.
+  model.applyRemote(writes as never);
+  return writes.length;
+}
+/** Notes left by sessions no longer kept. */
+function pruneJournals(kept: Set<string>): void {
+  try {
+    for (const key of Object.keys(localStorage)) if (key.startsWith(JOURNAL) && !kept.has(key.slice(JOURNAL.length))) localStorage.removeItem(key);
+  } catch {
+    // No localStorage.
+  }
+}
+
 let autosaving = false;
+/** How long an autosave waits for a render: packing a 44 MB scene took 2 s of each frame of a rendered sequence. */
+const RENDER_WAIT_MS = 60_000;
+let waitingSince = 0;
 
 async function autosave() {
   autosaveTimer = null;
@@ -1243,6 +1337,14 @@ async function autosave() {
     autosaveTimer = setTimeout(() => void autosave().catch(() => {}), 1000);
     return;
   }
+  if (beforeReload.busy.some((b) => b() === "the render")) {
+    waitingSince ||= Date.now();
+    if (Date.now() - waitingSince < RENDER_WAIT_MS) {
+      autosaveTimer = setTimeout(() => void autosave().catch(() => {}), 1000);
+      return;
+    }
+  }
+  waitingSince = 0;
   autosaving = true;
   try {
     await writeAutosave();
@@ -1264,7 +1366,7 @@ async function writeAutosave() {
   // The session this write is for: File > New may move the tab to another while the scene is being written, and the
   // old scene's bytes must not land in the new session.
   const id = sessionId;
-  const version = docVersion.value;
+  const version = editVersion.value;
   // A file object whose drawing isn't here (a hot update dropped the opened file from memory, 2026-11-20) would be
   // saved without it, over the autosave that has it: held back until the scene is whole again.
   // Said where it shows: a scene saved with such an object (its drawing lost before the save) would hold autosave for
@@ -1290,6 +1392,8 @@ async function writeAutosave() {
   await toDisk(`${id}.3js`, bytes);
   if (id !== sessionId) return;
   savedVersion = version;
+  journal = journal.filter((e) => e.v > version);
+  if (document.visibilityState === "hidden") keepJournal();
   await writeSessionLine();
 }
 
@@ -1325,7 +1429,8 @@ void import("./assets.ts").then((m) => (openAssetNow = () => m.openAsset.value))
 async function toDisk(name: string, data: Uint8Array | string): Promise<void> {
   if (!import.meta.env.DEV) return;
   try {
-    await fetch(`/@sessions/${name}`, { method: "PUT", body: typeof data === "string" ? data : data.slice().buffer });
+    // Sent from the worker: a heavy scene's body held the page's thread for half a second.
+    await putOffPage(`/@sessions/${name}`, data);
   } catch {
     // The dev server is away: the browser's copy stands.
   }
@@ -1388,7 +1493,7 @@ function lastViews(): Manifest["views"] | null {
   }
 }
 
-watch(docVersion, (v) => {
+watch(editVersion, (v) => {
   if (v === savedVersion || autosavePaused.value) return;
   if (autosaveTimer) clearTimeout(autosaveTimer);
   autosaveTimer = setTimeout(() => void autosave().catch(() => {}), 3000);
@@ -1405,7 +1510,7 @@ export async function flushAutosave(): Promise<void> {
   if (autosaveTimer) clearTimeout(autosaveTimer);
   autosaveTimer = null;
   while (autosaving) await new Promise((r) => setTimeout(r, 50));
-  if (docVersion.value === savedVersion || autosavePaused.value || model.inProgress) return;
+  if (editVersion.value === savedVersion || autosavePaused.value || model.inProgress) return;
   autosaving = true;
   try {
     await writeAutosave();
@@ -1451,8 +1556,11 @@ async function restoreKept(): Promise<void> {
   const line = bytes && sessionId ? (await listSessions()).find((s) => s.id === sessionId) : undefined;
   void pruneSessions();
   if (!bytes) {
-    // No scene kept (none yet, or a fresh tab): the views as last left come back all the same.
+    // No scene kept (none yet, or a fresh tab): the views as last left come back all the same. A reload before the
+    // tab's first autosave still has its note of edits, over the empty scene.
     if (pendingViews) void frameOpened();
+    const writes = sessionId ? applyJournal(sessionId) : 0;
+    if (writes) fileNotice.value = "Your last scene's edits, restored. File > New starts over; File > Recover Scene has the others.";
     return;
   }
   let manifest: Awaited<ReturnType<typeof openSceneFile>>;
@@ -1472,16 +1580,18 @@ async function restoreKept(): Promise<void> {
     for (const [key, keeper] of keepers) keeper.restore(manifest.kept?.[key] ?? null);
     // The views as last left, which change without the scene changing (and so without an autosave).
     // The views come back with openSceneFile's framing, which takes the kept ones (pendingViews).
-    savedVersion = docVersion.value;
+    savedVersion = editVersion.value;
     // Restored as a file left it (a .3js it was saved to and not changed since): still clean.
-    if (line && !line.unsaved) fileVersion.value = docVersion.value;
+    if (line && !line.unsaved) fileVersion.value = editVersion.value;
     handle = await keptHandle(sessionId);
     if (handle) fileName.value = handle.name;
+    // The edits made after that autosave, before the page went.
+    applyJournal(sessionId);
     if (Object.keys(model.doc.nodes).length)
       fileNotice.value = "Your last scene, restored. File > New starts over; File > Recover Scene has the others.";
   } catch (error) {
     console.error("The last scene is back, but what was kept beside it (its views, which asset it is) wasn't.", error);
-    savedVersion = docVersion.value;
+    savedVersion = editVersion.value;
   }
 }
 
@@ -1522,6 +1632,8 @@ export async function recoverSession(id: string): Promise<void> {
   const info = (await listSessions()).find((s) => s.id === id);
   // openFile moves this tab to a new session first when it holds unsaved work, so that stays recoverable.
   await openFile(`${info?.name ?? "Recovered"}.3js`, bytes);
+  // The edits that tab made after its last autosave, before it was closed.
+  applyJournal(id);
   // Recovered work is still work no file holds.
   fileVersion.value = -1;
   releaseRestoreHold();

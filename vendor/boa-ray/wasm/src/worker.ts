@@ -8,7 +8,8 @@ export type Files = { names: string[]; sizes: number[]; blob: Uint8Array };
 
 export type ToWorker =
   | ({ type: "load"; id: number; scene: string } & Files)
-  | ({ type: "update"; id: number; scene: string } & Files)
+  /** With `removed`, `scene` holds only the plugins that changed */
+  | ({ type: "update"; id: number; scene: string; removed?: string[] } & Files)
   | { type: "camera"; id: number; transform: number[]; fov: number; shift: [number, number] }
   | { type: "resolution"; id: number; width: number; height: number }
   | { type: "cachePart"; id: number; part: number; parts: number }
@@ -46,7 +47,7 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
     }
     if (!renderer) throw new Error("no scene loaded");
     if (m.type === "update") {
-      done(m.id, renderer.update(m.scene, m.names, new Uint32Array(m.sizes), m.blob));
+      done(m.id, renderer.update(m.scene, m.removed, m.names, new Uint32Array(m.sizes), m.blob));
     } else if (m.type === "camera") {
       renderer.set_camera(new Float32Array(m.transform), m.fov, m.shift[0], m.shift[1]);
       done(m.id, false);

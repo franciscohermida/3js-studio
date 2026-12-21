@@ -45,6 +45,8 @@ const CLASS_TYPES: Record<string, string> = {
   output: "output",
   rgbtint: "rgbTint",
   cellular: "cellular",
+  smoke: "smoke",
+  gradientramp: "gradientRamp",
   normalbump: "normalBump",
   vertexcolor: "vertexColor",
   vraycolor: "vrayColor",

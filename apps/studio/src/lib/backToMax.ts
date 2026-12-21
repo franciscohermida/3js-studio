@@ -130,7 +130,7 @@ function genericScript(doc: SceneDocument, record: MapRecord | MaterialRecord, n
   lines.push(`${name} = ${spec.maxClass} name:${str(record.name)}`);
   const mapOnly = record.type === "openPBR" ? OPENPBR_MAX.mapOnly : [];
   for (const s of spec.settings) {
-    if (s.kind === "slot" || s.kind === "asset" || mapOnly.includes(s.name)) continue;
+    if (s.kind === "slot" || s.kind === "asset" || s.notInMax || mapOnly.includes(s.name)) continue;
     const v = record.params[s.name] ?? s.default;
     const value = s.kind === "color" ? color(v) : s.kind === "choice" ? String(Math.max(0, (s.choices ?? []).indexOf(String(v)))) : s.kind === "boolean" ? (v === true || v === 1 ? "true" : "false") : s.kind === "text" ? str(String(v)) : num(Number(v));
     lines.push(`${name}.${s.maxProp ?? s.name} = ${value}`);
@@ -141,7 +141,7 @@ function genericScript(doc: SceneDocument, record: MapRecord | MaterialRecord, n
   for (const [slot, id] of Object.entries(record.maps)) {
     const s = spec.settings.find((x) => x.name === slot);
     const wired = doc.maps?.[wiredId(id).id];
-    if (!s || !wired) continue;
+    if (!s || !wired || s.notInMax) continue;
     lines.push(`${name}.${s.maxMap ?? `${s.maxProp ?? s.name}_map`} = ${mapScript(doc, wired, made, lines)}`);
   }
   if (record.type === "openPBR") OPENPBR_MAX.after(record, name, lines);
@@ -230,7 +230,11 @@ function objectScript(doc: SceneDocument, object: SceneObject, variable: string,
     if (base.type === "omniLight") lines.push(`${variable} = Omnilight rgb:${color(p.color)} multiplier:${num(Number(p.intensity ?? 1))} enabled:${on}`);
     else if (base.type === "spotLight") lines.push(`${variable} = FreeSpot rgb:${color(p.color)} multiplier:${num(Number(p.intensity ?? 1))} hotspot:${num(Number(p.hotspot ?? 43))} falloff:${num(Number(p.falloff ?? 45))} enabled:${on}`);
     else if (base.type === "sunLight") lines.push(`${variable} = FreeDirect rgb:${color(p.color)} multiplier:${num(Number(p.intensity ?? 3))} enabled:${on}`, `warn ${str(`${label}: a Sun goes as a Free Direct light; its sky and its colour by height aren't carried over`)}`);
-    else if (base.type === "directLight") lines.push(`${variable} = FreeDirect rgb:${color(p.color)} multiplier:${num(Number(p.intensity ?? 1))} enabled:${on}`);
+    else if (base.type === "directLight") {
+      // Lengths go in the file's own unit, as every size here does.
+      const cone = ` hotspot:${num(Number(p.hotspot ?? 43))} falloff:${num(Number(p.falloff ?? 45))} coneShape:${p.coneShape === "rectangle" ? 2 : 1} aspect:${num(Number(p.aspect ?? 1))} overshoot:${p.overshoot === false ? "false" : "true"}`;
+      lines.push(`${variable} = FreeDirect rgb:${color(p.color)} multiplier:${num(Number(p.intensity ?? 1))} enabled:${on}${cone}`);
+    }
     else {
       // The area lights are V-Ray's where V-Ray is installed, a plain light otherwise.
       const type = base.type === "planeLight" ? 0 : base.type === "domeLight" ? 1 : base.type === "sphereLight" ? 2 : 4;

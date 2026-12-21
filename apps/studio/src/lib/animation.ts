@@ -8,8 +8,9 @@ import { type AnimClip, animationOf, documentProblem, type Animation, type TimeT
 import { computed, ref, watch } from "vue";
 import { modifierParameters } from "@open-formats/three-modifiers";
 
-import { actions, docVersion, model, selected } from "./studio.ts";
-import { specOf } from "@3js-studio/materials";
+import { actions, docVersion, model, selected, viewports } from "./studio.ts";
+import { sceneTime, specOf } from "@3js-studio/materials";
+import { setVolumeFrame } from "./volumes/fileVolume.ts";
 
 export const currentTime = ref(0);
 export const playing = ref(false);
@@ -25,6 +26,21 @@ export const timeClips = computed<AnimClip[]>(() => {
   void docVersion.value;
   return animationOf(model.doc).clips ?? [];
 });
+// A volume from a file sequence draws the file of the frame shown (volumes/fileVolume.ts).
+watch(currentTime, (t) => setVolumeFrame(t));
+// Code maps read the scene's time in seconds (@3js-studio/materials sceneTime): a frame of the timeline, so playing,
+// scrubbing and a rendered sequence animate them alike. A microtask later: this module and studio.ts import each other,
+// and the watch reads the document (docVersion) as it starts, which isn't there yet while the modules load.
+queueMicrotask(() =>
+  watch(
+    () => currentTime.value / Math.max(1, timeRange.value.fps),
+    (seconds) => {
+      sceneTime.value = seconds;
+      viewports.value?.requestRender();
+    },
+    { immediate: true },
+  ),
+);
 export const timeTags = computed<TimeTag[]>(() => {
   void docVersion.value;
   return animationOf(model.doc).tags ?? [];

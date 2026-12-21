@@ -213,6 +213,16 @@ function modifierSettings(type: string, params: Record<string, unknown>, nodeOf:
   );
 }
 
+/** The objects' map slots (a Fog Volume's Density Map) holding a map, as the paths of their settings. */
+export function mapSlotsHolding(doc: SceneDocument, map: string): string[] {
+  return Object.values(doc.objects).flatMap((o) => {
+    const base = o.base;
+    if (!("params" in base) || !("type" in base)) return [];
+    const slots = objectSpec(base.type)?.parameters.filter((p) => p.kind === "map") ?? [];
+    return slots.filter((p) => base.params[p.name] === map).map((p) => `object:${o.id}/base/params/${p.name}`);
+  });
+}
+
 /** Whether a value has the shape of a list setting's default: a list where it is one, of lists where it is (numbers and flags are checked by kind). */
 function sameShape(model: unknown, value: unknown): boolean {
   if (!Array.isArray(model)) return true;
@@ -364,7 +374,8 @@ export class Studio {
     const params = inSceneUnits(this.doc, spec.parameters, { ...(light ? lightDefaults(type) : camera ? cameraDefaults(type) : shape ? shapeDefaults(type) : helper ? helperDefaults(type) : primitiveDefaults(type)) } as Record<string, Value>);
     for (const [name, value] of Object.entries(options)) {
       if (NODE_KEYS.has(name) || value === undefined) continue;
-      params[parameterName(spec, name)] = value as Value;
+      const key = parameterName(spec, name);
+      params[key] = spec.parameters.find((p) => p.name === key)?.kind === "map" ? this.mapSlotValue(value) : (value as Value);
     }
     return this.#place({ id: newId(), base: light ? { kind: "light", type: lightTypeOf(type), params } : camera ? { kind: "camera", type, params } : shape ? { kind: "shape", type, params } : helper ? { kind: "helper", type, params } : { kind: "primitive", type, params }, modifiers: [] }, spec.label, options);
   }
@@ -538,7 +549,7 @@ export class Studio {
       for (let changed = true; changed; ) {
         changed = false;
         for (const id of [...left]) {
-          const used = Object.values(this.doc.materials ?? {}).some((m) => Object.values(m.maps).includes(id)) || [...left].some((o) => o !== id && Object.values(maps[o]!.maps ?? {}).includes(id));
+          const used = Object.values(this.doc.materials ?? {}).some((m) => Object.values(m.maps).includes(id)) || [...left].some((o) => o !== id && Object.values(maps[o]!.maps ?? {}).includes(id)) || mapSlotsHolding(this.doc, id).length > 0;
           if (!used) {
             left.delete(id);
             doomed.push(id);
@@ -555,10 +566,26 @@ export class Studio {
       for (const id of doomed) {
         for (const m of Object.values(this.doc.materials ?? {})) for (const [slot, sub] of Object.entries(m.maps)) if (sub === id) this.model.set(`material:${m.id}/maps/${slot}`, undefined);
         for (const m of Object.values(this.doc.maps ?? {})) for (const [slot, sub] of Object.entries(m.maps ?? {})) if (sub === id) this.model.set(`map:${m.id}/maps/${slot}`, undefined);
+        for (const path of mapSlotsHolding(this.doc, id)) this.model.set(path, "");
         this.model.set(`map:${id}`, undefined);
       }
     });
     return doomed.length;
+  }
+
+  /**
+   * What a map slot of an object (a Fog Volume's Density Map) holds for a value given: a map's id or name, a new map as
+   * `{ type, params }`, or null or "" for none. Returns the map's id ("" for none).
+   */
+  mapSlotValue(value: unknown): string {
+    if (value === null || value === undefined || value === "") return "";
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      const { type, params, name } = value as { type?: unknown; params?: unknown; name?: unknown };
+      if (typeof type !== "string") throw new ScriptError("A map for a slot is a map's name or id, or { type, params } for a new one.");
+      return this.map(type, { ...(typeof name === "string" ? { name } : {}), params: (params as Record<string, unknown>) ?? {} });
+    }
+    if (typeof value !== "string") throw new ScriptError(`A map slot takes a map's name or id, or { type, params }; not ${JSON.stringify(value)}.`);
+    return this.#mapIds({ slot: value }).slot!;
   }
 
   /** The map types `map` makes: the four the package draws without three.js; the page offers its whole registry. */
@@ -604,7 +631,8 @@ export class Studio {
 
   /**
    * Render Setup: the output size, passes, bounces, what to render (`time`: "single", "segment" or "range", with
-   * `rangeStart`, `rangeEnd` and `every`) and View to Render (`camera`, a camera by name or id; null for the active view).
+   * `rangeStart`, `rangeEnd` and `every`), View to Render (`camera`, a camera by name or id; null for the active view)
+   * and V-Ray's GI caustics (`reflectCaustics` and `refractCaustics`, both on by default, as in 3ds Max).
    */
   renderSettings(patch: Partial<Omit<RenderSetup, "camera">> & { camera?: string | null } = {}): RenderSetup {
     const { camera, ...rest } = patch;
@@ -812,7 +840,10 @@ export class NodeHandle {
     const base = object?.base;
     if (!object || !base || !("params" in base)) throw new ScriptError(`${this.name} has no parameters to set.`);
     const spec = "type" in base ? objectSpec(base.type) : undefined;
-    this.#m.set(`object:${object.id}/base/params/${spec ? parameterName(spec, name) : name}`, value as Value, { label: `Modify ${this.name}` });
+    const key = spec ? parameterName(spec, name) : name;
+    // A map slot (a Fog Volume's Density Map) holds a map's id, given by name, id or { type, params }.
+    const slot = spec?.parameters.find((p) => p.name === key)?.kind === "map";
+    this.studio.step(`Modify ${this.name}`, () => this.#m.set(`object:${object.id}/base/params/${key}`, (slot ? this.studio.mapSlotValue(value) : value) as Value, { label: `Modify ${this.name}` }));
     return this;
   }
 
@@ -1357,6 +1388,8 @@ export interface Studio {
   omniLight(options?: MakeOptions): NodeHandle;
   spotLight(options?: MakeOptions): NodeHandle;
   directLight(options?: MakeOptions): NodeHandle;
+  /** The sun and its sky in one light (V-Ray's VRaySun and VRaySky): where it points sets the sun's height, colour and sky. */
+  sunLight(options?: MakeOptions): NodeHandle;
   planeLight(options?: MakeOptions): NodeHandle;
   discLight(options?: MakeOptions): NodeHandle;
   sphereLight(options?: MakeOptions): NodeHandle;
@@ -1365,17 +1398,19 @@ export interface Studio {
   iesLight(options?: MakeOptions): NodeHandle;
   dummy(options?: MakeOptions): NodeHandle;
   point(options?: MakeOptions): NodeHandle;
-  /** A box or sphere of fog (Max's BoxGizmo with V-Ray's Environment Fog): three-gpu-pathtracer renders it. */
+  /** A box or sphere of fog (Max's BoxGizmo with V-Ray's Environment Fog); `densityMap` a map's name or id, or `{ type: "noise", params }`. */
   fogVolume(options?: MakeOptions): NodeHandle;
+  /** A volume from an OpenVDB file or sequence (V-Ray's VRayVolumeGrid): `file` its path, `density` its Density ×. boa-ray renders it. */
+  volumeGrid(options?: MakeOptions): NodeHandle;
 }
-for (const type of ["box", "cone", "sphere", "geosphere", "cylinder", "tube", "torus", "pyramid", "teapot", "plane", "rectangle", "circle", "ellipse", "arc", "donut", "ngon", "star", "helix", "egg", "text", "wrectangle", "channel", "angle", "tee", "wideflange", "planeLight", "discLight", "sphereLight", "domeLight", "omniLight", "spotLight", "directLight", "iesLight", "physicalCamera", "dummy", "point", "fogVolume"])
+for (const type of ["box", "cone", "sphere", "geosphere", "cylinder", "tube", "torus", "pyramid", "teapot", "plane", "rectangle", "circle", "ellipse", "arc", "donut", "ngon", "star", "helix", "egg", "text", "wrectangle", "channel", "angle", "tee", "wideflange", "planeLight", "discLight", "sphereLight", "domeLight", "omniLight", "spotLight", "directLight", "sunLight", "iesLight", "physicalCamera", "dummy", "point", "fogVolume", "volumeGrid"])
   (Studio.prototype as unknown as Record<string, unknown>)[type] = function (this: Studio, options?: MakeOptions) {
     return this.create(type, options);
   };
 
 /** Every type `create` takes. */
 export function objectTypes(): string[] {
-  return ["box", "cone", "sphere", "geosphere", "cylinder", "tube", "torus", "pyramid", "teapot", "plane", "rectangle", "circle", "ellipse", "arc", "donut", "ngon", "star", "helix", "egg", "wrectangle", "channel", "angle", "tee", "wideflange", "planeLight", "discLight", "sphereLight", "domeLight", "omniLight", "spotLight", "directLight", "iesLight", "physicalCamera", "dummy", "point", "fogVolume"].filter((t) => objectSpec(t));
+  return ["box", "cone", "sphere", "geosphere", "cylinder", "tube", "torus", "pyramid", "teapot", "plane", "rectangle", "circle", "ellipse", "arc", "donut", "ngon", "star", "helix", "egg", "wrectangle", "channel", "angle", "tee", "wideflange", "planeLight", "discLight", "sphereLight", "domeLight", "omniLight", "spotLight", "directLight", "sunLight", "iesLight", "physicalCamera", "dummy", "point", "fogVolume", "volumeGrid"].filter((t) => objectSpec(t));
 }
 
 /** A type's parameters, as a panel would list them. */

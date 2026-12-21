@@ -40,7 +40,8 @@ Rust and WGSL, boa-ray's sampling and shading frame.
 `packages/wasm/src/denoise.ts` follows OIDN 2.x's RT filter around the network (`core/unet_filter.cpp` and
 `devices/gpu/gpu_{autoexposure,input_process,output_process}.h`: autoexposure, the PU transfer function, padding),
 and `packages/wasm/src/oidn-network.ts` builds OIDN's U-Net (`training/model.py`) as an ONNX model from OIDN's
-`.tza` weights. Copyright 2018 Intel Corporation. Apache License 2.0
+`.tza` weights. `packages/wasm/src/lightmap-denoise.ts` follows its RTLightmap filter (`core/rtlightmap_filter`).
+Copyright 2018 Intel Corporation. Apache License 2.0
 ([LICENSES/OIDN-Apache-2.0.txt](LICENSES/OIDN-Apache-2.0.txt)). https://github.com/RenderKit/oidn and
 https://github.com/RenderKit/oidn-weights. Changes: TypeScript, one tile. `crates/boa-ray-denoise` links nothing of OIDN:
 it loads an installed OIDN library at run time.
@@ -68,5 +69,13 @@ sampling) follow pbrt-v4's `PaddedSobolSampler` and `SampleSphericalRectangle`
 (https://github.com/mmp/pbrt-v4). Copyright (c) 1998-2020 Matt Pharr, Wenzel Jakob and Greg Humphreys. Apache License
 2.0 ([LICENSES/pbrt-v4-Apache-2.0.txt](LICENSES/pbrt-v4-Apache-2.0.txt)). Changes: Rust, boa-ray's dimensions and
 pixel hashing.
+
+## Ray Tracing Gems
+
+The offset that keeps a ray from meeting the surface it leaves (`offset` in `crates/boa-ray-cpu/src/surface.rs`,
+`offset_point` in `crates/boa-ray-gpu/src/kernel.wgsl`) follows `offset_ray` from the sample code of Ray Tracing Gems,
+chapter 6 (Carsten Wächter and Nikolaus Binder, "A Fast and Robust Method for Avoiding Self-Intersection",
+https://github.com/Apress/ray-tracing-gems). Copyright 2019 NVIDIA. MIT License
+([LICENSES/RayTracingGems-MIT.txt](LICENSES/RayTracingGems-MIT.txt)). Changes: Rust and WGSL.
 
 None of the Apache-2.0 projects above ships a NOTICE file (checked 2026-12-14), so there is none to pass on.

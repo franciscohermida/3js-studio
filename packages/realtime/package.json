@@ -1,0 +1,30 @@
+{
+  "name": "@3js-studio/realtime",
+  "license": "MIT OR Apache-2.0",
+  "private": true,
+  "type": "module",
+  "description": "Real-time WebGPU renderer for 3js Studio scenes: live water, shared-core volumes, planar reflections, look finish and GPU timing",
+  "exports": {
+    ".": "./src/index.ts",
+    "./cook": "./src/sceneCook.ts"
+  },
+  "scripts": {
+    "type-check": "tsrs --noEmit"
+  },
+  "dependencies": {
+    "@3js-studio/cook": "workspace:*",
+    "@3js-studio/materials": "workspace:*",
+    "@3js-studio/scene": "workspace:*",
+    "@3js-studio/viewport": "workspace:*",
+    "@open-formats/three-modifiers": "workspace:*"
+  },
+  "peerDependencies": {
+    "three": ">=0.186.0"
+  },
+  "devDependencies": {
+    "@types/three": "catalog:",
+    "three": "catalog:",
+    "tsrs": "catalog:",
+    "typescript": "catalog:"
+  }
+}

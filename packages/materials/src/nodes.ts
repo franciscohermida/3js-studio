@@ -18,13 +18,11 @@ import {
   luminance,
   mix,
   mod,
-  mx_fractal_noise_float,
   normalWorld,
   positionWorld,
   select,
   uniform,
   vec4,
-  mx_worley_noise_float,
   normalMap,
   normalView,
   positionLocal,
@@ -37,9 +35,16 @@ import {
   vec2,
   vec3,
   vertexColor,
+  wgslFn,
 } from "three/tsl";
 
-import { setting, specOf } from "./specs.ts";
+import { codeMapProblem, codeMapReturnsFloat } from "./codeMap.ts";
+import { RAMP_TYPES, rampFlags, setting, specOf } from "./specs.ts";
+
+/** The scene's time in seconds, for code maps: the app sets it from the timeline (frame over rate), so a sequence animates. */
+export const sceneTime = uniform(0);
+/** Why each code map that can't be drawn can't, by map id: shown on its node and returned to agents. */
+export const codeMapProblems = new Map<Id, string>();
 
 /** A colour node (vec3); scalar slots take its luminance. */
 // TSL's node types are generic over their kind; one loose type keeps the chain simple to write.
@@ -48,6 +53,200 @@ export type ColorNode = any;
 
 /** Maps three draws as ordinary textures; any other in a material makes it a node material. */
 export const TEXTURE_MAPS = new Set(["bitmap", "checker", "noise", "gradient"]);
+
+/**
+ * Whether a map reads space rather than the UVs: a Noise in Object XYZ or World XYZ, a Gradient planar from the object's or
+ * the world's X and Y. Drawn by its node, never as an image.
+ */
+export const throughSpace = (map: { type: string; params: Record<string, unknown> }): boolean =>
+  (map.type === "noise" && (map.params.coords === "Object XYZ" || map.params.coords === "World XYZ")) || (map.type === "gradient" && String(map.params.coords ?? "").startsWith("Planar"));
+/** Whether three draws a map as an ordinary texture (an image or a baked tile): not a Noise through space. */
+export const isTextureMap = (map: { type: string; params: Record<string, unknown> }): boolean => TEXTURE_MAPS.has(map.type) && !throughSpace(map);
+
+// Max's 3D maps through space and its 2D ones planar, each a port of boa-ray's own GPU code for V-Ray's texture
+// (boa-ray-gpu kernel.wgsl), so the views and boa-ray draw the same pattern in the same place.
+//
+// Noise, as V-Ray's TexNoiseMax (the kernel's `perlin`, the same hash and gradients, scaled by its NOISE_SPREAD 0.75): one level for Regular, Levels of them for Fractal, each twice as fine at half the weight,
+// from the middle grey; Turbulence sums the levels' distances from the middle, from nothing. Then Low and High stretch it.
+const noiseLattice = wgslFn(`
+fn maxNoiseLattice(x: i32, y: i32, z: i32, d: vec3<f32>) -> f32 {
+  var h = bitcast<u32>(x) * 0x8DA6B343u + bitcast<u32>(y) * 0xD8163841u + bitcast<u32>(z) * 0xCB1AB31Fu;
+  h ^= h >> 15u;
+  h *= 0x2C1B3C6Du;
+  h ^= h >> 12u;
+  var uv: vec2<f32>;
+  switch (h & 3u) {
+    case 0u: { uv = d.xy; }
+    case 1u: { uv = d.yz; }
+    case 2u: { uv = d.zx; }
+    default: { uv = d.xz; }
+  }
+  return 0.70710678 * (select(uv.x, -uv.x, (h & 4u) != 0u) + select(uv.y, -uv.y, (h & 8u) != 0u));
+}`);
+const noisePerlin = wgslFn(
+  `
+fn maxNoisePerlin(p: vec3<f32>) -> f32 {
+  let i = floor(p);
+  let d = p - i;
+  let x = i32(i.x);
+  let y = i32(i.y);
+  let z = i32(i.z);
+  let f = d * d * d * (d * (d * 6.0 - 15.0) + 10.0);
+  let c000 = maxNoiseLattice(x, y, z, d);
+  let c100 = maxNoiseLattice(x + 1, y, z, d - vec3<f32>(1.0, 0.0, 0.0));
+  let c010 = maxNoiseLattice(x, y + 1, z, d - vec3<f32>(0.0, 1.0, 0.0));
+  let c110 = maxNoiseLattice(x + 1, y + 1, z, d - vec3<f32>(1.0, 1.0, 0.0));
+  let c001 = maxNoiseLattice(x, y, z + 1, d - vec3<f32>(0.0, 0.0, 1.0));
+  let c101 = maxNoiseLattice(x + 1, y, z + 1, d - vec3<f32>(1.0, 0.0, 1.0));
+  let c011 = maxNoiseLattice(x, y + 1, z + 1, d - vec3<f32>(0.0, 1.0, 1.0));
+  let c111 = maxNoiseLattice(x + 1, y + 1, z + 1, d - vec3<f32>(1.0));
+  let a = mix(mix(c000, c100, f.x), mix(c010, c110, f.x), f.y);
+  let b = mix(mix(c001, c101, f.x), mix(c011, c111, f.x), f.y);
+  return mix(a, b, f.z);
+}`,
+  // The callable stands for its function node (three's proxy), which is what an include is.
+  [noiseLattice as never],
+);
+const maxNoise = wgslFn(
+  `
+fn maxNoise(p: vec3<f32>, levels: f32, turbulence: f32, low: f32, high: f32) -> f32 {
+  var q = p;
+  var sum = 0.0;
+  var amp = 1.0;
+  var left = max(levels, 1.0);
+  for (var k = 0; k < 16 && left > 0.0; k++) {
+    let n = maxNoisePerlin(q) * 0.75;
+    sum += select(n, abs(n), turbulence > 0.5) * amp * min(left, 1.0);
+    q *= 2.0;
+    amp *= 0.5;
+    left -= 1.0;
+  }
+  let v = select(clamp(0.5 * (sum + 1.0), 0.0, 1.0), clamp(sum, 0.0, 1.0), turbulence > 0.5);
+  return clamp((v - low) / max(high - low, 1e-6), 0.0, 1.0);
+}`,
+  [noisePerlin as never],
+);
+
+// Smoke, as V-Ray's TexSmoke: the Noise's levels' distances from the middle, times 1.3 (boa-ray's SMOKE_GAIN), raised to
+// Exponent.
+const maxSmoke = wgslFn(
+  `
+fn maxSmoke(p: vec3<f32>, iterations: f32, exponent: f32) -> f32 {
+  var q = p;
+  var sum = 0.0;
+  var amp = 1.0;
+  var left = max(iterations, 1.0);
+  for (var k = 0; k < 16 && left > 0.0; k++) {
+    sum += abs(maxNoisePerlin(q) * 0.75) * amp * min(left, 1.0);
+    q *= 2.0;
+    amp *= 0.5;
+    left -= 1.0;
+  }
+  return pow(clamp(sum * 1.3, 0.0, 1.0), max(exponent, 1e-3));
+}`,
+  [noisePerlin as never],
+);
+
+// Cellular, as V-Ray's TexCellular: two centres at random in each unit cube (boa-ray's `cell_hash`); Circular shades by the
+// squared distance to the nearest over (1.519 × Spread)², Chips by 1 − (F2² − F1²) / (1.296 × Spread²). Fractal adds its
+// Iterations, each twice as fine, falling by 0.5^(1 − Roughness). Where it stands then picks the colour by the thresholds.
+const cellHash = wgslFn(`
+fn maxCellHash(x: i32, y: i32, z: i32, k: u32) -> f32 {
+  var h = bitcast<u32>(x) * 0x8DA6B343u + bitcast<u32>(y) * 0xD8163841u + bitcast<u32>(z) * 0xCB1AB31Fu + k * 0x9E3779B1u;
+  h ^= h >> 15u;
+  h *= 0x2C1B3C6Du;
+  h ^= h >> 12u;
+  h *= 0x297A2D39u;
+  h ^= h >> 15u;
+  return f32(h) / 4294967295.0;
+}`);
+const cellOne = wgslFn(
+  `
+fn maxCellOne(p: vec3<f32>, spread: f32, chips: f32) -> f32 {
+  let base = floor(p);
+  var f1 = 3.4e38;
+  var f2 = 3.4e38;
+  for (var dz = -1; dz <= 1; dz++) {
+    for (var dy = -1; dy <= 1; dy++) {
+      for (var dx = -1; dx <= 1; dx++) {
+        let x = i32(base.x) + dx;
+        let y = i32(base.y) + dy;
+        let z = i32(base.z) + dz;
+        for (var k = 0u; k < 2u; k++) {
+          let q = vec3<f32>(f32(x), f32(y), f32(z)) + vec3<f32>(maxCellHash(x, y, z, 3u * k), maxCellHash(x, y, z, 3u * k + 1u), maxCellHash(x, y, z, 3u * k + 2u));
+          let e = p - q;
+          let d = dot(e, e);
+          if (d < f1) {
+            f2 = f1;
+            f1 = d;
+          } else if (d < f2) {
+            f2 = d;
+          }
+        }
+      }
+    }
+  }
+  let s2 = max(spread * spread, 1e-8);
+  return select(f1 / (1.519 * 1.519 * s2), 1.0 - (f2 - f1) / (1.296 * s2), chips > 0.5);
+}`,
+  [cellHash as never],
+);
+const maxCellular = wgslFn(
+  `
+fn maxCellular(p: vec3<f32>, spread: f32, chips: f32, levels: f32, roughness: f32) -> f32 {
+  if (levels <= 0.0) {
+    return maxCellOne(p, spread, chips);
+  }
+  var sum = 0.0;
+  var amp = 1.0;
+  var left = max(levels, 1.0);
+  var q = p;
+  let fall = pow(0.5, 1.0 - clamp(roughness, 0.0, 1.0));
+  for (var k = 0; k < 8 && left > 0.0; k++) {
+    sum += maxCellOne(q + vec3<f32>(17.3 * f32(k)), spread, chips) * amp * min(left, 1.0);
+    q *= 2.0;
+    amp *= fall;
+    left -= 1.0;
+  }
+  return sum;
+}`,
+  [cellOne as never],
+);
+
+// A 2D map's place planar from space, repeating outside 0..1 as V-Ray's planar world mapping wraps (boa-ray's `tile`).
+const planarTile = wgslFn(`
+fn maxPlanarTile(q: vec2<f32>) -> vec2<f32> {
+  var p = q;
+  if (p.x < 0.0 || p.x > 1.0) {
+    p.x -= floor(p.x);
+  }
+  if (p.y < 0.0 || p.y > 1.0) {
+    p.y -= floor(p.y);
+  }
+  return p;
+}`);
+
+// Where a point stands along a Gradient Ramp of a shape, by V-Ray's gradient_type (boa-ray's `ramp_place`): Lighting, Mapped and Normal read as Linear, as boa-ray reads them.
+const rampPlace = wgslFn(`
+fn maxRampPlace(q: vec2<f32>, shape: f32) -> f32 {
+  let u = q.x;
+  let v = q.y;
+  let dx = u - 0.5;
+  let dy = v - 0.5;
+  var t = u;
+  switch (u32(shape)) {
+    case 0u: { t = u * u; }
+    case 1u: { t = 2.0 * max(abs(dx), abs(dy)); }
+    case 2u: { t = 1.41421356 * abs(u - v); }
+    case 7u: { t = min(u / max(v, 1e-6), v / max(u, 1e-6)); }
+    case 8u: { t = 2.0 * sqrt(dx * dx + dy * dy); }
+    case 9u: { t = fract(atan2(-dx, dy) / 6.28318531 + 1.0); }
+    case 10u: { t = atan2(u, v) / 1.57079633; }
+    case 11u: { t = 1.0 - 2.0 * min(abs(dx), abs(dy)); }
+    default: {}
+  }
+  return clamp(t, 0.0, 1.0);
+}`);
 
 const num = (v: string | number) => (typeof v === "number" ? v : Number(v) || 0);
 const hex = (v: string | number) => new THREE.Color(typeof v === "string" ? v : "#808080");
@@ -158,6 +357,23 @@ function buildMapNode(ctx: NodeContext, id: Id | undefined, colorData: boolean, 
       .mul(vec2(num(p("uTiling")) || 1, num(p("vTiling")) || 1))
       .add(half);
   };
+  // Space on Max's axes (Z up; three's world is Y up), in the scene's unit: World XYZ the world's, Object XYZ the object's
+  // own; the offsets added before a size divides, as boa-ray reads V-Ray's UVW transform. On the UVs, a 3D map reads them.
+  const maxWorld = (): ColorNode => vec3(positionWorld.x, positionWorld.z.negate(), positionWorld.y);
+  const inSpace = (): ColorNode => {
+    const coords = String(p("coords"));
+    const at = coords === "World XYZ" ? maxWorld() : coords === "Object XYZ" ? positionLocal : vec3(uv().x, uv().y, 0);
+    return at.add(vec3(num(p("offsetX")), num(p("offsetY")), num(p("offsetZ"))));
+  };
+  // A 2D map's place: on the UVs, or planar from the object's or the world's X and Y, offset and tiled about the middle
+  // as Max places a map, repeating.
+  const planar = (): ColorNode => {
+    const coords = String(p("coords"));
+    if (!coords.startsWith("Planar")) return tiled();
+    const at: ColorNode = coords === "Planar from World XYZ" ? maxWorld().xy : positionLocal.xy;
+    const half = vec2(0.5, 0.5);
+    return planarTile({ q: at.sub(vec2(num(p("uOffset")), num(p("vOffset")))).sub(half).mul(vec2(num(p("uTiling")), num(p("vTiling")))).add(half) });
+  };
   switch (map.type) {
     case "bitmap":
     case "vrayBitmap": {
@@ -180,16 +396,45 @@ function buildMapNode(ctx: NodeContext, id: Id | undefined, colorData: boolean, 
       const facing = dot(normalWorld, toEye).greaterThanEqual(Math.cos(THREE.MathUtils.degToRad(Math.min(90, Math.max(0, num(p("angleThreshold")))))));
       return select(inFrame.and(facing).and(projector.ready.greaterThan(0.5)), texture(t, at).rgb, outside);
     }
+    case "code": {
+      // A function that can't be drawn draws magenta and says why (codeMapProblems), rather than failing the material.
+      const code = String(p("code") ?? "");
+      const problem = codeMapProblem(code);
+      if (problem) {
+        codeMapProblems.set(map.id, problem);
+        return vec3(1, 0, 1);
+      }
+      codeMapProblems.delete(map.id);
+      const result: ColorNode = wgslFn(code)({ uv: uv(), p: positionLocal, wp: positionWorld, n: normalWorld, time: sceneTime, a: input("a"), b: input("b"), x: scalarInput("x"), y: scalarInput("y") });
+      return codeMapReturnsFloat(code) ? vec3(result) : result;
+    }
     case "checker": {
       const c = mod(floor(uv().x.mul(2 * (num(p("uTiling")) || 1))).add(floor(uv().y.mul(2 * (num(p("vTiling")) || 1)))), 2);
       return mix(input("color1"), input("color2"), c);
     }
     case "noise": {
-      // Max's Noise reads the object's coordinates (XYZ), its size in the scene's unit.
-      const n = mx_fractal_noise_float(positionLocal.mul(1 / Math.max(num(p("size")), 1e-4)).add(vec3(num(p("phase")))), Math.max(1, Math.round(num(p("levels")))), 2, 0.5);
-      return mix(input("color1"), input("color2"), clamp(n.mul(0.5).add(0.5), 0, 1));
+      // On the UVs: the tile build.ts bakes, placed as a texture is.
+      if (!throughSpace(map)) {
+        const t = ctx.textureOf(map.id, colorData);
+        return t ? texture(t, tiled()).rgb : mix(input("color1"), input("color2"), 0.5);
+      }
+      // Through space, its size in the scene's unit: Object XYZ in the object's own space, World XYZ in the world's, both
+      // on Max's axes (Z up; three's world is Y up), the offset added before the size divides, as boa-ray reads V-Ray's.
+      const world = map.params.coords === "World XYZ";
+      const at = world ? vec3(positionWorld.x, positionWorld.z.negate(), positionWorld.y) : positionLocal;
+      const q = at.add(vec3(num(p("offsetX")), num(p("offsetY")), num(p("offsetZ")))).div(Math.max(num(p("size")), 1e-6)).add(vec3(num(p("phase"))));
+      const type = String(p("noiseType"));
+      const n: ColorNode = maxNoise({ p: q, levels: float(type === "Regular" ? 1 : Math.max(1, num(p("levels")))), turbulence: float(type === "Turbulence" ? 1 : 0), low: float(num(p("low"))), high: float(num(p("high"))) });
+      return mix(input("color1"), input("color2"), n);
     }
     case "gradient": {
+      // Planar, as boa-ray draws V-Ray's TexGradient: Color #3 at v = 0, #2 at its position, #1 at 1; radial outward.
+      if (throughSpace(map)) {
+        const q = planar();
+        const t = clamp(p("gradientType") === "Radial" ? float(1).sub(q.sub(vec2(0.5, 0.5)).length().mul(2)) : q.y, 0, 1);
+        const m = Math.min(1 - 1e-4, Math.max(1e-4, num(p("center"))));
+        return select(t.lessThan(m), mix(input("color3"), input("color2"), t.div(m)), mix(input("color2"), input("color1"), t.sub(m).div(1 - m)));
+      }
       const t = map.params.gradientType === "Radial" ? clamp(uv().sub(0.5).length().mul(2), 0, 1) : uv().y;
       const c = Math.min(0.999, Math.max(0.001, num(p("center"))));
       const low = mix(input("color1"), input("color2"), clamp(t.div(c), 0, 1));
@@ -230,10 +475,46 @@ function buildMapNode(ctx: NodeContext, id: Id | undefined, colorData: boolean, 
       return rgb(p("red")).mul(c.x).add(rgb(p("green")).mul(c.y)).add(rgb(p("blue")).mul(c.z));
     }
     case "cellular": {
-      const d = mx_worley_noise_float(positionLocal.mul(1 / Math.max(num(p("size")), 1e-4)), 1, 1);
-      const spread = Math.max(0.01, num(p("spread")));
-      const edge = clamp(d.div(spread), 0, 1);
-      return mix(input("cellColor"), mix(input("divColor1"), input("divColor2"), edge), edge);
+      // The cell's colour up to Low, the first division colour at Mid, the second from High (V-Ray's centre, edge and
+      // background).
+      const c: ColorNode = maxCellular({
+        p: inSpace().div(Math.max(num(p("size")), 1e-6)),
+        spread: float(num(p("spread"))),
+        chips: float(p("type") === "Chips" ? 1 : 0),
+        levels: float(num(p("fractal")) ? num(p("iterations")) : 0),
+        roughness: float(num(p("roughness"))),
+      });
+      const low = num(p("low")), mid = num(p("mid")), high = num(p("high"));
+      const [x, y, z] = [input("cellColor"), input("divColor1"), input("divColor2")];
+      const toEdge = mix(x, y, clamp(c.sub(low).div(Math.max(mid - low, 1e-6)), 0, 1));
+      const toBack = mix(y, z, clamp(c.sub(mid).div(Math.max(high - mid, 1e-6)), 0, 1));
+      return select(c.lessThanEqual(low), x, select(c.lessThanEqual(mid), toEdge, select(c.lessThanEqual(high), toBack, z)));
+    }
+    case "smoke": {
+      const q = inSpace().div(Math.max(num(p("size")), 1e-6)).add(vec3(num(p("phase"))));
+      const t: ColorNode = maxSmoke({ p: q, iterations: float(num(p("iterations"))), exponent: float(num(p("exponent"))) });
+      return mix(input("color1"), input("color2"), t);
+    }
+    case "gradientRamp": {
+      // The flags by place; from each to the next as the Interpolation goes (Solid holds, Ease In Out eases, the rest
+      // straight, as boa-ray reads V-Ray's), the first's colour before it and the last's after.
+      const flags = Array.from({ length: rampFlags(map.params) }, (_, k) => ({ at: num(p(`flag${k + 1}Pos`)) / 100, colour: input(`flag${k + 1}Color`) })).sort((a, b) => a.at - b.at);
+      const shape = RAMP_TYPES.indexOf(String(p("gradientType")) as (typeof RAMP_TYPES)[number]);
+      const t: ColorNode = rampPlace({ q: planar(), shape: float(shape < 0 ? 4 : shape) });
+      const way = String(p("interpolation"));
+      let out: ColorNode = flags[0]!.colour;
+      flags.forEach((flag, k) => {
+        const next = flags[k + 1];
+        let along: ColorNode = flag.colour;
+        if (next) {
+          let f: ColorNode = clamp(t.sub(flag.at).div(Math.max(next.at - flag.at, 1e-6)), 0, 1);
+          if (way === "Solid") f = float(0);
+          else if (way === "Ease In Out") f = f.mul(f).mul(f.mul(-2).add(3));
+          along = mix(flag.colour, next.colour, f);
+        }
+        out = select(t.greaterThanEqual(flag.at), along, out);
+      });
+      return out;
     }
     case "normalBump":
     case "vrayNormalMap":

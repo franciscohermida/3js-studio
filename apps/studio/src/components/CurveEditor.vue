@@ -39,7 +39,7 @@ import Spinner from "./Spinner.vue";
 import WindowResize from "./WindowResize.vue";
 
 const header = useTemplateRef<HTMLElement>("header");
-const { style, startResize } = useFloatingWindow("curve-editor-window", header, { x: 160, y: 380, width: 980, height: 420 }, { width: 560, height: 260 });
+const { style, startResize, raise } = useFloatingWindow("curve-editor-window", header, { x: 160, y: 380, width: 980, height: 420 }, { width: 560, height: 260 }, () => curveEditorOpen.value);
 
 // ── The key window's frame of view: frames across, values up. ──
 const graph = useTemplateRef<HTMLElement>("graph");
@@ -330,8 +330,10 @@ const on = "bg-sodium/90 font-semibold text-sunken hover:bg-sodium hover:text-su
 <template>
   <section
     v-if="curveEditorOpen"
+    @pointerdown.capture="raise"
+    @focusin="raise"
     ref="editor"
-    class="fixed z-40 flex flex-col overflow-hidden rounded-[4px] border bg-panel shadow-[0_12px_32px_rgb(0_0_0/0.5)]"
+    class="fixed flex flex-col overflow-hidden rounded-[4px] border bg-panel shadow-[0_12px_32px_rgb(0_0_0/0.5)]"
     :class="active ? 'border-sodium/60' : 'border-rule'"
     :style="style"
     aria-label="Track View - Curve Editor"

@@ -6,3 +6,4 @@ export { Gizmo, type GizmoControls, type GizmoStyle, type TransformMode } from "
 export { type GizmoMode, MaxTransformControls } from "./maxGizmo.ts";
 export { PAINT_RADIUS, type Point2, REGION_SHAPES, type RegionDraw, type RegionSelect, type RegionShape, regionTest, segmentInRegion } from "./region.ts";
 export { makeDots, makeMarker } from "./dots.ts";
+export { inCompileTurn, onRendererTrouble, readyForCanvas, rendererTrouble, type RendererTrouble, webgpuRenderer, webgpuSupport } from "./webgpu.ts";

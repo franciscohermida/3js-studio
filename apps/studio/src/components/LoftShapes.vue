@@ -28,7 +28,7 @@ watch(pickingTarget, (target) => {
 
 function splineNode(id: Id): boolean {
   const object = editor.model.doc.nodes[id]?.object;
-  return !!object && !!editor.sceneView.stackOf(object)?.shape();
+  return !!object && editor.sceneView.endsInShape(object);
 }
 
 function getShape() {

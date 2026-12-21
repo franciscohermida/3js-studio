@@ -1,5 +1,232 @@
 /* @ts-self-types="./boa_ray_wasm.d.ts" */
 
+/**
+ * A bake's images as they stand: each atlas's irradiance (image 0) and directions (1 to 3).
+ */
+export class BakeImages {
+    static __wrap(ptr) {
+        const obj = Object.create(BakeImages.prototype);
+        obj.__wbg_ptr = ptr;
+        BakeImagesFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        BakeImagesFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_bakeimages_free(ptr, 0);
+    }
+    /**
+     * Takes back what the denoiser made of it.
+     * @param {number} image
+     * @param {number} atlas
+     * @param {Float32Array} clean
+     */
+    denoised(image, atlas, clean) {
+        const ptr0 = passArrayF32ToWasm0(clean, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.bakeimages_denoised(this.__wbg_ptr, image, atlas, ptr0, len0);
+    }
+    /**
+     * An atlas's image, RGB (a direction's x, y, z) row by row from v = 0.
+     * @param {number} image
+     * @param {number} atlas
+     * @returns {Float32Array}
+     */
+    image(image, atlas) {
+        const ret = wasm.bakeimages_image(this.__wbg_ptr, image, atlas);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * Each texel: 0 empty, 1 baked, 2 filled from its neighbours.
+     * @param {number} atlas
+     * @returns {Uint8Array}
+     */
+    mask(atlas) {
+        const ret = wasm.bakeimages_mask(this.__wbg_ptr, atlas);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * An image as a denoiser should take it ([`Baked::to_denoise`]).
+     * @param {number} image
+     * @param {number} atlas
+     * @returns {Float32Array}
+     */
+    to_denoise(image, atlas) {
+        const ret = wasm.bakeimages_to_denoise(this.__wbg_ptr, image, atlas);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+}
+if (Symbol.dispose) BakeImages.prototype[Symbol.dispose] = BakeImages.prototype.free;
+
+export class Baker {
+    static __wrap(ptr) {
+        const obj = Object.create(Baker.prototype);
+        obj.__wbg_ptr = ptr;
+        BakerFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        BakerFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_baker_free(ptr, 0);
+    }
+    /**
+     * @returns {string}
+     */
+    adapter() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.baker_adapter(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * The texels that cover a surface.
+     * @returns {number}
+     */
+    covered() {
+        const ret = wasm.baker_covered(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * `atlases`: width and height of each. `node_names` the objects to bake, `node_parts` three numbers each (its atlas,
+     * its UV channel, and whether its back is meant to be seen: 0 not said, 1 no, 2 yes), `node_rects` four each (scale u,
+     * scale v, offset u, offset v). `live`: the lights drawn at run time, by name.
+     * @param {string} vrscene
+     * @param {string[]} names
+     * @param {Uint32Array} sizes
+     * @param {Uint8Array} blob
+     * @param {Uint32Array} atlases
+     * @param {string[]} node_names
+     * @param {Uint32Array} node_parts
+     * @param {Float32Array} node_rects
+     * @param {string[]} live
+     * @param {boolean} emission_live
+     * @param {number} max_depth
+     * @param {number} seed
+     * @returns {Promise<Baker>}
+     */
+    static create(vrscene, names, sizes, blob, atlases, node_names, node_parts, node_rects, live, emission_live, max_depth, seed) {
+        const ptr0 = passStringToWasm0(vrscene, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArrayJsValueToWasm0(names, wasm.__wbindgen_malloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passArray32ToWasm0(sizes, wasm.__wbindgen_malloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ptr3 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+        const len3 = WASM_VECTOR_LEN;
+        const ptr4 = passArray32ToWasm0(atlases, wasm.__wbindgen_malloc);
+        const len4 = WASM_VECTOR_LEN;
+        const ptr5 = passArrayJsValueToWasm0(node_names, wasm.__wbindgen_malloc);
+        const len5 = WASM_VECTOR_LEN;
+        const ptr6 = passArray32ToWasm0(node_parts, wasm.__wbindgen_malloc);
+        const len6 = WASM_VECTOR_LEN;
+        const ptr7 = passArrayF32ToWasm0(node_rects, wasm.__wbindgen_malloc);
+        const len7 = WASM_VECTOR_LEN;
+        const ptr8 = passArrayJsValueToWasm0(live, wasm.__wbindgen_malloc);
+        const len8 = WASM_VECTOR_LEN;
+        const ret = wasm.baker_create(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7, ptr8, len8, emission_live, max_depth, seed);
+        return ret;
+    }
+    /**
+     * The last steps, after any denoising: seams matched, gaps filled, the texels within `padding` of a chart marked.
+     * @param {BakeImages} images
+     * @param {number} padding
+     */
+    finish(images, padding) {
+        _assertClass(images, BakeImages);
+        wasm.baker_finish(this.__wbg_ptr, images.__wbg_ptr, padding);
+    }
+    /**
+     * Whether all but a few of the texels are as clean as the last review asked.
+     * @returns {boolean}
+     */
+    finished() {
+        const ret = wasm.baker_finished(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * @returns {number}
+     */
+    passes() {
+        const ret = wasm.baker_passes(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * The light so far ([`BakeImages`]).
+     * @returns {Promise<any>}
+     */
+    read() {
+        const ret = wasm.baker_read(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * Looks at the light so far and decides where the next passes go ([`boa_ray_gpu::Baker::review`]): the noise, or
+     * undefined while it isn't known.
+     * @param {number} wanted
+     * @returns {Promise<any>}
+     */
+    review(wanted) {
+        const ret = wasm.baker_review(this.__wbg_ptr, wanted);
+        return ret;
+    }
+    /**
+     * Queues `passes` passes: in each, a path from every texel and about as many from the lights.
+     * @param {number} passes
+     */
+    run(passes) {
+        const ret = wasm.baker_run(this.__wbg_ptr, passes);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * Once the passes queued so far are done.
+     * @returns {Promise<any>}
+     */
+    settle() {
+        const ret = wasm.baker_settle(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {string}
+     */
+    warnings() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.baker_warnings(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+}
+if (Symbol.dispose) Baker.prototype[Symbol.dispose] = Baker.prototype.free;
+
 export class GpuRenderer {
     static __wrap(ptr) {
         const obj = Object.create(GpuRenderer.prototype);
@@ -34,6 +261,18 @@ export class GpuRenderer {
         }
     }
     /**
+     * Sends the scene [`GpuRenderer::stage`] made ready, and starts the frame again once the promise resolves (to whether
+     * a tree was built).
+     * @returns {Promise<any>}
+     */
+    apply() {
+        const ret = wasm.gpurenderer_apply(this.__wbg_ptr);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return takeFromExternrefTable0(ret[0]);
+    }
+    /**
      * A renderer for `vrscene` and the files it names (as [`crate::Renderer`]'s constructor takes them), on
      * the page's GPU. Fails without WebGPU, or when the scene is unsupported.
      * @param {string} vrscene
@@ -61,6 +300,17 @@ export class GpuRenderer {
     height() {
         const ret = wasm.gpurenderer_height(this.__wbg_ptr);
         return ret >>> 0;
+    }
+    /**
+     * The renderer for a scene made ready ([`GpuScene::new`]), its pipelines compiled first where the page can.
+     * @param {GpuScene} scene
+     * @returns {Promise<GpuRenderer>}
+     */
+    static open(scene) {
+        _assertClass(scene, GpuScene);
+        var ptr0 = scene.__destroy_into_raw();
+        const ret = wasm.gpurenderer_open(ptr0);
+        return ret;
     }
     /**
      * Passes in the frame since it last started again.
@@ -135,6 +385,46 @@ export class GpuRenderer {
         }
     }
     /**
+     * The first half of [`GpuRenderer::update`]: the edit made and the scene made ready, the renderer still on the scene
+     * before it. Gives the pipelines the edited scene needs (as [`GpuScene::pipelines`] does), for the page to compile
+     * apart first; [`GpuRenderer::apply`] then sends the scene. A feature the scene didn't have before (a map, a fog, a
+     * volume) asks for another kernel, and compiling it in wgpu's own way held the browser's GPU process meanwhile.
+     * @param {string} text
+     * @param {string[] | null | undefined} removed
+     * @param {string[]} names
+     * @param {Uint32Array} sizes
+     * @param {Uint8Array} blob
+     * @returns {string}
+     */
+    stage(text, removed, names, sizes, blob) {
+        let deferred7_0;
+        let deferred7_1;
+        try {
+            const ptr0 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            var ptr1 = isLikeNone(removed) ? 0 : passArrayJsValueToWasm0(removed, wasm.__wbindgen_malloc);
+            var len1 = WASM_VECTOR_LEN;
+            const ptr2 = passArrayJsValueToWasm0(names, wasm.__wbindgen_malloc);
+            const len2 = WASM_VECTOR_LEN;
+            const ptr3 = passArray32ToWasm0(sizes, wasm.__wbindgen_malloc);
+            const len3 = WASM_VECTOR_LEN;
+            const ptr4 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+            const len4 = WASM_VECTOR_LEN;
+            const ret = wasm.gpurenderer_stage(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4);
+            var ptr6 = ret[0];
+            var len6 = ret[1];
+            if (ret[3]) {
+                ptr6 = 0; len6 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred7_0 = ptr6;
+            deferred7_1 = len6;
+            return getStringFromWasm0(ptr6, len6);
+        } finally {
+            wasm.__wbindgen_free(deferred7_0, deferred7_1, 1);
+        }
+    }
+    /**
      * What the scene uses that the GPU kernel doesn't do yet, one item a line; empty when it renders it.
      * @param {string} vrscene
      * @param {string[]} names
@@ -169,6 +459,35 @@ export class GpuRenderer {
         }
     }
     /**
+     * Edits the scene as [`crate::Renderer::update`] does, and starts the frame again once the promise resolves (to
+     * whether a tree was built). What didn't change stays on the GPU: an object moved in a heavy scene sends that object.
+     * An edit the GPU kernel can't render is refused, saying why, and the scene stays as it was; await the promise
+     * before anything else.
+     * @param {string} text
+     * @param {string[] | null | undefined} removed
+     * @param {string[]} names
+     * @param {Uint32Array} sizes
+     * @param {Uint8Array} blob
+     * @returns {Promise<any>}
+     */
+    update(text, removed, names, sizes, blob) {
+        const ptr0 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        var ptr1 = isLikeNone(removed) ? 0 : passArrayJsValueToWasm0(removed, wasm.__wbindgen_malloc);
+        var len1 = WASM_VECTOR_LEN;
+        const ptr2 = passArrayJsValueToWasm0(names, wasm.__wbindgen_malloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ptr3 = passArray32ToWasm0(sizes, wasm.__wbindgen_malloc);
+        const len3 = WASM_VECTOR_LEN;
+        const ptr4 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+        const len4 = WASM_VECTOR_LEN;
+        const ret = wasm.gpurenderer_update(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return takeFromExternrefTable0(ret[0]);
+    }
+    /**
      * What translating the scene warned about, one a line.
      * @returns {string}
      */
@@ -193,6 +512,67 @@ export class GpuRenderer {
     }
 }
 if (Symbol.dispose) GpuRenderer.prototype[Symbol.dispose] = GpuRenderer.prototype.free;
+
+/**
+ * A scene read and made ready for the GPU, before any GPU is asked for: what [`GpuRenderer::open`] takes, and the pipelines
+ * it will compile ([`GpuScene::pipelines`]), so a page can compile them first without holding the browser's GPU process.
+ */
+export class GpuScene {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        GpuSceneFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_gpuscene_free(ptr, 0);
+    }
+    /**
+     * `vrscene` and the files it names (as [`crate::Renderer`]'s constructor takes them), read and made ready. Fails when
+     * the GPU kernel can't render it, saying why.
+     * @param {string} vrscene
+     * @param {string[]} names
+     * @param {Uint32Array} sizes
+     * @param {Uint8Array} blob
+     * @param {number} max_depth
+     */
+    constructor(vrscene, names, sizes, blob, max_depth) {
+        const ptr0 = passStringToWasm0(vrscene, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArrayJsValueToWasm0(names, wasm.__wbindgen_malloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passArray32ToWasm0(sizes, wasm.__wbindgen_malloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ptr3 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+        const len3 = WASM_VECTOR_LEN;
+        const ret = wasm.gpuscene_new(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, max_depth);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        this.__wbg_ptr = ret[0];
+        GpuSceneFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * The pipelines the renderer will compile from [`kernel_wgsl`], as JSON: `[{ "entry": "main", "constants": { "FEATURES":
+     * 123 } }, ...]`.
+     * @returns {string}
+     */
+    pipelines() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.gpuscene_pipelines(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+}
+if (Symbol.dispose) GpuScene.prototype[Symbol.dispose] = GpuScene.prototype.free;
 
 export class Renderer {
     __destroy_into_raw() {
@@ -241,7 +621,7 @@ export class Renderer {
         return v1;
     }
     /**
-     * A renderer for `vrscene`, with the bitmaps it names (see [`unpack`]).
+     * A renderer for `vrscene`, with the bitmaps it names (see [`files_of`]).
      * @param {string} vrscene
      * @param {string[]} names
      * @param {Uint32Array} sizes
@@ -327,26 +707,31 @@ export class Renderer {
         wasm.renderer_set_resolution(this.__wbg_ptr, width, height);
     }
     /**
-     * Replaces the scene with an edited `vrscene`. Bitmaps sent here are added to (or replace) those
+     * Edits the scene. `text` is the whole edited `.vrscene`; or, with `removed`, only the plugins that changed or are
+     * new, each in full, and `removed` the names of those that are gone (the rest stays as it was, the camera
+     * [`Renderer::set_camera`] placed included). Bitmaps sent here are added to (or replace) those
      * already sent, so an edit that changes no bitmap sends none, and the others aren't decoded
      * again; files the edited scene no longer names are dropped. The BVH is kept when the geometry is
      * unchanged; returns whether it was rebuilt.
-     * @param {string} vrscene
+     * @param {string} text
+     * @param {string[] | null | undefined} removed
      * @param {string[]} names
      * @param {Uint32Array} sizes
      * @param {Uint8Array} blob
      * @returns {boolean}
      */
-    update(vrscene, names, sizes, blob) {
-        const ptr0 = passStringToWasm0(vrscene, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    update(text, removed, names, sizes, blob) {
+        const ptr0 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len0 = WASM_VECTOR_LEN;
-        const ptr1 = passArrayJsValueToWasm0(names, wasm.__wbindgen_malloc);
-        const len1 = WASM_VECTOR_LEN;
-        const ptr2 = passArray32ToWasm0(sizes, wasm.__wbindgen_malloc);
+        var ptr1 = isLikeNone(removed) ? 0 : passArrayJsValueToWasm0(removed, wasm.__wbindgen_malloc);
+        var len1 = WASM_VECTOR_LEN;
+        const ptr2 = passArrayJsValueToWasm0(names, wasm.__wbindgen_malloc);
         const len2 = WASM_VECTOR_LEN;
-        const ptr3 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+        const ptr3 = passArray32ToWasm0(sizes, wasm.__wbindgen_malloc);
         const len3 = WASM_VECTOR_LEN;
-        const ret = wasm.renderer_update(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3);
+        const ptr4 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+        const len4 = WASM_VECTOR_LEN;
+        const ret = wasm.renderer_update(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
@@ -377,6 +762,57 @@ export class Renderer {
     }
 }
 if (Symbol.dispose) Renderer.prototype[Symbol.dispose] = Renderer.prototype.free;
+
+/**
+ * The GPU kernel's source, as [`GpuRenderer`] compiles it.
+ * @returns {string}
+ */
+export function kernel_wgsl() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.kernel_wgsl();
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * Why the module ended, when it ended with a trap: the last panic's message, or empty for a trap without one, which
+ * is memory that ran out (an allocation that fails aborts without a panic).
+ * @returns {string}
+ */
+export function last_panic() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.last_panic();
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * The module's memory, in bytes: near 4 GB (or the browser's own cap) when a trap was memory running out.
+ * @returns {number}
+ */
+export function memory_bytes() {
+    const ret = wasm.memory_bytes();
+    return ret;
+}
+
+/**
+ * Each panic's message kept and written to the console, before the trap that ends the module.
+ */
+export function start() {
+    wasm.start();
+}
 function __wbg_get_imports() {
     const import0 = {
         __proto__: null,
@@ -424,6 +860,14 @@ function __wbg_get_imports() {
         },
         __wbg__wbg_cb_unref_dcc1a90847f04c41: function(arg0) {
             arg0._wbg_cb_unref();
+        },
+        __wbg_bakeimages_new: function(arg0) {
+            const ret = BakeImages.__wrap(arg0);
+            return ret;
+        },
+        __wbg_baker_new: function(arg0) {
+            const ret = Baker.__wrap(arg0);
+            return ret;
         },
         __wbg_beginComputePass_217b869c92423fd3: function(arg0, arg1) {
             const ret = arg0.beginComputePass(arg1);
@@ -484,6 +928,9 @@ function __wbg_get_imports() {
         },
         __wbg_end_aca75d4ac2b04bad: function(arg0) {
             arg0.end();
+        },
+        __wbg_error_8d16a9d499834f74: function(arg0, arg1) {
+            console.error(getStringFromWasm0(arg0, arg1));
         },
         __wbg_finish_19a97d34cce03dd8: function(arg0, arg1) {
             const ret = arg0.finish(arg1);
@@ -592,6 +1039,10 @@ function __wbg_get_imports() {
         },
         __wbg_linePos_61c49df559e892bc: function(arg0) {
             const ret = arg0.linePos;
+            return ret;
+        },
+        __wbg_lost_6a7793924c03e0a2: function(arg0) {
+            const ret = arg0.lost;
             return ret;
         },
         __wbg_mapAsync_ce2b6eca2cec92cb: function(arg0, arg1, arg2, arg3) {
@@ -744,6 +1195,13 @@ function __wbg_get_imports() {
             getDataViewMemory0().setInt32(arg0 + 4 * 1, len1, true);
             getDataViewMemory0().setInt32(arg0 + 4 * 0, ptr1, true);
         },
+        __wbg_message_f5ab68d31ca6596e: function(arg0, arg1) {
+            const ret = arg1.message;
+            const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len1 = WASM_VECTOR_LEN;
+            getDataViewMemory0().setInt32(arg0 + 4 * 1, len1, true);
+            getDataViewMemory0().setInt32(arg0 + 4 * 0, ptr1, true);
+        },
         __wbg_messages_2986b36ca9720395: function(arg0) {
             const ret = arg0.messages;
             return ret;
@@ -830,6 +1288,10 @@ function __wbg_get_imports() {
         __wbg_queue_8e043ba1947bd02d: function(arg0) {
             const ret = arg0.queue;
             return ret;
+        },
+        __wbg_reason_1f50955e6a5bfba0: function(arg0) {
+            const ret = arg0.reason;
+            return (__wbindgen_enum_GpuDeviceLostReason.indexOf(ret) + 1 || 3) - 1;
         },
         __wbg_requestAdapter_585159593620fb46: function(arg0, arg1) {
             const ret = arg0.requestAdapter(arg1);
@@ -1000,6 +1462,10 @@ function __wbg_get_imports() {
         __wbg_submit_8d87f9cb410e6352: function(arg0, arg1, arg2) {
             arg0.submit(getArrayJsValueViewFromWasm0(arg1, arg2));
         },
+        __wbg_then_c8a35d4ad59c6b8e: function(arg0, arg1) {
+            const ret = arg0.then(arg1);
+            return ret;
+        },
         __wbg_then_c949d5a25a4e78f8: function(arg0, arg1, arg2) {
             const ret = arg0.then(arg1, arg2);
             return ret;
@@ -1022,47 +1488,55 @@ function __wbg_get_imports() {
         __wbg_unmap_48f231ef442cb798: function(arg0) {
             arg0.unmap();
         },
+        __wbg_writeBuffer_653655500d2cfb87: function() { return handleError(function (arg0, arg1, arg2, arg3, arg4, arg5, arg6) {
+            arg0.writeBuffer(arg1, arg2, getArrayU8FromWasm0(arg3, arg4), arg5, arg6);
+        }, arguments); },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 714, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 278, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_bf7fbd8429bf0e3b___convert__closures_____invoke___wasm_bindgen_bf7fbd8429bf0e3b___JsValue__core_608f92abc48d28da___result__Result_____wasm_bindgen_bf7fbd8429bf0e3b___JsError___true_);
             return ret;
         },
         __wbindgen_generic_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("GPUCompilationInfo")], shim_idx: 664, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("GPUCompilationInfo")], shim_idx: 221, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_bf7fbd8429bf0e3b___convert__closures_____invoke___wasm_bindgen_bf7fbd8429bf0e3b___sys__JsNullable_wgpu_9ce6d2b4f08e115c___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_608f92abc48d28da___result__Result_____wasm_bindgen_bf7fbd8429bf0e3b___JsError___true_);
             return ret;
         },
         __wbindgen_generic_0000000000000003: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("GPUDevice")], shim_idx: 664, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_bf7fbd8429bf0e3b___convert__closures_____invoke___wasm_bindgen_bf7fbd8429bf0e3b___sys__JsNullable_wgpu_9ce6d2b4f08e115c___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_608f92abc48d28da___result__Result_____wasm_bindgen_bf7fbd8429bf0e3b___JsError___true__27);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("GPUDevice")], shim_idx: 221, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_bf7fbd8429bf0e3b___convert__closures_____invoke___wasm_bindgen_bf7fbd8429bf0e3b___sys__JsNullable_wgpu_9ce6d2b4f08e115c___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_608f92abc48d28da___result__Result_____wasm_bindgen_bf7fbd8429bf0e3b___JsError___true__52);
             return ret;
         },
         __wbindgen_generic_0000000000000004: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("any")], shim_idx: 664, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_bf7fbd8429bf0e3b___convert__closures_____invoke___wasm_bindgen_bf7fbd8429bf0e3b___sys__JsNullable_wgpu_9ce6d2b4f08e115c___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_608f92abc48d28da___result__Result_____wasm_bindgen_bf7fbd8429bf0e3b___JsError___true__28);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("GPUDeviceLostInfo")], shim_idx: 225, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_bf7fbd8429bf0e3b___convert__closures_____invoke___wgpu_9ce6d2b4f08e115c___backend__webgpu__webgpu_sys__gen_GpuDeviceLostInfo__GpuDeviceLostInfo______true_);
             return ret;
         },
         __wbindgen_generic_0000000000000005: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("undefined")], shim_idx: 664, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_bf7fbd8429bf0e3b___convert__closures_____invoke___wasm_bindgen_bf7fbd8429bf0e3b___sys__JsNullable_wgpu_9ce6d2b4f08e115c___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_608f92abc48d28da___result__Result_____wasm_bindgen_bf7fbd8429bf0e3b___JsError___true__29);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("any")], shim_idx: 221, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_bf7fbd8429bf0e3b___convert__closures_____invoke___wasm_bindgen_bf7fbd8429bf0e3b___sys__JsNullable_wgpu_9ce6d2b4f08e115c___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_608f92abc48d28da___result__Result_____wasm_bindgen_bf7fbd8429bf0e3b___JsError___true__54);
             return ret;
         },
-        __wbindgen_generic_0000000000000006: function(arg0) {
+        __wbindgen_generic_0000000000000006: function(arg0, arg1) {
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("undefined")], shim_idx: 221, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_bf7fbd8429bf0e3b___convert__closures_____invoke___wasm_bindgen_bf7fbd8429bf0e3b___sys__JsNullable_wgpu_9ce6d2b4f08e115c___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_608f92abc48d28da___result__Result_____wasm_bindgen_bf7fbd8429bf0e3b___JsError___true__55);
+            return ret;
+        },
+        __wbindgen_generic_0000000000000007: function(arg0) {
             // Cast intrinsic for `F64 -> Externref`.
             const ret = arg0;
             return ret;
         },
-        __wbindgen_generic_0000000000000007: function(arg0, arg1) {
+        __wbindgen_generic_0000000000000008: function(arg0, arg1) {
             // Cast intrinsic for `Ref(Slice(U8)) -> NamedExternref("Uint8Array")`.
             const ret = getArrayU8FromWasm0(arg0, arg1);
             return ret;
         },
-        __wbindgen_generic_0000000000000008: function(arg0, arg1) {
+        __wbindgen_generic_0000000000000009: function(arg0, arg1) {
             // Cast intrinsic for `Ref(String) -> Externref`.
             const ret = getStringFromWasm0(arg0, arg1);
             return ret;
         },
-        __wbindgen_generic_0000000000000009: function(arg0, arg1) {
+        __wbindgen_generic_000000000000000a: function(arg0, arg1) {
             var v0 = getArrayF32FromWasm0(arg0, arg1).slice();
             wasm.__wbindgen_free(arg0, arg1 * 4, 4);
             // Cast intrinsic for `Vector(F32) -> Externref`.
@@ -1085,6 +1559,10 @@ function __wbg_get_imports() {
     };
 }
 
+function wasm_bindgen_bf7fbd8429bf0e3b___convert__closures_____invoke___wgpu_9ce6d2b4f08e115c___backend__webgpu__webgpu_sys__gen_GpuDeviceLostInfo__GpuDeviceLostInfo______true_(arg0, arg1, arg2) {
+    wasm.wasm_bindgen_bf7fbd8429bf0e3b___convert__closures_____invoke___wgpu_9ce6d2b4f08e115c___backend__webgpu__webgpu_sys__gen_GpuDeviceLostInfo__GpuDeviceLostInfo______true_(arg0, arg1, arg2);
+}
+
 function wasm_bindgen_bf7fbd8429bf0e3b___convert__closures_____invoke___wasm_bindgen_bf7fbd8429bf0e3b___JsValue__core_608f92abc48d28da___result__Result_____wasm_bindgen_bf7fbd8429bf0e3b___JsError___true_(arg0, arg1, arg2) {
     const ret = wasm.wasm_bindgen_bf7fbd8429bf0e3b___convert__closures_____invoke___wasm_bindgen_bf7fbd8429bf0e3b___JsValue__core_608f92abc48d28da___result__Result_____wasm_bindgen_bf7fbd8429bf0e3b___JsError___true_(arg0, arg1, arg2);
     if (ret[1]) {
@@ -1099,22 +1577,22 @@ function wasm_bindgen_bf7fbd8429bf0e3b___convert__closures_____invoke___wasm_bin
     }
 }
 
-function wasm_bindgen_bf7fbd8429bf0e3b___convert__closures_____invoke___wasm_bindgen_bf7fbd8429bf0e3b___sys__JsNullable_wgpu_9ce6d2b4f08e115c___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_608f92abc48d28da___result__Result_____wasm_bindgen_bf7fbd8429bf0e3b___JsError___true__27(arg0, arg1, arg2) {
-    const ret = wasm.wasm_bindgen_bf7fbd8429bf0e3b___convert__closures_____invoke___wasm_bindgen_bf7fbd8429bf0e3b___sys__JsNullable_wgpu_9ce6d2b4f08e115c___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_608f92abc48d28da___result__Result_____wasm_bindgen_bf7fbd8429bf0e3b___JsError___true__27(arg0, arg1, arg2);
+function wasm_bindgen_bf7fbd8429bf0e3b___convert__closures_____invoke___wasm_bindgen_bf7fbd8429bf0e3b___sys__JsNullable_wgpu_9ce6d2b4f08e115c___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_608f92abc48d28da___result__Result_____wasm_bindgen_bf7fbd8429bf0e3b___JsError___true__52(arg0, arg1, arg2) {
+    const ret = wasm.wasm_bindgen_bf7fbd8429bf0e3b___convert__closures_____invoke___wasm_bindgen_bf7fbd8429bf0e3b___sys__JsNullable_wgpu_9ce6d2b4f08e115c___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_608f92abc48d28da___result__Result_____wasm_bindgen_bf7fbd8429bf0e3b___JsError___true__52(arg0, arg1, arg2);
     if (ret[1]) {
         throw takeFromExternrefTable0(ret[0]);
     }
 }
 
-function wasm_bindgen_bf7fbd8429bf0e3b___convert__closures_____invoke___wasm_bindgen_bf7fbd8429bf0e3b___sys__JsNullable_wgpu_9ce6d2b4f08e115c___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_608f92abc48d28da___result__Result_____wasm_bindgen_bf7fbd8429bf0e3b___JsError___true__28(arg0, arg1, arg2) {
-    const ret = wasm.wasm_bindgen_bf7fbd8429bf0e3b___convert__closures_____invoke___wasm_bindgen_bf7fbd8429bf0e3b___sys__JsNullable_wgpu_9ce6d2b4f08e115c___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_608f92abc48d28da___result__Result_____wasm_bindgen_bf7fbd8429bf0e3b___JsError___true__28(arg0, arg1, arg2);
+function wasm_bindgen_bf7fbd8429bf0e3b___convert__closures_____invoke___wasm_bindgen_bf7fbd8429bf0e3b___sys__JsNullable_wgpu_9ce6d2b4f08e115c___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_608f92abc48d28da___result__Result_____wasm_bindgen_bf7fbd8429bf0e3b___JsError___true__54(arg0, arg1, arg2) {
+    const ret = wasm.wasm_bindgen_bf7fbd8429bf0e3b___convert__closures_____invoke___wasm_bindgen_bf7fbd8429bf0e3b___sys__JsNullable_wgpu_9ce6d2b4f08e115c___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_608f92abc48d28da___result__Result_____wasm_bindgen_bf7fbd8429bf0e3b___JsError___true__54(arg0, arg1, arg2);
     if (ret[1]) {
         throw takeFromExternrefTable0(ret[0]);
     }
 }
 
-function wasm_bindgen_bf7fbd8429bf0e3b___convert__closures_____invoke___wasm_bindgen_bf7fbd8429bf0e3b___sys__JsNullable_wgpu_9ce6d2b4f08e115c___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_608f92abc48d28da___result__Result_____wasm_bindgen_bf7fbd8429bf0e3b___JsError___true__29(arg0, arg1, arg2) {
-    const ret = wasm.wasm_bindgen_bf7fbd8429bf0e3b___convert__closures_____invoke___wasm_bindgen_bf7fbd8429bf0e3b___sys__JsNullable_wgpu_9ce6d2b4f08e115c___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_608f92abc48d28da___result__Result_____wasm_bindgen_bf7fbd8429bf0e3b___JsError___true__29(arg0, arg1, arg2);
+function wasm_bindgen_bf7fbd8429bf0e3b___convert__closures_____invoke___wasm_bindgen_bf7fbd8429bf0e3b___sys__JsNullable_wgpu_9ce6d2b4f08e115c___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_608f92abc48d28da___result__Result_____wasm_bindgen_bf7fbd8429bf0e3b___JsError___true__55(arg0, arg1, arg2) {
+    const ret = wasm.wasm_bindgen_bf7fbd8429bf0e3b___convert__closures_____invoke___wasm_bindgen_bf7fbd8429bf0e3b___sys__JsNullable_wgpu_9ce6d2b4f08e115c___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_608f92abc48d28da___result__Result_____wasm_bindgen_bf7fbd8429bf0e3b___JsError___true__55(arg0, arg1, arg2);
     if (ret[1]) {
         throw takeFromExternrefTable0(ret[0]);
     }
@@ -1131,6 +1609,9 @@ const __wbindgen_enum_GpuAutoLayoutMode = ["auto"];
 const __wbindgen_enum_GpuCompilationMessageType = ["error", "warning", "info"];
 
 
+const __wbindgen_enum_GpuDeviceLostReason = ["unknown", "destroyed"];
+
+
 const __wbindgen_enum_GpuErrorFilter = ["validation", "out-of-memory", "internal"];
 
 
@@ -1138,9 +1619,18 @@ const __wbindgen_enum_GpuPowerPreference = ["low-power", "high-performance"];
 
 
 const __wbindgen_enum_GpuTextureFormat = ["r8unorm", "r8snorm", "r8uint", "r8sint", "r16unorm", "r16snorm", "r16uint", "r16sint", "r16float", "rg8unorm", "rg8snorm", "rg8uint", "rg8sint", "r32uint", "r32sint", "r32float", "rg16unorm", "rg16snorm", "rg16uint", "rg16sint", "rg16float", "rgba8unorm", "rgba8unorm-srgb", "rgba8snorm", "rgba8uint", "rgba8sint", "bgra8unorm", "bgra8unorm-srgb", "rgb9e5ufloat", "rgb10a2uint", "rgb10a2unorm", "rg11b10ufloat", "rg32uint", "rg32sint", "rg32float", "rgba16unorm", "rgba16snorm", "rgba16uint", "rgba16sint", "rgba16float", "rgba32uint", "rgba32sint", "rgba32float", "stencil8", "depth16unorm", "depth24plus", "depth24plus-stencil8", "depth32float", "depth32float-stencil8", "bc1-rgba-unorm", "bc1-rgba-unorm-srgb", "bc2-rgba-unorm", "bc2-rgba-unorm-srgb", "bc3-rgba-unorm", "bc3-rgba-unorm-srgb", "bc4-r-unorm", "bc4-r-snorm", "bc5-rg-unorm", "bc5-rg-snorm", "bc6h-rgb-ufloat", "bc6h-rgb-float", "bc7-rgba-unorm", "bc7-rgba-unorm-srgb", "etc2-rgb8unorm", "etc2-rgb8unorm-srgb", "etc2-rgb8a1unorm", "etc2-rgb8a1unorm-srgb", "etc2-rgba8unorm", "etc2-rgba8unorm-srgb", "eac-r11unorm", "eac-r11snorm", "eac-rg11unorm", "eac-rg11snorm", "astc-4x4-unorm", "astc-4x4-unorm-srgb", "astc-5x4-unorm", "astc-5x4-unorm-srgb", "astc-5x5-unorm", "astc-5x5-unorm-srgb", "astc-6x5-unorm", "astc-6x5-unorm-srgb", "astc-6x6-unorm", "astc-6x6-unorm-srgb", "astc-8x5-unorm", "astc-8x5-unorm-srgb", "astc-8x6-unorm", "astc-8x6-unorm-srgb", "astc-8x8-unorm", "astc-8x8-unorm-srgb", "astc-10x5-unorm", "astc-10x5-unorm-srgb", "astc-10x6-unorm", "astc-10x6-unorm-srgb", "astc-10x8-unorm", "astc-10x8-unorm-srgb", "astc-10x10-unorm", "astc-10x10-unorm-srgb", "astc-12x10-unorm", "astc-12x10-unorm-srgb", "astc-12x12-unorm", "astc-12x12-unorm-srgb"];
+const BakeImagesFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_bakeimages_free(ptr, 1));
+const BakerFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_baker_free(ptr, 1));
 const GpuRendererFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_gpurenderer_free(ptr, 1));
+const GpuSceneFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_gpuscene_free(ptr, 1));
 const RendererFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_renderer_free(ptr, 1));
@@ -1149,6 +1639,12 @@ function addToExternrefTable0(obj) {
     const idx = wasm.__externref_table_alloc();
     wasm.__wbindgen_externrefs.set(idx, obj);
     return idx;
+}
+
+function _assertClass(instance, klass) {
+    if (!(instance instanceof klass)) {
+        throw new Error(`expected instance of ${klass.name}`);
+    }
 }
 
 const CLOSURE_DTORS = (typeof FinalizationRegistry === 'undefined')

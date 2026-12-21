@@ -1,0 +1,14 @@
+{
+  "name": "mist",
+  "label": "Mist",
+  "about": "Steam and smoke from the scene's objects, simulated on the GPU in the tab: a simulator box whose air goes round any solids picked, Mist Emitters giving off steam and warmth (their steam scaled by a map if one is set), a wind, and the one who walks the scene's footsteps; millions of droplets ride the air, and each frame is written into the project as OpenVDB (density and the air's speed), which the simulator renders as a volume.",
+  "experimental": true,
+  "needs": [],
+  "adds": {
+    "objects": ["mistSimulator", "mistEmitter"],
+    "windows": ["Mist"],
+    "actions": ["mist.window", "mist.demo", "mist.demoChimney"],
+    "pageTools": ["mist_simulator", "mist_emitter", "mist_run", "mist_progress", "mist_frames", "mist_stop"],
+    "demo": "mist.demo"
+  }
+}

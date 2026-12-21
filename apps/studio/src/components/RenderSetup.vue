@@ -130,6 +130,13 @@ const row = "flex items-center justify-between gap-2";
         <label :class="row" title="boa-ray and MuTracer; three-gpu-pathtracer keeps its own"><span class="text-muted">Bounces</span><Spinner class="w-24" :model-value="renderSettings.maxDepth" label="Bounces" integer :step="1" :min="1" :max="64" @update:model-value="setRenderSettings({ maxDepth: $event })" /></label>
       </section>
 
+      <!-- V-Ray's Global Illumination rollout (its GI tab in Max): the GI caustics, the scene's and saved with it. -->
+      <section class="space-y-1.5" title="boa-ray and exported .vrscene files; MuTracer and three-gpu-pathtracer keep every way light takes">
+        <h3 class="font-semibold">Global Illumination</h3>
+        <label class="flex items-center gap-2"><input type="checkbox" class="size-3.5 accent-sodium" :checked="renderSettings.refractCaustics" @change="setRenderSettings({ refractCaustics: ($event.target as HTMLInputElement).checked })" />Refractive GI caustics</label>
+        <label class="flex items-center gap-2"><input type="checkbox" class="size-3.5 accent-sodium" :checked="renderSettings.reflectCaustics" @change="setRenderSettings({ reflectCaustics: ($event.target as HTMLInputElement).checked })" />Reflective GI caustics</label>
+      </section>
+
       <section class="space-y-1.5">
         <h3 class="font-semibold">Denoiser</h3>
         <label :class="row">

@@ -9,6 +9,7 @@ import { ref } from "vue";
 import { actions, model, selected } from "../studio.ts";
 import { addAsset } from "./assets.ts";
 import { defaultsOf, readMaterialX, specOf } from "@3js-studio/materials";
+import { mapSlotsHolding } from "@3js-studio/script";
 
 export type RecordKind = "material" | "map";
 export interface Picked {
@@ -29,7 +30,8 @@ export const recordOf = (p: Picked): MaterialRecord | MapRecord | undefined =>
   p.kind === "material" ? model.doc.materials?.[p.id] : model.doc.maps?.[p.id];
 const table = (kind: RecordKind) => (kind === "material" ? "materials" : "maps");
 
-function nextName(kind: RecordKind, label: string): string {
+/** A new record's name, as Slate names them: its type and the next free number ("Noise 001"). */
+export function nextName(kind: RecordKind, label: string): string {
   const taken = new Set(Object.values(model.doc[table(kind)] ?? {}).map((r) => r.name));
   for (let n = 1; ; n++) {
     const name = `${label} ${String(n).padStart(3, "0")}`;
@@ -162,6 +164,8 @@ export function remove(target: Picked): void {
         for (const [slot, m] of Object.entries(r.maps))
           // A wire may name one of the node's outputs (`<id>#outx`): it goes too.
           if (wiredId(m).id === target.id) model.set(`${kind}:${r.id}/maps/${slot}`, undefined);
+    // An object's map slot (a Fog Volume's Density Map) holding it is emptied: the fog goes even.
+    if (target.kind === "map") for (const path of mapSlotsHolding(model.doc, target.id)) model.set(path, "");
     model.set(`${target.kind}:${target.id}`, undefined);
   });
   if (picked.value?.id === target.id) picked.value = null;

@@ -1,5 +1,7 @@
 @import "tailwindcss";
 @import "tw-animate-css";
+/* Plugins beside the studio (plugins/<name>/studio) style their panels and windows with the same classes. */
+@source "../../../plugins";
 
 /*
  * Slate chrome around slate views, one warm colour for "here": the active viewport, the selected
@@ -47,8 +49,14 @@
   --radius-xl: 6px;
 }
 
-* {
-  border-color: var(--color-rule);
+/*
+ * The palette's rule colour for any border that names no colour, in the base layer as Tailwind's preflight intends, so
+ * a border-colour class (border-sodium for what is picked or active, border-danger, focus:border-…) is drawn over it.
+ */
+@layer base {
+  * {
+    border-color: var(--color-rule);
+  }
 }
 
 html,

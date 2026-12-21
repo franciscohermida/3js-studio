@@ -20,6 +20,11 @@ Status: untested (2026-12-08).
     open-formats. Slivers that stay can be the model's own: a
     flush part whose side runs into the body's chamfer leaves a real step a few µm high (mirror lamp tab, 2026-12-14);
     keep the part clear of the chamfer's rise.
+  - **A bevel on a Boolean's result is unstable** (open-formats' random tests, 2026-12-20; until open-formats fixes it): in
+    156 of 2,000 cases a Chamfer or Smart Bevel above a Boolean changed under an exact 90° turn or a move, Chamfer
+    sometimes left an open surface, and Smart Bevel panicked once. The Boolean alone is sound, apart from tiny volume drift.
+    Where the design allows, bevel the parts before the Boolean; where it doesn't, check the bevelled result with
+    `mesh_check` (closed, the number of pieces, the volume).
 - **Intersect** with several operands keeps only what is inside all of them: use one mask per region.
 - **Repeated cut-outs round an axis:** one window outline with a radial Array, as a single operand.
 - **Chamfer:**

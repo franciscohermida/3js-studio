@@ -2,7 +2,8 @@
 // Macro Recorder prints what you do. WebMCP offers the same tools to an agent in the browser, plus what only a
 // browser can do: the selection, the time, a look at the views, running any action.
 import { type BakeRecipe, documentProblem, metresPerUnit, newId } from "@3js-studio/scene";
-import { eulerToQuat, runTool, Studio, type ToolDef, TOOLS } from "@3js-studio/script";
+import { eulerToQuat, runTool, ScriptError, Studio, type ToolDef, TOOLS } from "@3js-studio/script";
+import { RUN_SCRIPT_DESCRIPTION } from "@3js-studio/script/agent-text";
 import { CheckedStudio, type TypeSpec } from "@3js-studio/script/checked";
 import { computed, ref, shallowRef } from "vue";
 
@@ -12,9 +13,10 @@ import * as THREE from "three";
 import { actions, docVersion, model, problem, sceneView, selected, selection, viewports } from "./studio.ts";
 import { graphHooks } from "./graphState.ts";
 import { graphCache } from "@3js-studio/cook";
-import { catalog, catalogOf, catalogTree, DEFAULT_MATERIAL, materialSpecs, specOf, TAGS } from "@3js-studio/materials";
+import { catalog, catalogOf, catalogTree, codeMapProblem, DEFAULT_MATERIAL, materialSpecs, specOf, TAGS } from "@3js-studio/materials";
 import { loadModifiers, modifierParameters } from "@open-formats/three-modifiers";
-import { agentTools, geometryReport } from "./agentTools.ts";
+import { agentTools, almostTouching, checkingOneStep, geometryReport, materialsUnready } from "./agentTools.ts";
+import { materialsSettled, redrawn, sceneArrived } from "./settled.ts";
 import { autoLayoutSet } from "./uvEditor.ts";
 import { beforeReload } from "./reloadOnChange.ts";
 import { createShapeFromEdges } from "./createShape.ts";
@@ -24,6 +26,8 @@ import { bakeMaterial, type BakeElement } from "./bake/material.ts";
 import { allRecipes, type RecipeHooks, runRecipe } from "./bake/recipes.ts";
 import { agent, agentCalled, READS, stepOf } from "./agentLink.ts";
 import { fromBytes } from "@3js-studio/poly";
+import { FOOTSTEPS_TOOL } from "./footsteps.ts";
+import { onPluginTools, PLUGIN_TOOL, pluginTools } from "./plugins/plugins.ts";
 import { type PageTool, registerPageTools } from "@boxofapps/page-mcp";
 import { LENT_TOOLS } from "./sync/protocol.ts";
 
@@ -57,6 +61,21 @@ export function typeSpecs(): TypeSpec[] {
 
 /** What a script holds: the API, and what the page adds to it. Materials and maps are checked by CheckedStudio. */
 export class PageStudio extends CheckedStudio {
+  /** A Code Map whose function can't be drawn is refused with why (codeMap.ts), as an unknown setting is. */
+  override map(type: string, options: { name?: string; params?: Record<string, unknown>; maps?: Record<string, string> } = {}): string {
+    if (type === "code" && typeof options.params?.code === "string") {
+      const problem = codeMapProblem(options.params.code);
+      if (problem) throw new ScriptError(problem);
+    }
+    return super.map(type, options);
+  }
+  override setMap(which: string, params: Record<string, unknown> = {}, maps: Record<string, string | null> = {}): string {
+    if (typeof params.code === "string") {
+      const problem = codeMapProblem(params.code);
+      if (problem) throw new ScriptError(problem);
+    }
+    return super.setMap(which, params, maps);
+  }
   /**
    * UVs laid out automatically, as the UV Editor's Unwrap: an Unwrap UVW on top of each object's stack holding the
    * layout three's unwrapper makes of it as drawn (uvEditor.ts, autoLayoutSet). `mode` "normal" (the default) unfolds
@@ -944,6 +963,155 @@ const PAGE_TOOLS: ToolDef[] = [
     },
   },
   {
+    name: "project_new",
+    description:
+      "Makes a project at a folder's full path and puts this tab in it, as File > New Project: the folder (made if it isn't there) gets project.json, the places scenes/, assets/ (images, volumes, anything a scene uses), renders/ and exports/, and an AGENTS.md on working in it; nothing there is written over. From then on a scene names a file by its path in the project (assets/volumes/steam.####.vdb), export_vrscene writes into its exports/, and the tab keeps it through a reload. Each tab has its own project. Put files in with the file system, then name them by their path here. In the published studio (no local server) the project is made in the browser's private storage, named by the path's last folder (or name): files then come in through the person (File > Add Files or Add Folder), and a folder on the computer is theirs to pick (File > New Project in Chrome or Edge).",
+    inputSchema: { type: "object", properties: { path: { type: "string", description: "The project folder's full path (in the published studio, its name)." }, name: { type: "string", description: "Its name (the folder's by default)." } }, required: ["path"] },
+    writes: false,
+    run: async (_s, a) => {
+      const { makeProject } = await import("./project/project.ts");
+      const { project, made, kept } = await makeProject(String(a.path), typeof a.name === "string" ? a.name : undefined);
+      return { project, made, ...(kept.length && { keptAsTheyWere: kept }), agents: `${project.root}/AGENTS.md` };
+    },
+  },
+  {
+    name: "project_open",
+    description: "Puts this tab in the project at a folder's full path (the folder holding its project.json), as File > Open Project. Each tab has its own project; the scene open stays as it is. In the published studio, a project this browser holds, by its name or its root as `project` gives it (private:<name>, folder:<id>); a folder whose permission has lapsed needs the person's click (Reopen, in the top bar).",
+    inputSchema: { type: "object", properties: { path: { type: "string", description: "The project folder's full path (in the published studio, its name or root)." } }, required: ["path"] },
+    writes: false,
+    run: async (_s, a) => ({ project: await (await import("./project/project.ts")).openProject(String(a.path)) }),
+  },
+  {
+    name: "project_close",
+    description: "This tab leaves its project (File > Close Project); the scene stays open, and its paths in the project go unread until a project is open again.",
+    inputSchema: { type: "object", properties: {} },
+    writes: false,
+    run: async () => {
+      const { closeProject, tabProject } = await import("./project/project.ts");
+      const was = tabProject.value?.root ?? null;
+      closeProject();
+      return { closed: was };
+    },
+  },
+  {
+    name: "project",
+    description: "Which project this tab is in: its root's full path, name and places (scenes, assets, renders, exports) with their full paths; null with none (project_new or project_open).",
+    inputSchema: { type: "object", properties: {} },
+    writes: false,
+    run: async () => {
+      const { projectReady, tabProject } = await import("./project/project.ts");
+      await projectReady;
+      return { project: tabProject.value };
+    },
+  },
+  {
+    name: "project_files",
+    description: "What a folder of this tab's project holds: files (size, when changed) and folders, by their path in the project, which is how a scene names them. `dir` a folder in the project (its root by default); `deep` everything under it. `sequences` gathers numbered files into one entry as the file dialog shows them (steam.####.vdb, its frames, first and last, missing, total size), and `kind` keeps one kind of file: volumes, images or scenes.",
+    inputSchema: { type: "object", properties: { dir: { type: "string" }, deep: { type: "boolean" }, sequences: { type: "boolean" }, kind: { type: "string", enum: ["volumes", "images", "scenes"] } } },
+    writes: false,
+    run: async (_s, a) => {
+      const { projectReady, tabProject } = await import("./project/project.ts");
+      const { listProject } = await import("./project/resolver.ts");
+      await projectReady;
+      const dir = typeof a.dir === "string" ? a.dir : "";
+      const entries = await listProject(dir, a.deep === true);
+      if (a.sequences !== true && typeof a.kind !== "string") return { root: tabProject.value?.root ?? null, dir, entries };
+      // As the file dialog shows them: numbered files as one sequence, only the kind asked for.
+      const { dialogItems, FILE_KINDS } = await import("./project/sequences.ts");
+      const kind = typeof a.kind === "string" && a.kind in FILE_KINDS ? (a.kind as keyof typeof FILE_KINDS) : null;
+      if (typeof a.kind === "string" && !kind) throw new Error(`There is no kind ${a.kind}: ${Object.keys(FILE_KINDS).join(", ")}.`);
+      // A deep list's files, each folder's on its own: a sequence is one folder's frames.
+      const byDir = new Map<string, typeof entries>();
+      for (const e of entries) {
+        const at = e.path.replace(/\/$/, "").replace(/[^/]*$/, "");
+        byDir.set(at, [...(byDir.get(at) ?? []), e]);
+      }
+      return { root: tabProject.value?.root ?? null, dir, entries: [...byDir.values()].flatMap((list) => dialogItems(list, kind, a.sequences !== false)) };
+    },
+  },
+  {
+    name: "set_file",
+    description:
+      "Sets an object's file setting by path, as Browse in its panel does with the file dialog: a Volume Grid's `file` (its Input, an OpenVDB .vdb). `path` is a path in the tab's project (assets/volumes/steam.####.vdb, # for the frame's digits: a sequence) or a full path; a full path inside the project is kept as its path there, one outside it is allowed and marked outside (it doesn't move with the project). `grid` sets which of the file's grids is the density (volume_grids lists them; density by default). One undo step. Answers where the file is, whether it is there, a sequence's frames, and the grids the file holds.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        object: { type: "string", description: "The object's name or id." },
+        path: { type: "string", description: "A path in the project or a full path; empty clears it." },
+        setting: { type: "string", description: "The file setting (file by default)." },
+        grid: { type: "string", description: "A Volume Grid's grid: one the file holds." },
+      },
+      required: ["object", "path"],
+    },
+    writes: true,
+    run: async (_s, a) => {
+      const { baseOf, updateBase } = await import("./stacks.ts");
+      await (await import("./project/project.ts")).projectReady;
+      const ref = String(a.object);
+      const node = model.doc.nodes[ref] ?? Object.values(model.doc.nodes).find((n) => n.name === ref);
+      if (!node) throw new Error(`There is no object ${ref}.`);
+      const base = baseOf(node.id);
+      const fileSettings = base?.spec.parameters.filter((p) => (p.kind as string) === "file") ?? [];
+      const setting = typeof a.setting === "string" ? a.setting : (fileSettings[0]?.name ?? "file");
+      if (!base || !fileSettings.some((p) => p.name === setting)) throw new Error(`${node.name} has no file setting ${setting}${fileSettings.length ? ` (it has ${fileSettings.map((p) => p.name).join(", ")})` : ": its kind takes no file"}.`);
+      const path = await projectPath(a.path);
+      const grid = base.spec.type === "volumeGrid";
+      model.transact(`Set ${node.name}'s ${setting}`, () => {
+        updateBase(node.id, setting, path);
+        if (grid && typeof a.grid === "string" && a.grid.trim()) updateBase(node.id, "grid", a.grid.trim());
+      });
+      return fileAnswer(node.id, setting, path, grid);
+    },
+  },
+  {
+    name: "create_volume_grid",
+    description:
+      "Makes a Volume Grid (V-Ray's VRayVolumeGrid: Create > Geometry > VRay) from an OpenVDB file or sequence by path: `path` as set_file takes it (a path in the tab's project, assets/volumes/steam.####.vdb for a sequence, or a full path). Its box is the file's own, placed by the file's transform at the object's pivot (`pos`, Max's axes); the frame shown is the time slider's. `density` is Density × (the extinction a scene unit where the file's density is 1), `color` the light it scatters, `anisotropy` its Scatter Direction (-0.99 to 0.99), `scatterGI`, `grid` the file's density grid. One undo step. Answers as set_file: where the file is, a sequence's frames, the grids it holds. boa-ray renders it (frame_window with renderer boa-ray, or export_vrscene).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string" },
+        name: { type: "string" },
+        pos: { type: "array", items: { type: "number" }, description: "[x, y, z], Max's axes (Z up)." },
+        grid: { type: "string" },
+        density: { type: "number" },
+        color: { type: "string" },
+        anisotropy: { type: "number" },
+        scatterGI: { type: "boolean" },
+      },
+      required: ["path"],
+    },
+    writes: true,
+    run: async (s, a) => {
+      const path = await projectPath(a.path);
+      if (!path) throw new Error("A Volume Grid needs the path of an OpenVDB file (.vdb).");
+      const settings: Record<string, unknown> = { file: path };
+      for (const k of ["grid", "density", "color", "anisotropy", "scatterGI"]) if (a[k] !== undefined) settings[k] = a[k];
+      const made = s.step("Create Volume Grid", () => s.create("volumeGrid", { ...settings, ...(typeof a.name === "string" && a.name.trim() ? { name: a.name.trim() } : {}), ...(Array.isArray(a.pos) ? { pos: a.pos as [number, number, number] } : {}) }));
+      return fileAnswer(made.id, "file", path, true);
+    },
+  },
+  {
+    name: "volume_grids",
+    description:
+      "The grids an OpenVDB file holds, read from its header (no values): each grid's name, value type (a density is one number a voxel: float, half or double), class, active voxels and bounds. `path` as a Volume Grid's Input takes it (a path in the tab's project or a full one; # for a sequence's frame, read at `frame`, the frame shown by default), or `object`, a Volume Grid by name, for its own file.",
+    inputSchema: { type: "object", properties: { path: { type: "string" }, object: { type: "string" }, frame: { type: "number" } } },
+    writes: false,
+    run: async (_s, a) => {
+      await (await import("./project/project.ts")).projectReady;
+      let path = typeof a.path === "string" ? a.path : "";
+      if (!path && typeof a.object === "string") {
+        const node = model.doc.nodes[a.object] ?? Object.values(model.doc.nodes).find((n) => n.name === a.object);
+        const base = node?.object ? model.doc.objects[node.object]?.base : undefined;
+        if (!node) throw new Error(`There is no object ${a.object}.`);
+        if (base?.kind !== "helper" || typeof base.params.file !== "string") throw new Error(`${node.name} has no file: give a path.`);
+        path = base.params.file;
+      }
+      if (!path) throw new Error("Give a path, or an object whose file to read.");
+      return volumeGridsOf(path, typeof a.frame === "number" ? a.frame : undefined);
+    },
+  },
+  {
     name: "export_glb",
     description:
       "The scene as a .glb (File > Export glTF: metres, Y up, stacks evaluated, hidden objects and shapes left out, UVs and images as glTF lays them, materials under their names), returned as base64 for the caller to write to disk. Images keep their own type (a JPEG stays one, others PNG); `images: \"jpeg\"` writes every image JPEG but see-through ones, `maxTextureSize` caps their longest side: for a web page.",
@@ -965,13 +1133,87 @@ const PAGE_TOOLS: ToolDef[] = [
   {
     name: "export_vrscene",
     description:
-      "The production render as boa-ray takes it (Render Setup's camera and size): the .vrscene text and the files it names (bitmaps, the sky's .hdr, MaterialX documents), each as base64, for rendering the same scene in boa-ray or V-Ray outside the page.",
-    inputSchema: { type: "object", properties: {} },
+      "The production render as boa-ray takes it (Render Setup's camera and size): the .vrscene and the files it names (bitmaps, the sky's .hdr, MaterialX documents), for rendering the same scene in boa-ray or V-Ray outside the page. With `folder`, a name, they are written to disk, into the tab's project's exports/<folder>/ (or the studio's scratch/exports without a project), and the answer gives the folder's and the scene's full paths: take this for anything but a small scene. Files the scene links (a Fog Volume's .vdb) are named in it by their full paths. `from` and `to` (and `every`) export a range of frames as one scene, which a renderer loads once: what stays the same is written once, what changes is keyed by frame, and a mesh that deforms goes as a .vrmesh for each version of it; it needs a folder. Where an object's frames are in files already (a simulation), `proxies` names them, { \"Water\": \"water.####.vrmesh\" }, # standing for the frame's digits, and its own mesh is left out. Nothing is read before the whole scene has arrived in the tab (a scene just opened lands over some seconds): a single frame waits up to 15 s, then refuses saying what is still on its way; a range waits as its job, saying `waitingFor`. A range answers when it is written or after `waitSeconds` (15), whichever comes first: `done` false then, with how far it is, and the same call with the folder alone waits again and gives the result; the page goes on answering meanwhile. `remove` deletes a folder this made, and stops its export. Without a folder the answer holds it all: the text, and each file as base64. `nodes` says which object each Node is; `bakeChannel` (2) also writes that map channel's UVs, for baking there.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        folder: { type: "string", description: "A folder's name (letters, digits, - _ .), made in the tab's project's exports/ (the studio's scratch/exports when the tab has no project)." },
+        from: { type: "number" },
+        to: { type: "number" },
+        every: { type: "number", description: "Every how many frames (1)." },
+        proxies: { type: "object", additionalProperties: { type: "string" } },
+        bakeChannel: { type: "number" },
+        waitSeconds: { type: "number", description: "How long to wait for a range (15); the connection waits as long." },
+        remove: { type: "boolean", description: "Delete this folder, once its files have been used." },
+      },
+    },
     writes: false,
-    run: async () => {
+    run: async (_studio, args) => {
+      const bakeChannel = typeof args.bakeChannel === "number" ? args.bakeChannel : undefined;
+      const folder = typeof args.folder === "string" ? args.folder : "";
+      // The tab's project, once a reload has read it back: its exports/ takes the folder.
+      const { projectReady, tabProject } = await import("./project/state.ts");
+      const { removeProjectExport, writeProjectFile } = await import("./project/resolver.ts");
+      await projectReady;
+      const project = tabProject.value;
+      const ranged = typeof args.from === "number" || typeof args.to === "number";
+      if (args.remove) {
+        if (!folder) throw new Error("Say which folder to remove.");
+        rangeExports.get(folder)?.stop.abort(new Error("The export was stopped."));
+        rangeExports.delete(folder);
+        if (project) {
+          if (!/^[A-Za-z0-9_][\w.-]{0,120}$/.test(folder)) throw new Error("A folder's name has letters, digits, - _ and . only.");
+          await removeProjectExport(`exports/${folder}`);
+          return { removed: `${project.folders.exports ?? `${project.root}/exports`}/${folder}` };
+        }
+        const answer = await fetch(`/@exports/${encodeURIComponent(folder)}`, { method: "DELETE" });
+        if (!answer.ok) throw new Error(`Couldn't remove "${folder}" (${answer.status}).`);
+        return { removed: folder };
+      }
+      const waited = async (job: RangeExport) => {
+        const left = new Promise<null>((r) => setTimeout(() => r(null), 1000 * (typeof args.waitSeconds === "number" ? args.waitSeconds : 15)));
+        const made = await Promise.race([job.result, left]);
+        if (!made) return { done: false, folder, frames: job.frames, of: job.of, ...(job.waitingFor.length && { waitingFor: `the whole scene, before the first frame: ${job.waitingFor.join("; ")}` }), seconds: Math.round((performance.now() - job.started) / 1000), next: "The same call with this folder alone waits again." };
+        rangeExports.delete(folder);
+        if ("error" in made) throw made.error;
+        return { done: true, ...made.value };
+      };
+      const running = rangeExports.get(folder);
+      if (running && !ranged) return waited(running);
+      if (running) throw new Error(`"${folder}" is being exported now (${running.frames} of ${running.of} frames): call with the folder alone to wait for it, or with remove to stop it.`);
+      if ([...rangeExports.values()].some((j) => !j.settled)) throw new Error("Another range is being exported in this tab: it moves the time slider, so one at a time.");
+      if (ranged && !folder) throw new Error("A range of frames needs a folder: its name, such as \"shot-1\".");
+      if (args.proxies && !ranged) throw new Error("proxies go with a range of frames: say from and to.");
+      let where = "";
+      const write = async (name: string, bytes: Uint8Array) => {
+        if (project) {
+          if (!/^[A-Za-z0-9_][\w.-]{0,120}$/.test(folder) || !/^[A-Za-z0-9_][\w.-]{0,120}$/.test(name)) throw new Error(`Couldn't write ${name} in "${folder}": a folder's name has letters, digits, - _ and . only.`);
+          const file = await writeProjectFile(`exports/${folder}/${name}`, bytes);
+          where = file.slice(0, file.lastIndexOf("/"));
+          return;
+        }
+        const answer = await fetch(`/@exports/${encodeURIComponent(folder)}/${encodeURIComponent(name)}`, { method: "PUT", body: bytes.slice().buffer });
+        if (!answer.ok || !answer.headers.get("content-type")?.startsWith("text/plain")) throw new Error(import.meta.env.DEV ? `Couldn't write ${name} in "${folder}" (${answer.status}): a folder's name has letters, digits, - _ and . only.` : "Writing to disk needs the studio run from its repository: leave folder out.");
+        where = await answer.text();
+      };
+      if (ranged) {
+        const { writeRange } = await import("./render/vrsceneRange.ts");
+        const from = Number(args.from ?? args.to);
+        const job: RangeExport = { frames: 0, of: 0, waitingFor: [], started: performance.now(), settled: false, stop: new AbortController(), result: Promise.resolve({ value: {} }) };
+        rangeExports.set(folder, job);
+        job.result = writeRange({ signal: job.stop.signal, progress: (frames, of) => Object.assign(job, { frames, of }), waiting: (what) => (job.waitingFor = what), from, to: Number(args.to ?? from), ...(typeof args.every === "number" && { every: args.every }), ...(args.proxies ? { proxies: args.proxies as Record<string, string> } : {}), bakeChannel, write })
+          .then((made) => ({ value: { folder: where, scene: `${where}/scene.vrscene`, ...made } }), (error: unknown) => ({ error }))
+          .finally(() => (job.settled = true));
+        return waited(job);
+      }
       const { vrsceneForRender } = await import("./render/render.ts");
-      const { text, files } = await vrsceneForRender();
-      return { text, files: files.map((f) => ({ name: f.name, base64: base64Of(f.bytes) })) };
+      const { wholeScene } = await import("./settled.ts");
+      await wholeScene(15_000, "nothing was exported");
+      const { text, files, nodes } = await vrsceneForRender(bakeChannel);
+      if (!folder) return { text, nodes, files: files.map((f) => ({ name: f.name, base64: base64Of(f.bytes) })) };
+      for (const f of files) await write(f.name, f.bytes);
+      await write("scene.vrscene", new TextEncoder().encode(text));
+      return { folder: where, scene: `${where}/scene.vrscene`, nodes, files: files.map((f) => f.name) };
     },
   },
   {
@@ -987,6 +1229,19 @@ const PAGE_TOOLS: ToolDef[] = [
     },
   },
 ];
+
+/** Ranges being written to a folder, by its name, kept until their result has been given. */
+interface RangeExport {
+  frames: number;
+  of: number;
+  /** What of the scene it waits for before its first frame, in words. */
+  waitingFor: string[];
+  started: number;
+  settled: boolean;
+  stop: AbortController;
+  result: Promise<{ value: object } | { error: unknown }>;
+}
+const rangeExports = new Map<string, RangeExport>();
 
 function base64Of(bytes: Uint8Array): string {
   let text = "";
@@ -1053,7 +1308,7 @@ function offeredTools(): OfferedTool[] {
     return spec ? { type: spec.type, label: spec.label, ...(entry && { group: entry.path.join(" / "), about: entry.description, ...(entry.tags.length && { tags: entry.tags }), ...(entry.default && { default: true }) }), settings: spec.settings.map((x) => ({ name: x.name, label: x.label, kind: x.kind, default: x.default, ...(x.min !== undefined && { min: x.min }), ...(x.max !== undefined && { max: x.max }), ...(x.choices && { choices: x.choices }), ...(x.map && { map: true }) })) } : undefined;
   };
   const modifierCatalogueHas = (t: string) => TOOLS.some((x) => x.name === "list_modifier_types") && t in (modifierParameters as Record<string, unknown>);
-  const out: OfferedTool[] = [...TOOLS, ...PAGE_TOOLS].map((tool) => ({
+  const out: OfferedTool[] = [...TOOLS, ...PAGE_TOOLS, PLUGIN_TOOL, FOOTSTEPS_TOOL, ...pluginTools.value].map((tool) => ({
     name: tool.name,
     description: tool.description,
     inputSchema: tool.inputSchema,
@@ -1084,8 +1339,7 @@ function offeredTools(): OfferedTool[] {
   }));
   out.push({
     name: "run_script",
-    description:
-      "Runs a script in the page as the MAXScript Listener (F11) does, `studio` in hand (docs/scripting.md: studio.create, node.modifier, studio.set, studio.step …), and returns its value: an expression's, or what the script `return`s, then what it printed with console.log as `logs:` (each cut at 60,000 characters). A script is one undo step, awaits included, taken back whole if it throws or leaves the scene broken: many edits in one call. It is the user's own page: write only what was asked.",
+    description: RUN_SCRIPT_DESCRIPTION,
     inputSchema: { type: "object", properties: { code: { type: "string" } }, required: ["code"] },
     readOnly: false,
     execute: async (args) => {
@@ -1104,7 +1358,7 @@ function offeredTools(): OfferedTool[] {
   out.push({
     name: "frame_window",
     description:
-      "The Rendered Frame Window, for an agent tuning a render: reads or changes its Corrections (`corrections`, merged into what they are: { exposure: { on, exposure, highlightBurn, contrast }, whiteBalance: { on, temperature, tint }, hueSat: { on, hue, saturation, lightness }, colorBalance: { on, red, green, blue }, filmic: { on, type: linear | hable | ampas | hejlDawson | agx | neutral, gamma, ... }, vignette: { on, size, feather, strength }, display: { profile: srgb | gamma22 | none, exposure } }, display.exposure being the Preview Exposure), picks the production renderer (`renderer`: boa-ray, mutracer, three-gpu-pathtracer), and with `render` starts a production render of the active view and waits up to `waitSeconds` (default 120) for it to finish: pass it, and the connection waits as long too (without it a connection may give up after 20 s while the render goes on). Returns the corrections, the render's state and passes, and with `image` the window's image as Save Image writes it. `debug` (three-gpu-pathtracer's render) returns a debug view of it instead: \"samples\" the samples each pixel took as a heat map (where it converges slowly), \"albedo\" or \"normal\" what the denoiser is given (with the denoiser on).",
+      "The Rendered Frame Window, for an agent tuning a render: reads or changes its Corrections (`corrections`, merged into what they are: { clamp: { on, max }, exposure: { on, exposure, highlightBurn, contrast }, whiteBalance: { on, temperature, tint }, hueSat: { on, hue, saturation, lightness }, colorBalance: { on, red, green, blue }, bloom: { on, threshold, strength, tint: [r, g, b], sizes: [{ sigma (px at 1080 wide), weight }] }, coolShadows: { on, strength, below, color }, toe: { on, toe, lift }, filmic: { on, type: linear | hable | ampas | hejlDawson | agx | neutral, gamma, ... }, shoulder: { on, start, range, paleFrom, paleOver, paleMost, paleTint }, vignette: { on, shape: smooth | power, size, feather, strength, power }, grain: { on, amount, size }, display: { profile: srgb | gamma22 | none, exposure } }, display.exposure being the Preview Exposure; all but display are the scene's look record, which the real-time post reads too, and an undoable edit), picks the production renderer (`renderer`: boa-ray, mutracer, three-gpu-pathtracer), and with `render` starts a production render of the active view and waits up to `waitSeconds` (default 120); `stop` stops the render under way, its last image kept and marked unfinished (status \"stopped\") for it to finish, every pass (Render Setup's passes, set_render_settings) and then the denoiser: pass it, and the connection waits as long too (without it a connection may give up after 20 s while the render goes on). `denoise` (off, fast, high) sets the denoiser first: a render without it keeps the grain of its passes, so take fast to judge light and high for a final. Returns the corrections, the render's state, its passes of the passes asked (`complete` true when it finished), and with `image` the window's image as Save Image writes it; an image taken before the render finished says so in `warning` (still grainy: call again with a longer waitSeconds, or later with image alone). `debug` (three-gpu-pathtracer's render) returns a debug view of it instead: \"samples\" the samples each pixel took as a heat map (where it converges slowly), \"albedo\" or \"normal\" what the denoiser is given (with the denoiser on).",
     inputSchema: {
       type: "object",
       properties: {
@@ -1114,28 +1368,43 @@ function offeredTools(): OfferedTool[] {
         waitSeconds: { type: "number" },
         image: { type: "boolean" },
         debug: { type: "string", enum: ["samples", "albedo", "normal"] },
+        stop: { type: "boolean", description: "Stops the render under way (the window's Stop): its last image stays, marked unfinished, and the renderer goes, its workers ended at once." },
+        denoise: { type: "string", enum: ["off", "fast", "high"], description: "The denoiser, set before the render: off keeps the grain of the passes; fast to judge light; high for a final." },
       },
     },
     readOnly: false,
     execute: async (args) => {
       const r = await import("./render/render.ts");
-      const { grade } = await import("./render/grade.ts");
+      const { display, look, setLook } = await import("./render/grade.ts");
+      const { LOOK_LAYERS } = await import("@3js-studio/scene");
       const patch = args.corrections as Record<string, Record<string, unknown>> | undefined;
       if (patch && typeof patch === "object") {
-        const next = { ...grade.value } as unknown as Record<string, Record<string, unknown>>;
-        for (const [k, v] of Object.entries(patch)) if (v && typeof v === "object" && k in next) next[k] = { ...next[k], ...v };
-        grade.value = next as unknown as typeof grade.value;
+        for (const [k, v] of Object.entries(patch)) {
+          if (!v || typeof v !== "object") continue;
+          if (k === "display") display.value = { ...display.value, ...(v as object) };
+          else if ((LOOK_LAYERS as readonly string[]).includes(k)) setLook(k as (typeof LOOK_LAYERS)[number], v);
+        }
       }
       if (typeof args.renderer === "string") {
         const { pickChoice } = await import("./render/renderers.ts");
         r.productionRenderer.value = pickChoice(args.renderer);
       }
+      if (args.denoise === "off" || args.denoise === "fast" || args.denoise === "high") {
+        const { denoiseQuality } = await import("./render/denoise.ts");
+        denoiseQuality.value = args.denoise;
+      }
+      if (args.stop) r.stopRender();
       if (args.render) {
         await r.startRender("production");
         const until = Date.now() + 1000 * (typeof args.waitSeconds === "number" ? args.waitSeconds : 120);
         while (Date.now() < until && (r.status.value === "preparing" || r.status.value === "rendering")) await new Promise((done) => setTimeout(done, 500));
       }
-      const state = { corrections: grade.value, renderer: r.usedRenderer.value, status: r.status.value, problem: r.problem.value, warnings: r.warnings.value, passes: r.frame.value?.passes ?? null, size: r.frame.value ? [r.frame.value.width, r.frame.value.height] : null };
+      const { denoiseQuality } = await import("./render/denoise.ts");
+      const passes = r.frame.value?.passes ?? null;
+      const complete = r.status.value === "done" && !r.stoppedEarly.value;
+      // An image before the render finished is its early passes: grainy, and an agent judged light and materials from it.
+      const unfinished = !!args.image && !complete && r.status.value !== "idle";
+      const state = { corrections: { ...look.value, display: display.value }, renderer: r.usedRenderer.value, status: r.stoppedEarly.value ? "stopped" : r.status.value, complete, problem: r.problem.value, warnings: r.warnings.value, passes, ofPasses: r.productionPasses.value, denoise: denoiseQuality.value, size: r.frame.value ? [r.frame.value.width, r.frame.value.height] : null, ...(unfinished && { warning: `The render hadn't finished (${passes ?? 0} of ${r.productionPasses.value} passes): ${passes ? "this image is still grainy" : "there is no image yet"}. It goes on: call frame_window again with image: true once it has had time, or render with a longer waitSeconds.` }) };
       if (args.debug === "samples" || args.debug === "albedo" || args.debug === "normal") {
         const shown = await r.debugView(args.debug);
         if ("problem" in shown) return text({ ...state, debug: shown.problem });
@@ -1155,11 +1424,46 @@ function offeredTools(): OfferedTool[] {
     inputSchema: { type: "object", properties: { view: { type: ["string", "number"], description: "One view alone; all four when left out." } } },
     readOnly: true,
     execute: async (args) => {
+      const unready = materialsUnready(await materialsSettled(10_000));
       const url = viewsImage(args.view);
-      return url ? { content: [{ type: "image", mimeType: "image/png", data: url.split(",")[1] }] } : text({ problem: "The views aren't ready." });
+      return url ? { content: [...(unready ? [{ type: "text" as const, text: JSON.stringify({ warning: unready }) }] : []), { type: "image", mimeType: "image/png", data: url.split(",")[1] }] } : text({ problem: "The views aren't ready." });
     },
   });
-  return out.map((tool) => (tool.readOnly || NO_REPORT.has(tool.name) ? tool : withGeometryReport(tool)));
+  return out.map(wholeSceneFirst).map((tool) => (tool.readOnly || NO_REPORT.has(tool.name) ? tool : withGeometryReport(tool)));
+}
+
+/**
+ * Tools that read the whole scene as the views have it (a picture, a render, a measure, an export), and when: they wait for it
+ * to have arrived (settled.ts `sceneArrived`), or refuse saying what it waits for. A tab that had just opened a scene answered
+ * with objects missing. export_vrscene waits in itself: a range waits as its job, without holding the call.
+ */
+const WHOLE_SCENE: Record<string, (args: Record<string, unknown>) => boolean> = {
+  look: () => true,
+  note: () => true,
+  capture_views: () => true,
+  measure: () => true,
+  mesh_check: () => true,
+  object_bounds: () => true,
+  summary_info: () => true,
+  export_glb: () => true,
+  bake: () => true,
+  frame_window: (args) => !!args.render,
+};
+
+function wholeSceneFirst(tool: OfferedTool): OfferedTool {
+  const when = WHOLE_SCENE[tool.name];
+  if (!when) return tool;
+  return {
+    ...tool,
+    execute: async (args) => {
+      if (when(args ?? {})) {
+        await sceneRestored();
+        const left = await sceneArrived(15_000);
+        if (left.length) return { isError: true, content: [{ type: "text" as const, text: `The scene hasn't finished arriving in this tab (${left.join("; ")}), so ${tool.name} would see part of it: nothing was done. Ask again in a moment.` }] };
+      }
+      return tool.execute(args);
+    },
+  };
 }
 
 /**
@@ -1176,7 +1480,8 @@ const NO_REPORT = new Set(["open_scene_file", "merge_scene_file", "open_host_ass
 
 /**
  * A writing tool whose answer also says what its step left in the geometry of the objects it touched (agentTools'
- * `geometryReport`: size, triangles, closed or not, problems), as a second text part. The objects are those whose
+ * `geometryReport`: size, triangles, closed or not, problems, and notes such as a Boolean operand that did nothing), as a
+ * second text part. The objects are those whose
  * records the step changed (a node's, its object's, its modifiers'), and those a moved Boolean operand cuts.
  */
 function withGeometryReport(tool: OfferedTool): OfferedTool {
@@ -1184,7 +1489,7 @@ function withGeometryReport(tool: OfferedTool): OfferedTool {
   return {
     ...tool,
     // `strict` on every writing tool: a step that leaves what it touched open, non-manifold or empty is taken back.
-    inputSchema: { ...schema, properties: { ...schema.properties, strict: { type: "boolean", description: "Take the step back, and refuse it, when it leaves an object it touched open, non-manifold, drawing nothing, inside out (triangles facing in, or a Chamfer too big for a short side folding the surface), or with a modifier the engine refused (a Boolean that cut nothing), none of which it was before (a new object counts as not so before). A script is one undo step, awaits included, so strict judges the whole run." } } },
+    inputSchema: { ...schema, properties: { ...schema.properties, strict: { type: "boolean", description: "Take the step back, and refuse it, when it leaves an object it touched open, non-manifold (an edge three faces share, or two faces wound against each other; two solids touching along an edge are not), drawing nothing, inside out (triangles facing in, a closed surface facing in throughout, or a Chamfer too big for a short side folding the surface), or with a modifier the engine refused (a Boolean that cut nothing), none of which it was before (a new object counts as not so before). A Boolean operand applied to no effect (a cut that misses the part, an added piece apart from it, an intersection that leaves nothing) is in the report's notes, named by the operand, and is not taken back. A script is one undo step, awaits included, so strict judges the whole run." } } },
     execute: async (args) => {
       const paths: string[] = [];
       const off = model.onChange((changes, cause) => {
@@ -1199,31 +1504,38 @@ function withGeometryReport(tool: OfferedTool): OfferedTool {
       if (result.isError || !paths.length) return result;
       await redrawn();
       try {
-        const touched = touchedNodes(paths);
-        const report = geometryReport(touched);
-        // Strict judges what the step changed, not what it found: an object open before it (a Plane, a Lathe's seam, a
-        // Boolean's leftover) may still be moved or renamed. So the step is taken back, the same objects looked at as
-        // they were, and the step made again when none of them is newly open (a review, 2026-12-07).
-        const broken = args.strict === true ? touched.filter(isBroken) : [];
-        if (broken.length) {
-          const names = new Map(broken.map((id) => [id, model.doc.nodes[id]!.name]));
-          // Read before the undo: the operands the step made are gone after it.
-          const reasons = new Map(broken.map((id) => [id, brokenReasons(id)]));
-          actions.run("edit.undo");
-          await redrawn();
-          // Newly broken: made by the step, or whole before it.
-          const newly = broken.filter((id) => !model.doc.nodes[id] || !isBroken(id));
-          if (!newly.length) {
-            actions.run("edit.redo");
+        // One step: each mesh is checked once for all the reads below (strict reads them again before and after its undo).
+        return await checkingOneStep(async () => {
+          const touched = touchedNodes(paths);
+          const report = geometryReport(touched);
+          // Strict judges what the step changed, not what it found: an object open before it (a Plane, a Lathe's seam, a
+          // Boolean's leftover) may still be moved or renamed. So the step is taken back, the same objects looked at as
+          // they were, and the step made again when none of them is newly open (a review, 2026-12-07).
+          const broken = args.strict === true ? touched.filter(isBroken) : [];
+          if (broken.length) {
+            const names = new Map(broken.map((id) => [id, model.doc.nodes[id]!.name]));
+            // Read before the undo: the operands the step made are gone after it.
+            const reasons = new Map(broken.map((id) => [id, brokenReasons(id)]));
+            actions.run("edit.undo");
             await redrawn();
-          } else {
-            // Each named with what is wrong: "open" said of a Boolean that cut nothing sent an agent after a hole that
-            // wasn't there (the reason was in the report's errors).
-            const why = newly.map((id) => `${names.get(id)} (${reasons.get(id)!.join("; ") || "open, non-manifold or empty"})`);
-            return { isError: true, content: [{ type: "text", text: `Taken back (strict): it left ${why.join(", ")}.` }, { type: "text", text: JSON.stringify({ geometry: report }) }] };
+            // Newly broken: made by the step, or whole before it.
+            const newly = broken.filter((id) => !model.doc.nodes[id] || !isBroken(id));
+            if (!newly.length) {
+              actions.run("edit.redo");
+              await redrawn();
+            } else {
+              // Each named with what is wrong: "open" said of a Boolean that cut nothing sent an agent after a hole that
+              // wasn't there (the reason was in the report's errors).
+              const why = newly.map((id) => `${names.get(id)} (${reasons.get(id)!.join("; ") || "open, non-manifold or empty"})`);
+              return { isError: true, content: [{ type: "text" as const, text: `Taken back (strict): it left ${why.join(", ")}.` }, { type: "text" as const, text: JSON.stringify({ geometry: report }) }] };
+            }
           }
-        }
-        return report ? { ...result, content: [...result.content, { type: "text", text: JSON.stringify({ geometry: report }) }] } : result;
+          if (!report) return result;
+          // What the step left almost touching a neighbour: a note, never a reason for strict.
+          const almost = almostTouching(touched);
+          const geometry = almost.length ? { ...report, almostTouching: almost } : report;
+          return { ...result, content: [...result.content, { type: "text" as const, text: JSON.stringify({ geometry }) }] };
+        });
       } catch {
         return result;
       }
@@ -1231,19 +1543,12 @@ function withGeometryReport(tool: OfferedTool): OfferedTool {
   };
 }
 
-/** The views redraw what changed on the next frame: after it, or after 150 ms in a tab in the background, where frames don't come. */
-function redrawn(): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, 150);
-    requestAnimationFrame(() => requestAnimationFrame(() => (clearTimeout(timer), resolve())));
-  });
-}
-
-type ReportObject = { empty?: boolean; closed?: boolean; errors?: string[]; notes?: string[]; problems?: { insideOut?: number } };
+type ReportObject = { empty?: boolean; closed?: boolean; errors?: string[]; notes?: string[]; problems?: { openEdges?: number; nonManifoldEdges?: number; flippedEdges?: number; insideOut?: number } };
 
 /**
- * A modifier that worked but says it turned the surface inside out (a Chamfer bigger than a short polygon side has room
- * for folds it, as Max's does): only its note said so, and strict passed it.
+ * A note that the surface is inside out: a modifier that worked but folded it (a Chamfer bigger than a short polygon side
+ * has room for, as Max's does: only its note said so, and strict passed it), or the check's own for a closed surface
+ * facing in throughout (its volume negative).
  */
 const foldNotes = (o: ReportObject) => (o.notes ?? []).filter((n) => /inside out/i.test(n));
 
@@ -1276,7 +1581,10 @@ function brokenReasons(id: string): string[] {
   // An operand is named by its node's name, as the agent made it, rather than by id.
   const named = (e: string) => e.replace(/operand "([^"]+)"/g, (all, id: string) => (model.doc.nodes[id] ? `operand "${model.doc.nodes[id]!.name}"` : all));
   const insideOut = o.problems?.insideOut ? [`${o.problems.insideOut} triangles inside out`] : [];
-  return [...(o.empty ? ["drawing nothing"] : []), ...(o.closed === false ? ["open or non-manifold"] : []), ...insideOut, ...foldNotes(o), ...(o.errors ?? []).map(named)];
+  // Which way it isn't closed, as the report counts it.
+  const p = o.problems ?? {};
+  const open = o.closed === false ? [p.openEdges && `${p.openEdges} open edges`, p.nonManifoldEdges && `${p.nonManifoldEdges} non-manifold edges`, p.flippedEdges && `${p.flippedEdges} edges between faces wound against each other`].filter((s): s is string => !!s) : [];
+  return [...(o.empty ? ["drawing nothing"] : []), ...(o.closed === false ? (open.length ? open : ["open or non-manifold"]) : []), ...insideOut, ...foldNotes(o), ...(o.errors ?? []).map(named)];
 }
 
 /** The objects a step's changed paths reach: by node, by object, by modifier, and through a Boolean's operands. */
@@ -1395,7 +1703,7 @@ export function toolsForRoom(withTyped = false): { info: { name: string; descrip
 /** Every tool an agent has in the page, for Help and the Listener. */
 export const pageToolNames = computed(() => {
   void docVersion.value;
-  return [...TOOLS, ...PAGE_TOOLS].map((t) => t.name);
+  return [...TOOLS, ...PAGE_TOOLS, PLUGIN_TOOL, FOOTSTEPS_TOOL, ...pluginTools.value].map((t) => t.name);
 });
 
 /** Registers the action; studio.ts calls it once it has loaded (the two import each other). */
@@ -1419,6 +1727,8 @@ export function registerScripting(): void {
   });
   recordMacros();
   offerTools();
+  // A plugin's tools, as it loads: offered again with them.
+  onPluginTools(() => offerTools());
   // A console of one's own, as well as the window; and what an agent in the browser drives (agentFacing).
   (globalThis as unknown as { studio: PageStudio }).studio = agentFacing(pageStudio());
   listenForBrowserAgents();
@@ -1534,3 +1844,35 @@ function listenForBrowserAgents(): void {
 // started (an offer stands). Checking the console's `studio` instead offered twice on a fresh load, every call then
 // running twice.
 if (import.meta.hot && standing()) queueMicrotask(offerTools);
+
+/** A path as an agent gives it, as the scene keeps it: a full path inside the tab's project becomes its path there. */
+async function projectPath(given: unknown): Promise<string> {
+  const { tabProject } = await import("./project/project.ts");
+  const { insideProject, isFullPath } = await import("./project/references.ts");
+  const path = String(given ?? "").trim().replaceAll("\\", "/");
+  const project = tabProject.value;
+  return isFullPath(path) && project ? (insideProject(path, project.root) ?? path) : path;
+}
+
+/** What set_file and create_volume_grid answer: where the file is, a sequence's frames, and for a volume the grids it holds. */
+async function fileAnswer(id: string, setting: string, path: string, volume: boolean): Promise<Record<string, unknown>> {
+  const { baseOf } = await import("./stacks.ts");
+  const { fileStatus } = await import("./project/resolver.ts");
+  const status = await fileStatus(path, Math.floor(currentTime.value));
+  const out: Record<string, unknown> = { object: model.doc.nodes[id]?.name ?? id, [setting]: path, ...status };
+  if (volume && path) Object.assign(out, await volumeGridsOf(path), { grid: baseOf(id)?.params.grid ?? "density" });
+  return out;
+}
+
+/** A volume file's grids at a frame, from its header through the resolver, as volume_grids and set_file answer them. */
+async function volumeGridsOf(path: string, frame?: number) {
+  const { framePath } = await import("./project/references.ts");
+  const { volumeHeaderOf } = await import("./project/resolver.ts");
+  const at = framePath(path.trim(), frame ?? Math.floor(currentTime.value));
+  const read = await volumeHeaderOf(at);
+  if ("error" in read) return { framePath: at, gridsProblem: read.error };
+  return {
+    framePath: at,
+    grids: read.header.grids.map((g) => ({ name: g.name, valueType: g.valueType, class: g.class, activeVoxels: g.activeVoxels, worldBounds: g.worldBounds, density: ["float", "double", "half"].includes(g.valueType) })),
+  };
+}

@@ -1,8 +1,12 @@
 // A floating window over the views (the Rendered Frame Window, the Slate Material Editor): moved by
 // its title bar, resized from its right edge, bottom edge or corner, both remembered in this
-// browser under `key`; no bigger than the page, and its title bar within reach when it opens.
+// browser under `key`; no bigger than the page, and its title bar within reach when it opens. In front of the other
+// windows as it opens, and again when clicked (windowStack.ts): the style carries its z-index, and `raise` goes on the
+// window's pointer down and focus.
 import { useDraggable, useLocalStorage } from "@vueuse/core";
 import { computed, type Ref } from "vue";
+
+import { useWindowOrder } from "./windowStack.ts";
 
 type Size = { width: number; height: number };
 
@@ -11,7 +15,9 @@ export function useFloatingWindow(
   handle: Ref<HTMLElement | null>,
   start: { x: number; y: number } & Size,
   min: Size,
+  open: () => boolean,
 ) {
+  const { z, raise } = useWindowOrder(open);
   const position = useLocalStorage(`3js-studio:${key}`, { x: start.x, y: start.y });
   // A place remembered from a bigger screen: the title bar comes back within reach.
   position.value = { x: Math.min(Math.max(position.value.x, 0), Math.max(window.innerWidth - 160, 0)), y: Math.min(Math.max(position.value.y, 0), Math.max(window.innerHeight - 40, 0)) };
@@ -29,7 +35,7 @@ export function useFloatingWindow(
     height: Math.min(Math.max(size.value.height, min.height), window.innerHeight - 16),
   }));
   const style = computed(
-    () => `${placed.value};width:${shown.value.width}px;height:${shown.value.height}px`,
+    () => `${placed.value};width:${shown.value.width}px;height:${shown.value.height}px;z-index:${z.value}`,
   );
 
   /** Pointer down on an edge ("x" right, "y" bottom) or the corner ("xy"). */
@@ -50,5 +56,5 @@ export function useFloatingWindow(
     target.addEventListener("pointermove", move);
     target.addEventListener("pointerup", up);
   }
-  return { style, startResize };
+  return { style, startResize, raise };
 }

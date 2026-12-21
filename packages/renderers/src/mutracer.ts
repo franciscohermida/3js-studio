@@ -1,9 +1,10 @@
 /// <reference path="./assets.d.ts" />
-// MuTracer (@meimu/mutracer): WebGPU with a WebGL 2 fallback, with its own canvas and device. THREESync
+// MuTracer (@meimu/mutracer): on WebGPU only (its WebGL 2 fallback is refused: it compiled for minutes and drew nothing), with its own canvas and device. THREESync
 // converts the scene and follows edits incrementally; RenderLoop draws a low-resolution preview while
 // things change, then refines. Notes: docs/renderers/README.md.
 import { Camera, createEasuPass, type Denoiser, Engine, RenderLoop } from "@meimu/mutracer";
 import { THREESync } from "@meimu/mutracer/three";
+import { autoexposure } from "./exposure.ts";
 import { DiskLight, OpenPBRMaterial, SphereLight, Texture } from "@meimu/mutracer";
 import { parseMaterialX } from "@meimu/mutracer/materialx";
 
@@ -132,7 +133,7 @@ const previewScale = (width: number, height: number) => Math.min(1, Math.sqrt(PR
  * 2026-12-10). A custom filter is given the linear HDR ray colour and `readPixels("denoised")` returns it, so this one
  * serves the still image (the standard network) as well as the moving preview (the small one).
  */
-function linearDenoiser(model: "small" | "standard"): Denoiser & { dispose(): void } {
+function linearDenoiser(model: "small" | "standard", weightsUrl?: string): Denoiser & { dispose(): void } {
   type Network = { device: GPUDevice; unet: Promise<import("oidn-webgpu").Denoiser> };
   let network: Network | null = null;
   const load = (device: GPUDevice) => {
@@ -141,7 +142,7 @@ function linearDenoiser(model: "small" | "standard"): Denoiser & { dispose(): vo
     const unet = (async () => {
       const [{ loadDenoiser }, weights] = await Promise.all([
         import("oidn-webgpu"),
-        model === "small" ? import("@meimu/mutracer/oidn/weights/rt_hdr_alb_nrm_small.tza?url") : import("@meimu/mutracer/oidn/weights/rt_hdr_alb_nrm.tza?url"),
+        weightsUrl ? { default: weightsUrl } : model === "small" ? import("@meimu/mutracer/oidn/weights/rt_hdr_alb_nrm_small.tza?url") : import("@meimu/mutracer/oidn/weights/rt_hdr_alb_nrm.tza?url"),
       ]);
       return loadDenoiser(weights.default, { device, aux: true, hdr: true });
     })();
@@ -159,11 +160,13 @@ function linearDenoiser(model: "small" | "standard"): Denoiser & { dispose(): vo
     async denoise({ device, width, height, color, albedo, normal, output }, { signal }) {
       const unet = await load(device);
       if (signal.aborted) return;
+      const inputScale = await autoexposure(device, color, width, height);
+      if (signal.aborted) return;
       // The preview (at most 1.5 MP) for throughput, as one tile where the device allows it; a still, up to 4K, responsive,
       // in the strips the library chooses (the same output, 0.7.1's notes say), since one tile that size can run the GPU
       // out of memory. 0.7.1's priority replaced 0.7.0's tiling: "none" was "throughput". An abort rejects: the preview has moved on, so it is not a failure.
       const result = await unet
-        .denoise({ color: { data: color, width, height }, albedo: { data: albedo, width, height }, normal: { data: normal, width, height } }, { signal, priority: model === "small" ? "throughput" : "responsive" })
+        .denoise({ color: { data: color, width, height }, albedo: { data: albedo, width, height }, normal: { data: normal, width, height } }, { signal, inputScale, priority: model === "small" ? "throughput" : "responsive" })
         .catch((error: unknown) => {
           if (error instanceof DOMException && error.name === "AbortError") return null;
           throw error;
@@ -220,7 +223,7 @@ export function makeMuTracer(canvas: HTMLCanvasElement, input: TraceInput, optio
   // Where materials are edited as it draws (ActiveShade in a view), 0.4.0's editing variant is compiled in the
   // background and then serves those edits without a wait for shaders. It has a price, so nothing else asks for it: a
   // second, universal shader to compile, slower sampling while that one serves, and room for 256 maps in the lean one.
-  const engine = new Engine({ canvas, ...(options.editing ? { shaderPrefetch: "editing" as const } : {}) });
+  const engine = new Engine({ canvas, backend: "webgpu", ...(options.editing ? { shaderPrefetch: "editing" as const } : {}) });
   // Linear, as V-Ray's and boa-ray's frame buffers show by default: the same scene compares fairly.
   engine.display.toneMapping = "linear";
   engine.display.setSize(options.width, options.height);
@@ -246,7 +249,7 @@ export function makeMuTracer(canvas: HTMLCanvasElement, input: TraceInput, optio
     // It turns three's point and spot lights into small spheres (radius 0.25) and reads their intensity
     // as radiance, far dimmer than three's candela. A radius of 0 is a true point, where the two agree.
     // A material drawn from a MaterialX document (the studio's OpenPBR with MaterialX maps) goes as MuTracer's own
-    // OpenPBR with that document's graph, evaluated per sample on WebGPU (constants on WebGL 2).
+    // OpenPBR with that document's graph, evaluated per sample on WebGPU.
     convertMaterial(source) {
       // A box of fog (three-gpu-pathtracer's fog material, the studio's Fog Volume): 0.4.0 declares SceneVolume but
       // renders none, so it is left out (null drops the mesh), said in the notes, rather than drawn as a solid box.
@@ -325,7 +328,7 @@ export function makeMuTracer(canvas: HTMLCanvasElement, input: TraceInput, optio
   // Its adaptive resolution is what keeps this responsive on a heavy scene.
   if (loop.preview) loop.preview.bounces = 6;
   const filter = linearDenoiser("small");
-  const stillFilter = linearDenoiser("standard");
+  const stillFilter = linearDenoiser("standard", options.denoiseWeights);
   let size = { width: options.width, height: options.height };
   let lastShift = "";
   const first = new FirstImage();

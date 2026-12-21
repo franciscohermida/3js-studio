@@ -1,0 +1,137 @@
+{
+ "cell": 0.002,
+ "domain": [
+  -1.7,
+  2.396,
+  -4.95,
+  1.194
+ ],
+ "margin": 0.35,
+ "depth": 0.6,
+ "strength": 1.7e-05,
+ "foot_size": 1.1,
+ "foot": {
+  "heel": {
+   "ahead": -0.02,
+   "out": 0,
+   "width": 0.055,
+   "length": 0.085,
+   "delay": 0,
+   "weight": 1,
+   "lift": 0.08
+  },
+  "ball": {
+   "ahead": 0.045,
+   "out": 0.008,
+   "width": 0.06,
+   "length": 0.045,
+   "delay": 0.06,
+   "weight": 0.2,
+   "lift": 0.4
+  }
+ },
+ "toe_out": 7,
+ "variation": 0.12,
+ "lift_after": 0.5,
+ "edge": 0.0015,
+ "damping": 1.0,
+ "fade": 0,
+ "forget": 8,
+ "shutter": 0.5,
+ "max_slope": 0.45,
+ "ambient": {
+  "slope": 0.005,
+  "wavelength": 0.22,
+  "spread": 1.8,
+  "tile": 8.192,
+  "seed": 7,
+  "wind": 20
+ },
+ "mesh": {
+  "pixel": 0.00095,
+  "rows": 2.1,
+  "columns": 2.6,
+  "fov": 58,
+  "near": 0.25,
+  "foot": 1.2,
+  "cell": [
+   [
+    0.6,
+    0.0025
+   ],
+   [
+    1.0,
+    0.0033
+   ],
+   [
+    2.0,
+    0.0055
+   ],
+   [
+    4.0,
+    0.0065
+   ]
+  ],
+  "waves_to": 4.7,
+  "split": 1.75,
+  "path": [
+   [
+    -0.6,
+    0.65
+   ],
+   0.0
+  ],
+  "path_margin": 9,
+  "far": 60,
+  "average": 3,
+  "flat": [
+   2.0,
+   3.2
+  ]
+ },
+ "material": {
+  "base_color": "#48433b",
+  "base_weight": 0.015,
+  "specular_roughness": 0.01,
+  "specular_ior": 1.333
+ },
+ "far_steps": {
+  "lens": [
+   0.34,
+   -4.28
+  ],
+  "from": 1.2,
+  "size": 0.3,
+  "strength": 0.3
+ },
+ "soft": 0.05,
+ "press": 0.006,
+ "breath": {
+  "slope": 0.04,
+  "wavelengths": [0.03, 0.18],
+  "tilt": 0.0,
+  "along": 2.0,
+  "wind": -80,
+  "seed": 3,
+  "tiles": [4.096, 2.731],
+  "turn": 17,
+  "cells": 768,
+  "patch": 1.1,
+  "cover": [-1.2, 1.0],
+  "calm": 0.25,
+  "drift": 0.12,
+  "change": 9,
+  "rings": 0.05,
+  "mesh": {
+   "to": 11,
+   "rows": 0.6,
+   "columns": 4.5
+  },
+  "rise": [
+   [3.5, 0.35],
+   [6.5, 1.0]
+  ],
+  "bend": 1, "bend_radius": 1.8, "bend_centre": [0, -0.03],
+  "draught": {"gain": 0, "centre": [0.2, -0.45], "pace": 0.9, "lasts": 0.7, "calm": 166, "settles": 26, "door": "../../comp/camera.json", "from": 105}
+ }
+}

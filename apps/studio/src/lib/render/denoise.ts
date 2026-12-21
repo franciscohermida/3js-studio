@@ -1,8 +1,7 @@
 // boa-ray's denoiser on the render as it refines: Open Image Denoise's network (@boxofapps/ray-wasm/denoise),
 // fed the filtered colour with boa-ray's albedo and normal guides, as V-Ray's denoiser and
-// `boa-ray render --denoise` do. It runs on oidn-webgpu (WebGPU, about 36 ms a frame at 800 × 600), or,
-// without WebGPU, on ONNX Runtime's wasm build in its own worker (seconds a frame); boa-ray measured
-// both against native OIDN. Fast is OIDN's small network
+// `boa-ray render --denoise` do. It runs on oidn-webgpu (WebGPU, about 36 ms a frame at 800 × 600), which boa-ray
+// measured against native OIDN. Fast is OIDN's small network
 // (1.8 MB of .tza weights), High its large one (7.7 MB); each loads on first use. A pass that completes while
 // the network runs is picked up by the next run; an edit or a camera move drops the old result.
 import type { Denoiser } from "@boxofapps/ray-wasm/denoise";
@@ -30,19 +29,14 @@ function denoiser(quality: "fast" | "high"): Promise<Denoiser> {
   let d = denoisers.get(quality);
   if (!d) {
     d = (async () => {
-      // Only for machines without WebGPU: oidn-webgpu runs everywhere else. The wasm-only build: the
-      // default one carries ONNX Runtime's WebGPU backend too, a 28 MB file over Workers' 25 MiB
-      // limit on a static asset.
-      const ort = await import("onnxruntime-web/wasm");
-      // The wasm fallback runs in its own worker, not on the page's thread.
-      ort.env.wasm.proxy = true;
       const url =
         quality === "high"
           ? (await import("@boxofapps/ray-wasm/models/oidn-rt-hdr-calb-cnrm-large.tza?url")).default
           : (await import("@boxofapps/ray-wasm/models/oidn-rt-hdr-calb-cnrm.tza?url")).default;
       const model = new Uint8Array(await (await fetch(url)).arrayBuffer());
       const { createDenoiser } = await import("@boxofapps/ray-wasm/denoise");
-      return createDenoiser(ort, model);
+      // No ONNX Runtime to fall back on: the studio is WebGPU only.
+      return createDenoiser(null, model);
     })();
     denoisers.set(quality, d);
     d.catch(() => denoisers.delete(quality));

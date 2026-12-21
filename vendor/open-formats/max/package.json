@@ -8,10 +8,11 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "type-check": "tsc --noEmit"
+    "type-check": "tsrs --noEmit -p tsconfig.json"
   },
   "devDependencies": {
     "@types/node": "^26.6.5",
-    "typescript": "~5.9.3"
+    "tsrs": "7.1.0",
+    "typescript": "7.1.2"
   }
 }

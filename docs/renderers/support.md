@@ -19,8 +19,11 @@ is the one the studio shows. The ".vrscene" column names what the studio writes 
 | Sphere light | `LightSphere` | near: a point light | yes: its SphereLight | near: a point (it has no point-light radius) | yes |
 | Plane and disc lights seen by the camera | an area light's surface shows unless Invisible | — | no: its lights are never seen | yes: `visibleToCameraRays` (it hid every light before) | yes |
 | Invisible (area lights) | `invisible`: hidden from camera and refraction rays, seen in reflections | — | yes (none is seen) | yes | yes |
-| Omni, Free/Target Spot, Free/Target Direct | `LightOmni`, `LightSpot`, `LightDirect` | yes | yes | yes | yes |
+| Omni, Free/Target Spot, Free/Target Direct with Overshoot | `LightOmni`, `LightSpot`, `LightDirect` | yes | yes | yes | yes |
+| Free/Target Direct's Light Cone (Hotspot and Falloff as radii, Circle or Rectangle, Aspect) | `LightDirectMax`, as V-Ray for 3ds Max writes it; it lands π times its intensity, so the multiplier goes over π | yes | falls back: lights the whole world, said | falls back: lights the whole world, said | yes |
 | Sun (with sky) | `SunLight` + `TexSky` | yes: one sky image for all | yes: the same image | yes: the same image | yes: the same image |
+| Directional (a plane or disc light narrowed, as a grid on a softbox) | `LightRectangle.directional`, `directional_strength` | no | no, said in the notes | no, said in the notes | yes |
+| Affect Diffuse, Specular (amounts) and Reflections, for each light | `affectDiffuse`, `diffuse_contribution`, `affectSpecular`, `specular_contribution`, `affectReflections` | no | no, said in the notes | no, said in the notes | yes |
 | Dome | `LightDome` | yes: environment | yes | yes | yes |
 | Photometric (IES) | `LightIES` | no: drawn as an icon, no light | no: nothing reaches it | no: it reads IES profiles (`iesMap`), but nothing sets one yet | ? |
 | Glowing surfaces light the scene | mesh lights, `self_illumination_gi` | no (raster) | yes | yes: sampled as lights (light tree, 0.0.29) | yes |
@@ -40,6 +43,7 @@ is the one the studio shows. The ".vrscene" column names what the studio writes 
 | Record | .vrscene | Views | MuTracer | three-gpu-pathtracer | boa-ray |
 | --- | --- | --- | --- | --- | --- |
 | OpenPBR Surface (constants) | `BRDFVRayMtl` in OpenPBR mode | yes | yes | yes | yes |
+| Cutout: an opacity map, or the colour image's alpha in a glTF | `BRDFVRayMtl.opacity`, a `TexBitmap` or its `out_alpha` | yes | near: an even number of tiles lands half a tile off | yes | yes |
 | MaterialX maps (procedural graphs) | `.mtlx` beside the scene: its CPU evaluates about 75 stdlib nodes; its GPU refuses a graph and the render falls back to the CPU | yes | yes: reads the graph from the document | yes: traces the node graph (0.0.29) | falls back: the record's constants |
 | Max maps (Bitmap, Noise, Checker, Gradient) | `TexBitmap`, `TexNoiseMax` … | yes | yes | yes | yes for Bitmap; others baked |
 | Bump | `BRDFBump` | yes | yes | yes (0.0.29) | yes |
@@ -51,7 +55,8 @@ is the one the studio shows. The ".vrscene" column names what the studio writes 
 
 | Record | .vrscene | Views | MuTracer | three-gpu-pathtracer | boa-ray |
 | --- | --- | --- | --- | --- | --- |
-| Fog Volume (Helpers › Atmospheric Apparatus: a box or sphere of fog) | `EnvironmentFog` on a BoxGizmo / SphereGizmo: Fog distance, density, colour, phase | the gizmo, as Max shows it | falls back, said: 0.4.0 declares `SceneVolume` but renders none | yes: a fog material in the box or sphere (extinction density / distance a unit, the colour its albedo, the scatter direction) | falls back, said (not in boa-ray yet; not written to the .vrscene yet) |
+| Fog Volume (Helpers › Atmospheric Apparatus: a box or sphere of fog; its Density Map a Max Noise through space) | `EnvironmentFog` on a BoxGizmo / SphereGizmo: Fog distance, density, colour, phase; the Density Map as `density_tex`, a `TexNoiseMax` (World XYZ or Object XYZ) through `ColorTextureToMono` | the gizmo, as Max shows it | falls back, said: 0.4.0 declares `SceneVolume` but renders none | yes: a fog material in the box or sphere (extinction density / distance a unit, the colour its albedo, the scatter direction); its Density Map as even fog, said | yes, on its GPU, its Density Map and its drift too (Turbulence drawn as Fractal). With Scatter GI on, it and three-gpu-pathtracer agree within 1% and both pass the white fog test; off (V-Ray's default), the fog agrees, and surfaces seen through it are darker in boa-ray, where fog doesn't light them |
+| Volume Grid (Geometry › VRay: an OpenVDB file, `####` for the frame) | V-Ray's Volume Grid as 3ds Max exports it: `PhxShaderCache` (`cache_path` the file, `usrchmap` "2,<grid>;") and `PhxShaderSim` (`node_transform` after the file's index-to-world, `smoketransp` 1 − e^−k for k a unit at density 1, `basedensityscale` past 4 a unit, `simple_color` the albedo, `phase_function`, `noscatter` 3), only in an exported scene; a range keeps the `####` for `--frames` | the density grid's active bounds as a box, read from the dev server (none in a built page, said in the panel) | falls back, said | falls back, said | the page's build: falls back, said (it can't reach the file). The command line renders an exported scene, sequences with `--frames` (checked on a simulation's frame and a Blender smoke sequence, each inside the box the views draw) |
 
 ## Camera and output
 

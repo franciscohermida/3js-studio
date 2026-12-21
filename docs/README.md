@@ -11,3 +11,4 @@ How 3js Studio's parts work, for anyone changing them.
 | [embedding.md](embedding.md) | What another app can import from the studio, and the rule that keeps that open |
 | [renderers/](renderers/README.md) | The path tracers (boa-ray, MuTracer, three-gpu-pathtracer): what each is and how another app uses one |
 | [modelling/](modelling/README.md) | The modelling guide agents read: the rules, and notes on techniques |
+| [../plugins/](../plugins/README.md) | Plugins: what one is, what it can add to the studio, and the three that come with it (Mist, Water, Dust) |

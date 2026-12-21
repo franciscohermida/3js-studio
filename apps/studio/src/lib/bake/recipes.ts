@@ -49,6 +49,8 @@ export interface BakeResult {
   /** What each output made: an image's asset key, a material's name, or for vertices how many objects. */
   made: { kind: BakeOutput["kind"]; target?: string; asset?: string; material?: string; objects?: number }[];
   unwrapped: boolean;
+  /** What the traced baker left out or approximated. */
+  warnings?: string[];
   ms: number;
 }
 
@@ -86,15 +88,21 @@ export async function runRecipe(ids: Id[], which: string | BakeRecipe, hooks: Re
   const extra: Partial<NodeBake> = { recipe: recipe.id, channel };
   const perNode = new Map<Id, Partial<NodeBake>>();
   const made: BakeResult["made"] = [];
+  const warnings: string[] = [];
   for (const output of recipe.outputs) {
-    if (output.kind === "lightmap") {
+    if (output.kind === "lightmap" && output.engine === "traced") {
+      const { bakeTraced } = await import("./traced.ts");
+      const traced = await bakeTraced(nodes, { size: output.size, light: output.light, noise: output.noise, passes: output.passes, channel });
+      warnings.push(...traced.warnings);
+      made.push({ kind: "lightmap", asset: traced.key });
+    } else if (output.kind === "lightmap") {
       const key = await bakeLight(nodes, { size: output.size, samples: output.samples, light: output.light, bounces: output.bounces, probesPerMetre: output.probesPerMetre, channel });
       made.push({ kind: "lightmap", asset: key });
     } else if (output.kind === "complete") {
       const key = await bakeLight(nodes, { size: output.size, samples: output.samples, light: "all", bounces: output.bounces, probesPerMetre: output.probesPerMetre, channel });
       const light = await lightMapTexture(key, channel);
       // The surface's colour times the light it received, plus what it gives off: the "Baked" look, written down.
-      const pixels = await renderAtlas(bakeMeshes(nodes, channel), output.size, channel, () => diffuseColor.rgb.mul(texture(light, uv(channel - 1)).rgb).add(materialEmissive));
+      const pixels = await renderAtlas(bakeMeshes(nodes, channel), output.size, channel, () => diffuseColor.rgb.mul(texture(light, uv(channel - 1)).rgb).div(Math.PI).add(materialEmissive));
       const asset = await addAsset("complete.png", "image/png", await encodeAtlas(pixels, output.size, { srgb: true, dilate: 8 }));
       extra.completeMap = asset;
       made.push({ kind: "complete", asset });
@@ -120,7 +128,7 @@ export async function runRecipe(ids: Id[], which: string | BakeRecipe, hooks: Re
       model.set(`node:${id}/bake`, bake as never);
     }
   });
-  return { recipe: recipe.id, objects: nodes.map((id) => model.doc.nodes[id]?.name ?? id), made, unwrapped, ms: Math.round(performance.now() - started) };
+  return { recipe: recipe.id, objects: nodes.map((id) => model.doc.nodes[id]?.name ?? id), made, unwrapped, ...(warnings.length && { warnings }), ms: Math.round(performance.now() - started) };
 }
 
 /** A copy of a recipe kept in the scene under a new id and name, to be changed: Duplicate in the Bake window. */

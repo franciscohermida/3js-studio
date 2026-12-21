@@ -4,6 +4,7 @@
 // Notes: docs/renderers/three-gpu-pathtracer.md.
 import { PhysicalCamera } from "three-gpu-pathtracer";
 import { FSRUpscaler, OIDNDenoiser, WebGPUPathTracer } from "three-gpu-pathtracer/webgpu";
+import { autoexposure } from "./exposure.ts";
 import { type BufferGeometry, Color, DataUtils, FloatType, HalfFloatType, type Material, Mesh, type MeshPhysicalMaterial, NeutralToneMapping, NoToneMapping, type RectAreaLight, type ToneMapping, type PerspectiveCamera, RenderTarget, type Scene } from "three";
 import { GenerateMeshBVHWorker } from "three-mesh-bvh/worker";
 import { WebGPURenderer } from "three/webgpu";
@@ -121,6 +122,8 @@ function followCamera(copy: PhysicalCamera, source: PerspectiveCamera) {
 /** As makeTracer, keeping its three.js renderer within reach: `renderer.toneMapping` applies to the image. */
 export function makeGpuPathTracer(canvas: HTMLCanvasElement, input: TraceInput, options: TraceOptions): Tracer & { renderer: WebGPURenderer } {
   const renderer = new WebGPURenderer({ canvas, antialias: false, trackTimestamp: true });
+  // WebGPU only: no silent WebGL 2 fallback (as @3js-studio/viewport webgpuRenderer).
+  (renderer as unknown as { _getFallback: unknown })._getFallback = null;
   renderer.toneMapping = NoToneMapping;
   renderer.setPixelRatio(1);
   renderer.setSize(options.width, options.height, false);
@@ -226,8 +229,29 @@ export function makeGpuPathTracer(canvas: HTMLCanvasElement, input: TraceInput, 
       if (!denoiser) {
         // three-gpu-pathtracer's OIDNDenoiser asks for 0.6's initUNetFromURL(url, { device }, options), which oidn-webgpu
         // 0.7.1 deprecates: it is handed loadDenoiser in that shape. (The wrapper's tileExecute still warns until it moves.)
-        const [{ loadDenoiser }, weights] = await Promise.all([import("oidn-webgpu"), import("@meimu/mutracer/oidn/weights/rt_hdr_alb_nrm.tza?url")]);
-        const initUNetFromURL = (url: string, { device }: { device: GPUDevice }, options: { aux?: boolean; hdr?: boolean }) => loadDenoiser(url, { device, ...options });
+        // The network it runs is wrapped, to give each pass OIDN's exposure, which it doesn't (exposure.ts).
+        const [{ loadDenoiser }, weights] = await Promise.all([import("oidn-webgpu"), options.denoiseWeights ? { default: options.denoiseWeights } : import("@meimu/mutracer/oidn/weights/rt_hdr_alb_nrm.tza?url")]);
+        const initUNetFromURL = async (url: string, { device }: { device: GPUDevice }, network: { aux?: boolean; hdr?: boolean }) => {
+          const unet = await loadDenoiser(url, { device, ...network });
+          type Pass = Parameters<typeof unet.tileExecute>[0];
+          return {
+            dispose: () => unet.dispose(),
+            tileExecute(pass: Pass) {
+              let stopped = false;
+              let stop: (() => void) | null = null;
+              const { data, width, height } = pass.color as unknown as { data: GPUTexture; width: number; height: number };
+              void autoexposure(device, data, width, height)
+                .then((inputScale) => {
+                  if (!stopped) stop = unet.tileExecute({ ...pass, inputScale } as Pass);
+                })
+                .catch((error: unknown) => (problem = errorText(error)));
+              return () => {
+                stopped = true;
+                stop?.();
+              };
+            },
+          };
+        };
         denoiser = new OIDNDenoiser({ initUNetFromURL: initUNetFromURL as never, auxWeightsUrl: weights.default });
         denoiser.addEventListener("error", (e) => (problem = errorText((e as unknown as { error: unknown }).error)));
       }
@@ -241,11 +265,21 @@ export function makeGpuPathTracer(canvas: HTMLCanvasElement, input: TraceInput, 
     finished = false;
   };
   const captures: ((image: TraceImage | null) => void)[] = [];
+  /**
+   * How often light scatters on in fog after its first time: the bounces where any of the scene's fogs asks for it
+   * (`userData.fogVolume.scatterGI`), else none. One number for the whole scene, as the tracer has it.
+   */
+  const fogBounces = () => {
+    let on = false;
+    input.scene.traverse((o) => void (on ||= (o.userData.fogVolume as { scatterGI?: boolean } | undefined)?.scatterGI === true));
+    return on ? Math.max(1, Math.min(64, Math.round(options.bounces ?? 8))) : 0;
+  };
 
   const loop = () => {
     if (disposed) return;
     frame = requestAnimationFrame(loop);
     if (!ready || !tracer) return;
+    if (sceneDirty || refresh) tracer.maxFogBounces = fogBounces();
     if (sceneDirty) {
       sceneDirty = false;
       refresh = false;
@@ -300,6 +334,8 @@ export function makeGpuPathTracer(canvas: HTMLCanvasElement, input: TraceInput, 
     if (Number.isFinite(limit())) tracer.maxSamples = limit();
     // Render Setup's bounces (Max Depth): left unset it traced its own 15, whatever the scene said (2026-12-05).
     if (options.bounces !== undefined) tracer.maxBounces = Math.max(1, Math.min(64, Math.round(options.bounces))) + BOUNCE_OFFSET;
+    // Scattering in fog is counted apart, and the tracer's own default is one, whatever the bounces: a fog's Scatter GI says.
+    tracer.maxFogBounces = fogBounces();
     if (denoise) await applyDenoise();
     // A render that runs to its end: no low-resolution preview or fade from it, which a quick render's last image still showed.
     if (options.measuring || !options.editing) {

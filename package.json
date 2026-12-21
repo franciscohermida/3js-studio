@@ -14,6 +14,8 @@
     "type-check": "pnpm -r --parallel run type-check"
   },
   "devDependencies": {
+    "@vue/content-mapper": "catalog:",
+    "tsrs": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",
     "vite-plus": "catalog:"

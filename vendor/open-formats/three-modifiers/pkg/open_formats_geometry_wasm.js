@@ -328,6 +328,93 @@ export class Evaluated {
 if (Symbol.dispose) Evaluated.prototype[Symbol.dispose] = Evaluated.prototype.free;
 
 /**
+ * Operands of a Boolean taken as one, for one kernel call where there would be one each
+ * (2026-12-20: 33 vents cut one after another took 0.5 to 5 s, in one Boolean 84 to 167 ms). Each is placed as it is
+ * added, and only while its box meets none of the others', so the group is pieces apart, which the kernel takes
+ * without its self-intersection scan. Each operand keeps its polygons' materials, smoothing and maps.
+ */
+export class OperandGroup {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        OperandGroupFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_operandgroup_free(ptr, 0);
+    }
+    /**
+     * Adds `operand` placed by `matrix` (as `withOperand` takes it) when its box meets none of the group's; false, and
+     * the group as it was, when it meets one.
+     * @param {PolyMesh} operand
+     * @param {Float32Array} matrix
+     * @returns {boolean}
+     */
+    add(operand, matrix) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            _assertClass(operand, PolyMesh);
+            const ptr0 = passArrayF32ToWasm0(matrix, wasm.__wbindgen_export);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.operandgroup_add(retptr, this.__wbg_ptr, operand.__wbg_ptr, ptr0, len0);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return r0 !== 0;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * How many operands the group holds.
+     * @returns {number}
+     */
+    get count() {
+        const ret = wasm.operandgroup_count(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    constructor() {
+        const ret = wasm.operandgroup_new();
+        this.__wbg_ptr = ret;
+        OperandGroupFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * The operands, in turn, whose box misses `base`'s: a cut that removes nothing there, a piece added apart. A miss
+     * inside the base's box is not told apart within a group.
+     * @param {PolyMesh} base
+     * @returns {Uint32Array}
+     */
+    outside(base) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            _assertClass(base, PolyMesh);
+            wasm.operandgroup_outside(retptr, this.__wbg_ptr, base.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayU32FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export2(r0, r1 * 4, 4);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * The group as one mesh, already placed: give it to `withOperand` or `withOperandSeam` with the identity matrix.
+     * @returns {PolyMesh}
+     */
+    toMesh() {
+        const ret = wasm.operandgroup_toMesh(this.__wbg_ptr);
+        return PolyMesh.__wrap(ret);
+    }
+}
+if (Symbol.dispose) OperandGroup.prototype[Symbol.dispose] = OperandGroup.prototype.free;
+
+/**
  * What [`PolyMesh::edit`] made: the new mesh, the level the operation worked at and what is
  * selected there (usually what Max leaves selected: the polygons an Extrude made, the edges a
  * Cap closed), and whether the operation is checked against 3ds Max's own result.
@@ -710,6 +797,40 @@ export class PolyMesh {
                 wasm.__wbindgen_export2(r0, r1 * 1, 1);
             }
             return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * What to say about a Boolean step from this mesh to `result` that did nothing useful, though it didn't fail: a cut
+     * that removes nothing, an added piece that touches nothing, an intersection that leaves nothing. `undefined` when
+     * the step did what it should. The operand may be in its own space: only its pieces are counted.
+     * @param {string} operation
+     * @param {PolyMesh} operand
+     * @param {PolyMesh} result
+     * @returns {string | undefined}
+     */
+    operandNote(operation, operand, result) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            const ptr0 = passStringToWasm0(operation, wasm.__wbindgen_export, wasm.__wbindgen_export3);
+            const len0 = WASM_VECTOR_LEN;
+            _assertClass(operand, PolyMesh);
+            _assertClass(result, PolyMesh);
+            wasm.polymesh_operandNote(retptr, this.__wbg_ptr, ptr0, len0, operand.__wbg_ptr, result.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+            if (r3) {
+                throw takeObject(r2);
+            }
+            let v2;
+            if (r0 !== 0) {
+                v2 = getStringFromWasm0(r0, r1);
+                wasm.__wbindgen_export2(r0, r1 * 1, 1);
+            }
+            return v2;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
         }
@@ -1668,6 +1789,9 @@ const ConformTargetsFinalization = (typeof FinalizationRegistry === 'undefined')
 const EvaluatedFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_evaluated_free(ptr, 1));
+const OperandGroupFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_operandgroup_free(ptr, 1));
 const PolyEditFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_polyedit_free(ptr, 1));

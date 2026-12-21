@@ -67,7 +67,7 @@ async function bake() {
   try {
     const r = await runRecipe([...selected.value], recipe.value.id, recipeHooks());
     const what = r.made.map((m) => (m.material ? `the material ${m.material}` : m.kind === "occlusion" && m.target === "vertices" ? "occlusion per vertex" : KINDS[m.kind].toLowerCase())).join(", ");
-    result.value = `Baked ${what} for ${r.objects.length === 1 ? r.objects[0] : `${r.objects.length} objects`} in ${(r.ms / 1000).toFixed(1)} s${r.unwrapped ? ", unwrapped together on channel " + recipe.value.channel + " first" : ""}.`;
+    result.value = `Baked ${what} for ${r.objects.length === 1 ? r.objects[0] : `${r.objects.length} objects`} in ${(r.ms / 1000).toFixed(1)} s${r.unwrapped ? ", unwrapped together on channel " + recipe.value.channel + " first" : ""}.${r.warnings?.length ? ` ${r.warnings.join(" ")}` : ""}`;
   } catch (error) {
     problem.value = error instanceof Error ? error.message : String(error);
   }
@@ -111,11 +111,12 @@ const progress = computed(() => (baking.value ? Math.round((100 * baking.value.s
           <input class="h-6 w-full rounded-[3px] border border-rule bg-sunken px-1.5" :value="recipe.name" @change="rename(($event.target as HTMLInputElement).value)" />
         </label>
         <div v-for="(o, k) in recipe.outputs" :key="k" class="space-y-1">
-          <div class="font-medium">{{ KINDS[o.kind] }}<span v-if="o.kind === 'occlusion'" class="text-muted">, {{ o.target === "texture" ? "in a texture" : "per vertex" }}</span><span v-if="o.kind === 'lightmap'" class="text-muted">, {{ o.light === "all" ? "all light" : "bounced light" }}</span></div>
+          <div class="font-medium">{{ KINDS[o.kind] }}<span v-if="o.kind === 'occlusion'" class="text-muted">, {{ o.target === "texture" ? "in a texture" : "per vertex" }}</span><span v-if="o.kind === 'lightmap'" class="text-muted">, {{ o.light === "all" ? "all light" : "bounced light" }}{{ o.engine === "traced" ? ", path traced" : "" }}</span></div>
           <template v-if="builtIn">
             <p class="text-faint">
               <template v-if="'size' in o && o.size">{{ o.size }} × {{ o.size }}</template>
-              <template v-if="'samples' in o">, {{ o.samples }} samples</template>
+              <template v-if="o.kind === 'lightmap' && o.engine === 'traced'">, until within {{ Math.round((o.noise ?? 0.1) * 100) }}% noise, then denoised</template>
+              <template v-else-if="'samples' in o">, {{ o.samples }} samples</template>
               <template v-if="o.kind === 'occlusion'">{{ o.target === "texture" ? ", " : "" }}{{ o.rays }} rays, {{ o.distance }} m</template>
               <template v-if="o.kind === 'material'">: {{ o.elements.join(", ") }}{{ o.apply ? ", given to the objects" : "" }}</template>
             </p>
@@ -134,7 +135,18 @@ const progress = computed(() => (baking.value ? Math.round((100 * baking.value.s
                 <option value="all">All light</option>
               </select>
             </label>
-            <label v-if="'samples' in o" class="grid grid-cols-[minmax(0,5.5rem)_minmax(0,1fr)] items-center gap-x-2">
+            <label v-if="o.kind === 'lightmap'" class="grid grid-cols-[minmax(0,5.5rem)_minmax(0,1fr)] items-center gap-x-2">
+              <span class="text-muted">Baker</span>
+              <select class="h-6 w-full rounded-[3px] border border-rule bg-sunken px-1.5" :value="o.engine ?? 'preview'" @change="change(k, { engine: ($event.target as HTMLSelectElement).value } as never)">
+                <option value="preview">Preview (seconds, approximate)</option>
+                <option value="traced">Path traced (boa-ray)</option>
+              </select>
+            </label>
+            <label v-if="o.kind === 'lightmap' && o.engine === 'traced'" class="grid grid-cols-[minmax(0,5.5rem)_minmax(0,1fr)] items-center gap-x-2" title="How clean each part is before denoising, as a share of its own light. Lower takes longer.">
+              <span class="text-muted">Noise (%)</span>
+              <input type="number" min="1" max="100" class="h-6 w-full rounded-[3px] border border-rule bg-sunken px-1.5" :value="Math.round((o.noise ?? 0.1) * 100)" @change="change(k, { noise: Math.min(100, Math.max(1, Number(($event.target as HTMLInputElement).value) || 10)) / 100 } as never)" />
+            </label>
+            <label v-if="'samples' in o && !(o.kind === 'lightmap' && o.engine === 'traced')" class="grid grid-cols-[minmax(0,5.5rem)_minmax(0,1fr)] items-center gap-x-2">
               <span class="text-muted">Samples</span>
               <input type="number" min="1" max="256" class="h-6 w-full rounded-[3px] border border-rule bg-sunken px-1.5" :value="o.samples" @change="change(k, { samples: Math.round(Number(($event.target as HTMLInputElement).value)) } as never)" />
             </label>
@@ -178,9 +190,10 @@ const progress = computed(() => (baking.value ? Math.round((100 * baking.value.s
           :disabled="!objects.length || !!baking"
           @click="bake"
         >
-          {{ baking ? `Baking… ${progress}%` : "Bake" }}
+          {{ baking ? `${baking.stage ?? "Baking"}… ${progress}%` : "Bake" }}
         </button>
         <div v-if="baking" class="h-1 overflow-hidden rounded-full bg-sunken"><div class="h-full bg-accent" :style="{ width: `${progress}%` }" /></div>
+        <button v-if="baking?.cancel" type="button" class="h-6 w-full rounded-[3px] border border-rule hover:bg-hover" @click="baking.cancel()">Stop</button>
         <p v-if="result" class="text-muted">{{ result }}</p>
         <p class="text-faint">See it in a view's shading menu: Baked, Baked Light Only, Occlusion or Complete. One view baked beside one live is the comparison.</p>
       </section>

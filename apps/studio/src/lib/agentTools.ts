@@ -18,6 +18,7 @@ import { MeshBasicNodeMaterial } from "three/webgpu";
 import { MeshBVH } from "three-mesh-bvh";
 
 import { assetOf } from "./materials/assets.ts";
+import { materialsSettled } from "./settled.ts";
 import { topologyOf } from "./poly/editPoly.ts";
 import { model, nodeIdOf, sceneView, studioEnvironment, viewports } from "./studio.ts";
 import { applyLook, type BakeLook } from "./sceneView.ts";
@@ -351,10 +352,9 @@ async function drawOffscreen(camera: THREE.Camera, width: number, height: number
     const raw = (await renderer.readRenderTargetPixelsAsync(target, 0, 0, width, height)) as Uint16Array | Float32Array;
     const img = new ImageData(width, height);
     const half = raw instanceof Uint16Array;
-    // WebGPU reads rows from the top; WebGL from the bottom.
-    const fromTop = (renderer as unknown as { backend?: { isWebGPUBackend?: boolean } }).backend?.isWebGPUBackend === true;
+    // WebGPU reads rows from the top.
     for (let y = 0; y < height; y++) {
-      const row = fromTop ? y : height - 1 - y;
+      const row = y;
       for (let x = 0; x < width; x++) {
         const s = 4 * (row * width + x), d = 4 * (y * width + x);
         for (let c = 0; c < 3; c++) {
@@ -494,6 +494,7 @@ async function look(a: Record<string, unknown>) {
   const lighting = a.lighting === "studio" ? "studio" : "scene";
   const background = typeof a.background === "string" ? a.background : shading === "mask" || shading === "depth" || shading === "parts" ? "#000000" : lighting === "studio" ? "#d4d0ca" : DEFAULT_BACKGROUND;
   const bakeLook = (["baked", "bakedLight", "occlusion", "complete"] as const).find((l) => l === a.bake) ?? null;
+  const unready = materialsUnready(await materialsSettled(10_000));
   const drawn = await drawOffscreen(camera, width, height, shading, only, background, lighting, bakeLook);
   const image = imageStats(drawn, shading);
   const canvas = new OffscreenCanvas(reference && ref?.mode === "side" ? width * 2 : width, height);
@@ -594,8 +595,15 @@ async function look(a: Record<string, unknown>) {
   const caption: Record<string, unknown> = { view: token, size: [width, height], shading, ...note, image: image.stats, ...(image.warning && { warning: image.warning }) };
   // The view's height is in the scene's units: through metres to millimetres.
   if (note.ortho) caption.pixelsPerMm = mm(height / ((note.viewHeight as number) * metresPerUnit(model.doc) * 1000));
+  if (unready) caption.warning = `${unready} Look again in a moment.${typeof caption.warning === "string" ? ` ${caption.warning}` : ""}`;
   if (mode) caption.reference = mode === "edges" ? "edges: reference magenta, model cyan, both white" : mode;
   return { content: [{ type: "text" as const, text: JSON.stringify(caption) }, { type: "image" as const, mimeType: "image/png", data }] };
+}
+
+/** What a picture taken now lacks, said; empty when the materials are whole. */
+export function materialsUnready({ images, compiling, arriving = [] }: { images: number; compiling: number; arriving?: string[] }): string {
+  const parts = [...arriving, images && `${images} ${images === 1 ? "image hasn't" : "images haven't"} loaded`, compiling && `${compiling} ${compiling === 1 ? "material is" : "materials are"} still compiling`].filter(Boolean);
+  return parts.length ? `${parts.join(" and ")}: those surfaces may be blank, or as they were, here.` : "";
 }
 
 /**
@@ -729,15 +737,47 @@ function trianglesInMax(mesh: THREE.Mesh): Float32Array {
   return out;
 }
 
-/** The volume a node's drawn surfaces enclose, in the scene's units cubed (signed sums over the triangles; meaningful when closed). */
-function volumeOf(ref: string): number {
-  let v = 0;
-  for (const mesh of meshesOf(ref)) {
-    const t = trianglesInMax(mesh);
-    for (let k = 0; k + 8 < t.length; k += 9)
-      v += (t[k]! * (t[k + 4]! * t[k + 8]! - t[k + 5]! * t[k + 7]!) - t[k + 1]! * (t[k + 3]! * t[k + 8]! - t[k + 5]! * t[k + 6]!) + t[k + 2]! * (t[k + 3]! * t[k + 7]! - t[k + 4]! * t[k + 6]!)) / 6;
+/**
+ * A mesh's corners in the world, as a flat list of 3 numbers each (three.js's axes: the turn to Max's is a rotation, so
+ * it changes no sign, area or volume), and its triangles' corner indices into it.
+ */
+function worldCorners(mesh: THREE.Mesh): { at: Float64Array; corners: ArrayLike<number>; triangles: number } {
+  const g = mesh.geometry, pos = g.getAttribute("position"), e = mesh.matrixWorld.elements;
+  const at = new Float64Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    at[3 * i] = e[0]! * x + e[4]! * y + e[8]! * z + e[12]!;
+    at[3 * i + 1] = e[1]! * x + e[5]! * y + e[9]! * z + e[13]!;
+    at[3 * i + 2] = e[2]! * x + e[6]! * y + e[10]! * z + e[14]!;
   }
-  return Math.abs(v);
+  // Unindexed: corner k is vertex k.
+  let corners: ArrayLike<number>;
+  if (g.index) corners = g.index.array;
+  else {
+    const own = new Uint32Array(pos.count);
+    for (let k = 0; k < own.length; k++) own[k] = k;
+    corners = own;
+  }
+  return { at, corners, triangles: Math.floor((g.index ? g.index.count : pos.count) / 3) };
+}
+
+/**
+ * The volume a mesh encloses, in the scene's units cubed, signed: negative when its faces face in (a mirrored node's
+ * winding counted as drawn, front faces flipped). Meaningful when closed.
+ */
+function signedVolume(mesh: THREE.Mesh): number {
+  const { at, corners, triangles } = worldCorners(mesh);
+  let v = 0;
+  for (let f = 0; f < triangles; f++) {
+    const a = 3 * corners[3 * f]!, b = 3 * corners[3 * f + 1]!, c = 3 * corners[3 * f + 2]!;
+    v += at[a]! * (at[b + 1]! * at[c + 2]! - at[b + 2]! * at[c + 1]!) - at[a + 1]! * (at[b]! * at[c + 2]! - at[b + 2]! * at[c]!) + at[a + 2]! * (at[b]! * at[c + 1]! - at[b + 1]! * at[c]!);
+  }
+  return (mesh.matrixWorld.determinant() < 0 ? -v : v) / 6;
+}
+
+/** The volume a node's drawn surfaces enclose, in the scene's units cubed: signed, negative for a surface facing in. */
+function volumeOf(ref: string): number {
+  return meshesOf(ref).reduce((v, mesh) => v + signedVolume(mesh), 0);
 }
 
 /** Where a plane across one of Max's axes cuts the objects: outlines in the plane's other two axes, joined end to end. */
@@ -797,10 +837,25 @@ function section(refs: string[], axis: "x" | "y" | "z", at: number) {
   return { axis, at, axes: ["xyz"[u], "xyz"[w]], outlines: lines };
 }
 
+const triangleCount = (g: THREE.BufferGeometry) => (g.index ? g.index.count : g.getAttribute("position").count) / 3;
+
 /**
- * A geometry's bounds tree, made once and kept on it (three-mesh-bvh's `boundsTree`): the other side of a gap needs one
- * too, or every one of its triangles is tested against the first.
+ * A drawn geometry as gaps read it: its positions (shared) and a copy of its index, without its material groups, made once and kept,
+ * with a bounds tree of one root. three-mesh-bvh (0.10.1) measures toward the other tree with a box left over from its
+ * last query when a root of the first is a single leaf, as each material group of a box is (two triangles): a box 5 mm off
+ * a sphere read 0.505 after a query on the sphere (reported upstream: gkjohnson/three-mesh-bvh#1055; drop this copy once fixed).
  */
+const gapGeometries = new WeakMap<THREE.BufferGeometry, THREE.BufferGeometry>();
+function gapGeometry(geometry: THREE.BufferGeometry): THREE.BufferGeometry {
+  const kept = gapGeometries.get(geometry);
+  if (kept) return kept;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", geometry.getAttribute("position"));
+  // Its own index: building a tree reorders the index in place, and the drawn geometry's own tree (the views') reads it.
+  if (geometry.index) g.setIndex(geometry.index.clone());
+  gapGeometries.set(geometry, g);
+  return g;
+}
 function boundsTreeOf(geometry: THREE.BufferGeometry): MeshBVH {
   const g = geometry as THREE.BufferGeometry & { boundsTree?: MeshBVH };
   return (g.boundsTree ??= new MeshBVH(geometry));
@@ -815,17 +870,23 @@ function closestGap(aRef: string, bRef: string) {
   let best: { distance: number; a: Vec3; b: Vec3 } | null = null;
   for (const ma of meshesOf(aRef))
     for (const mb of meshesOf(bRef)) {
-      const bvh = boundsTreeOf(ma.geometry);
-      boundsTreeOf(mb.geometry);
-      const toA = new THREE.Matrix4().copy(ma.matrixWorld).invert().multiply(mb.matrixWorld);
-      if (bvh.intersectsGeometry(mb.geometry, toA)) return { between: [aRef, bRef], distance: 0, note: "crossing: the surfaces pass through each other" };
-      const ta = { point: new THREE.Vector3(), distance: 0, faceIndex: 0 } as never, tb = { point: new THREE.Vector3(), distance: 0, faceIndex: 0 } as never;
+      // The one with more triangles leads. The other has a tree too, or every one of its triangles is tested against the
+      // first; unless it has ten or fewer (a tree's leaf, as the fault above wants avoided), when it is read whole.
+      const swap = triangleCount(mb.geometry) > triangleCount(ma.geometry);
+      const [m1, m2] = swap ? [mb, ma] : [ma, mb];
+      const g1 = gapGeometry(m1.geometry), g2 = gapGeometry(m2.geometry);
+      const bvh = boundsTreeOf(g1);
+      if (triangleCount(g2) > 10) boundsTreeOf(g2);
+      const to1 = new THREE.Matrix4().copy(m1.matrixWorld).invert().multiply(m2.matrixWorld);
+      if (bvh.intersectsGeometry(g2, to1)) return { between: [aRef, bRef], distance: 0, note: "crossing: the surfaces pass through each other" };
+      const t1 = { point: new THREE.Vector3(), distance: 0, faceIndex: 0 } as never, t2 = { point: new THREE.Vector3(), distance: 0, faceIndex: 0 } as never;
       // Stops at the first contact closer than a micron of the scene: touching is the answer, wherever it is.
-      const hit = bvh.closestPointToGeometry(mb.geometry, toA, ta, tb, 1e-6) as { distance: number } | null;
+      const hit = bvh.closestPointToGeometry(g2, to1, t1, t2, 1e-6) as { distance: number } | null;
       if (!hit) continue;
-      const pa = (ta as { point: THREE.Vector3 }).point.clone().applyMatrix4(ma.matrixWorld);
+      const p1 = (t1 as { point: THREE.Vector3 }).point.clone().applyMatrix4(m1.matrixWorld);
       // The other geometry's point comes back in its own frame.
-      const pb = (tb as { point: THREE.Vector3 }).point.clone().applyMatrix4(mb.matrixWorld);
+      const p2 = (t2 as { point: THREE.Vector3 }).point.clone().applyMatrix4(m2.matrixWorld);
+      const [pa, pb] = swap ? [p2, p1] : [p1, p2];
       const distance = pa.distanceTo(pb);
       if (!best || distance < best.distance) best = { distance, a: mmv(inMax(pa)), b: mmv(inMax(pb)) };
     }
@@ -908,99 +969,375 @@ function measure(a: Record<string, unknown>) {
   return out;
 }
 
+/** What one mesh's check found: counts, up to six places of each, and the numbers of its shape. */
+interface MeshFacts {
+  triangles: number;
+  openEdges: number;
+  nonManifoldEdges: number;
+  flippedEdges: number;
+  touchingEdges: number;
+  degenerate: number;
+  slivers: number;
+  sliversOnBends: number;
+  insideOut: number;
+  /** No open, unbalanced or flipped edge. */
+  closed: boolean;
+  /** Closed with a negative volume: every face faces in. */
+  facingIn: boolean;
+  volume: number;
+  pieces: number;
+  /** V − E + F, a vertex counted once on each piece it is on, and an edge where two solids touch once on each. */
+  euler: number;
+  samples: Record<string, Vec3[]>;
+}
+
 /**
- * What is broken in an object's drawn surface: open edges, edges three faces share, empty triangles, and slivers on a
- * bend. A sliver on a flat face is how a fan fills a rounded cap and harmless; one whose long side runs along a bend
- * (another face at an angle across it) is what a Boolean leaves, and smooth shading streaks across it.
+ * Each mesh's check, kept for one step (`checkingOneStep`), by its geometry, its attributes' versions and its place:
+ * strict reads the same objects before and after its undo, and the report again, and the check of a 90,000-triangle
+ * object took half a second each time.
+ */
+let stepChecks: Map<THREE.BufferGeometry, { key: unknown[]; facts: MeshFacts }> | null = null;
+let stepDepth = 0;
+export async function checkingOneStep<T>(run: () => Promise<T>): Promise<T> {
+  if (stepDepth++ === 0) stepChecks = new Map();
+  try {
+    return await run();
+  } finally {
+    if (--stepDepth === 0) stepChecks = null;
+  }
+}
+
+function meshFacts(mesh: THREE.Mesh): MeshFacts {
+  const g = mesh.geometry, pos = g.getAttribute("position"), normal = g.getAttribute("normal");
+  // An interleaved attribute's changes count on its buffer.
+  const version = (a: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | undefined) => (a && "isInterleavedBufferAttribute" in a ? a.data.version : a?.version);
+  const key: unknown[] = [pos, version(pos), g.index, g.index?.version, normal, version(normal), ...mesh.matrixWorld.elements];
+  const kept = stepChecks?.get(g);
+  if (kept && kept.key.every((v, k) => v === key[k])) return kept.facts;
+  const facts = checkMesh(mesh);
+  stepChecks?.set(g, { key, facts });
+  return facts;
+}
+
+/**
+ * One pass over a mesh, in the world, on typed arrays: vertices welded by position, each edge counted by the direction
+ * its faces run it, faces joined into pieces, and the signed volume. An edge two faces run the opposite ways is whole; one
+ * face is a hole; two that run it the same way are faces wound against each other; two each way is two solids touching
+ * along it (a Boolean's result where two parts meet at an edge: welding by position joins what the engine kept apart),
+ * not a fault; any other count is non-manifold.
+ */
+function checkMesh(mesh: THREE.Mesh): MeshFacts {
+  const { at, corners, triangles } = worldCorners(mesh);
+  const n = at.length / 3;
+  const samples: Record<string, Vec3[]> = { openEdges: [], nonManifoldEdges: [], flippedEdges: [], degenerate: [], sliversOnBends: [], insideOut: [] };
+  const sample = (kind: string, x: number, y: number, z: number) => {
+    const s = samples[kind]!;
+    if (s.length < 6) s.push(mmv(fromWorld([x, y, z])));
+  };
+
+  // Welded by position (to 0.01 mm): a surface split for its normals or UVs counts as one. The rounded coordinates are
+  // the keys of an open-addressed table, not strings.
+  let size = 16;
+  while (size < 2 * n) size <<= 1;
+  const mask = size - 1;
+  const slots = new Int32Array(size).fill(-1);
+  const rounded = new Float64Array(3 * n);
+  const firstOf = new Int32Array(n);
+  const weld = new Int32Array(n);
+  let welded = 0;
+  for (let i = 0; i < n; i++) {
+    const x = Math.round(at[3 * i]! * 1e5), y = Math.round(at[3 * i + 1]! * 1e5), z = Math.round(at[3 * i + 2]! * 1e5);
+    let h = (Math.imul(x | 0, 73856093) ^ Math.imul(y | 0, 19349663) ^ Math.imul(z | 0, 83492791)) & mask;
+    for (;;) {
+      const w = slots[h]!;
+      if (w === -1) {
+        slots[h] = welded;
+        rounded[3 * welded] = x;
+        rounded[3 * welded + 1] = y;
+        rounded[3 * welded + 2] = z;
+        firstOf[welded] = i;
+        weld[i] = welded++;
+        break;
+      }
+      if (rounded[3 * w] === x && rounded[3 * w + 1] === y && rounded[3 * w + 2] === z) {
+        weld[i] = w;
+        break;
+      }
+      h = (h + 1) & mask;
+    }
+  }
+
+  // Inside out: a triangle wound against its own normals (glTF's front is counter-clockwise). The views shade it by the
+  // normals and draw it, so it passes for right; a path tracer sees its back and a single-sided material renders black
+  // (a tree's bark: 93,048 of 93,110 triangles). The normals in the world, once a vertex.
+  const normalAttr = mesh.geometry.getAttribute("normal");
+  const mirrored = mesh.matrixWorld.determinant() < 0;
+  let normals: Float64Array | null = null;
+  if (normalAttr) {
+    const m = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld).elements;
+    normals = new Float64Array(3 * n);
+    for (let i = 0; i < n; i++) {
+      const x = normalAttr.getX(i), y = normalAttr.getY(i), z = normalAttr.getZ(i);
+      const nx = m[0]! * x + m[3]! * y + m[6]! * z, ny = m[1]! * x + m[4]! * y + m[7]! * z, nz = m[2]! * x + m[5]! * y + m[8]! * z;
+      const l = Math.hypot(nx, ny, nz) || 1;
+      normals[3 * i] = nx / l;
+      normals[3 * i + 1] = ny / l;
+      normals[3 * i + 2] = nz / l;
+    }
+  }
+
+  // Edges by their two welded vertices, in another open-addressed table: how many faces run it each way, and the
+  // first two faces.
+  let edgeSize = 16;
+  while (edgeSize < 4 * triangles) edgeSize <<= 1;
+  const edgeMask = edgeSize - 1;
+  const lo = new Int32Array(edgeSize).fill(-1), hi = new Int32Array(edgeSize);
+  const forward = new Uint16Array(edgeSize), backward = new Uint16Array(edgeSize);
+  const face0 = new Int32Array(edgeSize), face1 = new Int32Array(edgeSize);
+  const edge = (i: number, j: number, f: number): number => {
+    const a = i < j ? i : j, b = i < j ? j : i;
+    let h = (Math.imul(a, 0x9e3779b1) ^ Math.imul(b, 0x85ebca77)) & edgeMask;
+    while (lo[h] !== -1 && (lo[h] !== a || hi[h] !== b)) h = (h + 1) & edgeMask;
+    if (lo[h] === -1) {
+      lo[h] = a;
+      hi[h] = b;
+      face0[h] = f;
+      face1[h] = -1;
+    } else if (face1[h] === -1) face1[h] = f;
+    if (i < j) forward[h] = forward[h]! + 1;
+    else backward[h] = backward[h]! + 1;
+    return h;
+  };
+
+  const faceNormals = new Float32Array(3 * triangles);
+  // The edge along a sliver's long side, by its slot; -1 for none.
+  const sliverEdge = new Int32Array(triangles).fill(-1);
+  const counted = new Uint8Array(triangles);
+  let volume = 0, totalArea = 0, insideOut = 0, degenerate = 0, faces = 0;
+  for (let f = 0; f < triangles; f++) {
+    const ia = corners[3 * f]!, ib = corners[3 * f + 1]!, ic = corners[3 * f + 2]!;
+    const ax = at[3 * ia]!, ay = at[3 * ia + 1]!, az = at[3 * ia + 2]!;
+    const bx = at[3 * ib]!, by = at[3 * ib + 1]!, bz = at[3 * ib + 2]!;
+    const cx = at[3 * ic]!, cy = at[3 * ic + 1]!, cz = at[3 * ic + 2]!;
+    volume += ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx);
+    const ux = bx - ax, uy = by - ay, uz = bz - az, vx = cx - ax, vy = cy - ay, vz = cz - az;
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const twice = Math.hypot(nx, ny, nz), area = twice / 2;
+    totalArea += area;
+    if (normals && area >= 1e-12) {
+      const sx = normals[3 * ia]! + normals[3 * ib]! + normals[3 * ic]!, sy = normals[3 * ia + 1]! + normals[3 * ib + 1]! + normals[3 * ic + 1]!, sz = normals[3 * ia + 2]! + normals[3 * ib + 2]! + normals[3 * ic + 2]!;
+      if ((nx * sx + ny * sy + nz * sz < 0) !== mirrored) {
+        insideOut++;
+        sample("insideOut", ax, ay, az);
+      }
+    }
+    if (area < 1e-12) {
+      degenerate++;
+      sample("degenerate", ax, ay, az);
+      continue;
+    }
+    faceNormals[3 * f] = nx / twice;
+    faceNormals[3 * f + 1] = ny / twice;
+    faceNormals[3 * f + 2] = nz / twice;
+    const va = weld[ia]!, vb = weld[ib]!, vc = weld[ic]!;
+    if (va === vb || vb === vc || va === vc) continue;
+    counted[f] = 1;
+    faces++;
+    const ab = edge(va, vb, f), bc = edge(vb, vc, f), ca = edge(vc, va, f);
+    // A sliver: its height over its longest side under a fiftieth of that side (an angle under about 1°).
+    const lab = Math.hypot(ux, uy, uz), lbc = Math.hypot(cx - bx, cy - by, cz - bz), lca = Math.hypot(vx, vy, vz);
+    let longest = lab, slot = ab;
+    if (lbc > longest) (longest = lbc), (slot = bc);
+    if (lca > longest) (longest = lca), (slot = ca);
+    if (twice / longest < longest / 50 && longest > 0.001) sliverEdge[f] = slot;
+  }
+
+  // Faces joined across whole edges (and across broken ones, which belong to one surface): not where two solids touch.
+  const parent = new Int32Array(triangles);
+  for (let f = 0; f < triangles; f++) parent[f] = f;
+  const root = (f: number) => {
+    while (parent[f] !== f) f = parent[f] = parent[parent[f]!]!;
+    return f;
+  };
+  const middle = (h: number, kind: string) => {
+    const a = 3 * firstOf[lo[h]!]!, b = 3 * firstOf[hi[h]!]!;
+    sample(kind, (at[a]! + at[b]!) / 2, (at[a + 1]! + at[b + 1]!) / 2, (at[a + 2]! + at[b + 2]!) / 2);
+  };
+  let openEdges = 0, nonManifoldEdges = 0, flippedEdges = 0, touchingEdges = 0, edges = 0;
+  for (let h = 0; h < edgeSize; h++) {
+    if (lo[h] === -1) continue;
+    const ways = forward[h]! + backward[h]!;
+    edges += ways / 2;
+    if (ways === 1) {
+      openEdges++;
+      middle(h, "openEdges");
+      continue;
+    }
+    if (forward[h] === backward[h] && ways > 2) {
+      touchingEdges++;
+      continue;
+    }
+    if (forward[h] !== backward[h]) {
+      if (ways === 2) (flippedEdges++, middle(h, "flippedEdges"));
+      else (nonManifoldEdges++, middle(h, "nonManifoldEdges"));
+    }
+    const a = root(face0[h]!), b = root(face1[h]!);
+    if (a !== b) parent[a] = b;
+  }
+
+  let slivers = 0, sliversOnBends = 0;
+  const bend = Math.cos(THREE.MathUtils.degToRad(1));
+  for (let f = 0; f < triangles; f++) {
+    const h = sliverEdge[f]!;
+    if (h < 0) continue;
+    slivers++;
+    const other = face0[h] === f ? face1[h]! : face0[h]!;
+    if (other >= 0 && faceNormals[3 * f]! * faceNormals[3 * other]! + faceNormals[3 * f + 1]! * faceNormals[3 * other + 1]! + faceNormals[3 * f + 2]! * faceNormals[3 * other + 2]! < bend) {
+      sliversOnBends++;
+      middle(h, "sliversOnBends");
+    }
+  }
+
+  // Pieces, and each vertex once on each piece it is on (two solids touching at a corner share it).
+  let pieces = 0, vertices = 0;
+  const pieceOf = new Int32Array(welded).fill(-1);
+  const alsoOn = new Set<number>();
+  for (let f = 0; f < triangles; f++) {
+    if (!counted[f]) continue;
+    const r = root(f);
+    if (r === f) pieces++;
+    for (let c = 0; c < 3; c++) {
+      const v = weld[corners[3 * f + c]!]!;
+      if (pieceOf[v] === -1) (pieceOf[v] = r, vertices++);
+      else if (pieceOf[v] !== r && !alsoOn.has(v * triangles + r)) (alsoOn.add(v * triangles + r), vertices++);
+    }
+  }
+  const closed = openEdges === 0 && nonManifoldEdges === 0 && flippedEdges === 0;
+  volume = (mirrored ? -volume : volume) / 6;
+  return {
+    triangles,
+    openEdges,
+    nonManifoldEdges,
+    flippedEdges,
+    touchingEdges,
+    degenerate,
+    slivers,
+    sliversOnBends,
+    insideOut,
+    closed,
+    // Below a millionth of what its area could hold, a volume is a flat surface's rounding, not a direction.
+    facingIn: closed && faces > 0 && volume < -1e-6 * totalArea ** 1.5,
+    volume,
+    pieces,
+    euler: vertices - edges + faces,
+    samples,
+  };
+}
+
+/**
+ * What is broken in an object's drawn surface: open edges, edges faces share unevenly (three, or two wound the same way),
+ * empty triangles, triangles against their normals, a closed surface facing in throughout, and slivers on a bend. A sliver
+ * on a flat face is how a fan fills a rounded cap and harmless; one whose long side runs along a bend (another face at an
+ * angle across it) is what a Boolean leaves, and smooth shading streaks across it. With them, the object's pieces and
+ * (closed) its genus, its handles or holes through it.
  */
 function meshCheck(refs: string[]) {
   return refs.map((r) => {
-    const counts = { triangles: 0, openEdges: 0, nonManifoldEdges: 0, degenerate: 0, slivers: 0, sliversOnBends: 0, insideOut: 0 };
-    const samples: Record<string, Vec3[]> = { openEdges: [], nonManifoldEdges: [], degenerate: [], sliversOnBends: [], insideOut: [] };
-    const sample = (kind: string, p: THREE.Vector3) => samples[kind]!.length < 6 && samples[kind]!.push(mmv([p.x, p.y, p.z]));
-    for (const mesh of meshesOf(r)) {
-      const t = trianglesInMax(mesh);
-      // Inside out: a triangle wound against its own normals (glTF's front is counter-clockwise). The views shade it by
-      // the normals and draw it, so it passes for right; a path tracer sees its back and a single-sided material renders
-      // black (a tree's bark: 93,048 of 93,110 triangles).
-      const normalAttr = mesh.geometry.getAttribute("normal");
-      const index = mesh.geometry.index;
-      const toWorld = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld);
-      const mirrored = mesh.matrixWorld.determinant() < 0;
-      const cornerNormal = (c: number) => new THREE.Vector3().fromBufferAttribute(normalAttr, index ? index.getX(c) : c).applyMatrix3(toWorld).normalize();
-      // Welded by position (to 0.01 mm): a surface split for its normals or UVs counts as one.
-      const ids = new Map<string, number>();
-      const id = (k: number) => {
-        const key = `${Math.round(t[k]! * 1e5)},${Math.round(t[k + 1]! * 1e5)},${Math.round(t[k + 2]! * 1e5)}`;
-        let n = ids.get(key);
-        if (n === undefined) ids.set(key, (n = ids.size));
-        return n;
-      };
-      const p = (k: number) => new THREE.Vector3(t[k], t[k + 1], t[k + 2]);
-      const edges = new Map<string, { faces: number[]; at: THREE.Vector3 }>();
-      const normals: THREE.Vector3[] = [];
-      const longSide: (string | null)[] = [];
-      for (let k = 0, f = 0; k < t.length; k += 9, f++) {
-        counts.triangles++;
-        const corners = [p(k), p(k + 3), p(k + 6)] as const;
-        const cross = new THREE.Vector3().crossVectors(corners[1].clone().sub(corners[0]), corners[2].clone().sub(corners[0]));
-        const area = cross.length() / 2;
-        normals.push(cross.normalize());
-        longSide.push(null);
-        if (normalAttr && area >= 1e-12) {
-          // The vertex normals in Max's axes, as the corners are.
-          const n = [0, 1, 2].map((c) => new THREE.Vector3(...inMax(cornerNormal(f * 3 + c)))).reduce((sum, v) => sum.add(v), new THREE.Vector3());
-          if ((cross.dot(n) < 0) !== mirrored) {
-            counts.insideOut++;
-            sample("insideOut", corners[0]);
-          }
-        }
-        if (area < 1e-12) {
-          counts.degenerate++;
-          sample("degenerate", corners[0]);
-          continue;
-        }
-        const v = [id(k), id(k + 3), id(k + 6)];
-        if (v[0] === v[1] || v[1] === v[2] || v[0] === v[2]) continue;
-        let longest = 0;
-        for (let e = 0; e < 3; e++) {
-          const a = corners[e]!, b = corners[(e + 1) % 3]!;
-          const i = v[e]!, j = v[(e + 1) % 3]!;
-          const key = i < j ? `${i},${j}` : `${j},${i}`;
-          const known = edges.get(key);
-          if (known) known.faces.push(f);
-          else edges.set(key, { faces: [f], at: a.clone().add(b).multiplyScalar(0.5) });
-          const length = a.distanceTo(b);
-          // A sliver: its height over its longest side under a fiftieth of that side (an angle under about 1°).
-          if (length > longest) {
-            longest = length;
-            longSide[f] = (2 * area) / length < length / 50 && length > 0.001 ? key : null;
-          }
-        }
-      }
-      for (const e of edges.values()) {
-        if (e.faces.length === 1) {
-          counts.openEdges++;
-          sample("openEdges", e.at);
-        } else if (e.faces.length > 2) {
-          counts.nonManifoldEdges++;
-          sample("nonManifoldEdges", e.at);
-        }
-      }
-      longSide.forEach((key, f) => {
-        if (!key) return;
-        counts.slivers++;
-        const e = edges.get(key)!;
-        const other = e.faces.find((g) => g !== f);
-        if (other !== undefined && normals[f]!.angleTo(normals[other]!) > THREE.MathUtils.degToRad(1)) {
-          counts.sliversOnBends++;
-          sample("sliversOnBends", e.at);
-        }
-      });
+    const counts = { triangles: 0, openEdges: 0, nonManifoldEdges: 0, flippedEdges: 0, touchingEdges: 0, degenerate: 0, slivers: 0, sliversOnBends: 0, insideOut: 0 };
+    const samples: Record<string, Vec3[]> = {};
+    const meshes = meshesOf(r);
+    let closed = meshes.length > 0, volume = 0, pieces = 0, genus = 0, facingIn = 0;
+    for (const mesh of meshes) {
+      const m = meshFacts(mesh);
+      for (const k of Object.keys(counts) as (keyof typeof counts)[]) counts[k] += m[k];
+      for (const [k, v] of Object.entries(m.samples)) for (const p of v) if ((samples[k] ??= []).length < 6) samples[k]!.push(p);
+      closed &&= m.closed;
+      volume += m.volume;
+      pieces += m.pieces;
+      genus += (2 * m.pieces - m.euler) / 2;
+      if (m.facingIn) facingIn += m.triangles;
     }
+    const notes: string[] = [];
+    if (facingIn) notes.push(`inside out throughout: closed with a negative volume (${+volume.toPrecision(4)}), so all ${facingIn} triangles face in and render black: flip its faces`);
+    if (counts.touchingEdges) notes.push(`${counts.touchingEdges} ${counts.touchingEdges === 1 ? "edge" : "edges"} where two solids touch along an edge (two faces each way, as a Boolean leaves parts meeting there): not a fault`);
     const where = Object.fromEntries(Object.entries(samples).filter(([, v]) => v.length));
-    return { node: nodeOf(r).name, ...counts, ...(Object.keys(where).length && { where }) };
+    return {
+      node: nodeOf(r).name,
+      ...counts,
+      closed,
+      ...(facingIn && { facingIn }),
+      volume: +volume.toPrecision(6),
+      pieces,
+      ...(closed && { genus: genus + 0 }),
+      ...(notes.length && { notes }),
+      ...(Object.keys(where).length && { where }),
+    };
   });
+}
+
+/** How far apart two boxes are (0 where they meet or overlap). */
+function boxGap(a: THREE.Box3, b: THREE.Box3): number {
+  let s = 0;
+  for (const k of ["x", "y", "z"] as const) {
+    const d = Math.max(0, a.min[k] - b.max[k], b.min[k] - a.max[k]);
+    s += d * d;
+  }
+  return Math.sqrt(s);
+}
+
+/** Within this share of the smaller one's size, two objects that don't touch almost do. */
+const ALMOST = 0.02;
+/** At most this many pairs measured a step, and for no more than this long: a large scene stays fast. */
+const ALMOST_PAIRS = 16;
+const ALMOST_MS = 300;
+
+/**
+ * Objects a step left almost touching something shown: for each it touched, the neighbours whose boxes come within 2%
+ * of the smaller one's size, measured by `closestGap`; a gap above a hair (a ten-thousandth of that size) and under the
+ * 2% is said, as a handle left floating off its mug is. Crossing or touching isn't.
+ */
+export function almostTouching(ids: readonly string[], limit = 12): { between: [string, string]; gap: number; at: [Vec3, Vec3]; note: string }[] {
+  const started = performance.now();
+  const shown = shownSurfaces();
+  const boxes = new Map<string, THREE.Box3>();
+  const boxOf = (id: string) => {
+    let box = boxes.get(id);
+    if (!box) {
+      box = new THREE.Box3();
+      // The geometry's own box turned into the world: a little larger than the surface, which only lets more through.
+      for (const m of ownMeshes(id)) box.union(new THREE.Box3().setFromObject(m));
+      boxes.set(id, box);
+    }
+    return box;
+  };
+  const sizeOf = (box: THREE.Box3) => Math.max(box.max.x - box.min.x, box.max.y - box.min.y, box.max.z - box.min.z);
+  const pairs: { a: string; b: string; gap: number; within: number }[] = [];
+  const seen = new Set<string>();
+  for (const a of ids.filter((id) => shown.includes(id)).slice(0, limit)) {
+    const boxA = boxOf(a);
+    if (boxA.isEmpty()) continue;
+    for (const b of shown) {
+      const pair = a < b ? `${a} ${b}` : `${b} ${a}`;
+      if (b === a || seen.has(pair)) continue;
+      const boxB = boxOf(b);
+      if (boxB.isEmpty()) continue;
+      const within = ALMOST * Math.min(sizeOf(boxA), sizeOf(boxB));
+      const gap = boxGap(boxA, boxB);
+      if (gap > within) continue;
+      seen.add(pair);
+      pairs.push({ a, b, gap, within });
+    }
+  }
+  const units = unitsOf(model.doc);
+  const out: ReturnType<typeof almostTouching> = [];
+  for (const { a, b, within } of pairs.sort((p, q) => p.gap - q.gap).slice(0, ALMOST_PAIRS)) {
+    if (performance.now() - started > ALMOST_MS) break;
+    const gap = closestGap(a, b) as { distance: number; at?: [Vec3, Vec3] } | null;
+    if (!gap?.at || gap.distance <= within / 200 || gap.distance >= within) continue;
+    const names: [string, string] = [model.doc.nodes[a]!.name, model.doc.nodes[b]!.name];
+    out.push({ between: names, gap: gap.distance, at: gap.at, note: `almost touch (gap ${gap.distance} ${units})` });
+  }
+  return out;
 }
 
 /**
@@ -1031,26 +1368,34 @@ export function geometryReport(ids: readonly string[], limit = 12): { objects: u
   const checkOf = (id: string) => checks.get(id) ?? checks.set(id, meshCheck([id])[0]!).get(id)!;
   const faulty = (id: string) => {
     const c = checkOf(id);
-    return c.openEdges + c.nonManifoldEdges + c.degenerate + c.insideOut + c.sliversOnBends > 0;
+    return c.openEdges + c.nonManifoldEdges + c.flippedEdges + c.degenerate + c.insideOut + (c.facingIn ?? 0) + c.sliversOnBends > 0;
   };
   const listed = drawn.length > limit ? [...drawn.filter(faulty), ...drawn.filter((id) => !faulty(id))] : drawn;
   const objects = [...empty, ...failed, ...listed.slice(0, limit).map((id) => {
     const check = checkOf(id);
     const { size } = maxBox(boundsOf([id]));
-    const problems = Object.fromEntries((["openEdges", "nonManifoldEdges", "degenerate", "insideOut", "sliversOnBends"] as const).filter((k) => check[k] > 0).map((k) => [k, check[k]]));
-    const closed = check.openEdges === 0 && check.nonManifoldEdges === 0;
+    const problems = Object.fromEntries((["openEdges", "nonManifoldEdges", "flippedEdges", "degenerate", "insideOut", "facingIn", "sliversOnBends"] as const).filter((k) => (check[k] ?? 0) > 0).map((k) => [k, check[k]]));
+    // Closed: no hole, no edge three faces share, no two faces wound against each other. Two solids touching along an
+    // edge (two faces each way) are closed: a valid Boolean result, which welding by position used to read non-manifold.
+    const closed = check.closed;
     // How much its problems matter, in a word (in testing, an agent couldn't tell harmless from not): `broken` for
-    // holes or non-manifold edges, `renders-black` for triangles inside out (a path tracer shows their back),
-    // `cosmetic` for empty triangles and slivers on bends (shading streaks at most).
+    // holes, non-manifold edges or faces wound against their neighbours, `renders-black` for triangles inside out or a
+    // closed surface facing in throughout (a path tracer shows their back), `cosmetic` for empty triangles and slivers on
+    // bends (shading streaks at most).
     // A Plane is open by what it is: its open edges aren't a fault.
     const plane = (() => {
       const node = doc.nodes[id];
       const base = node?.object ? doc.objects[node.object]?.base : undefined;
       return base?.kind === "primitive" && base.type === "plane";
     })();
-    const severity = check.nonManifoldEdges > 0 || (!closed && !plane) ? "broken" : check.insideOut > 0 ? "renders-black" : check.degenerate + check.sliversOnBends > 0 ? "cosmetic" : undefined;
+    const severity = check.nonManifoldEdges + check.flippedEdges > 0 || (!closed && !plane) ? "broken" : check.insideOut + (check.facingIn ?? 0) > 0 ? "renders-black" : check.degenerate + check.sliversOnBends > 0 ? "cosmetic" : undefined;
+    // Pieces and genus only when they say something: one piece with no hole through it is what most objects are.
+    const shape = check.pieces !== 1 || (check.genus ?? 0) !== 0 ? { pieces: check.pieces, ...(check.genus !== undefined && { genus: check.genus }) } : {};
+    const stack = withErrors(id);
+    // The check's notes (inside out throughout, solids touching along an edge) beside the stack's.
+    const notes = [...(check.notes ?? []), ...(stack.notes ?? [])];
     // A volume only means something for a closed surface.
-    return { node: check.node, size, triangles: check.triangles, closed, ...(closed && { volume: +volumeOf(id).toPrecision(6) }), ...(Object.keys(problems).length && { problems, severity }), ...(severity === "broken" && (check as { where?: unknown }).where ? { where: (check as { where?: unknown }).where } : {}), ...withErrors(id) };
+    return { node: check.node, size, triangles: check.triangles, closed, ...(closed && { volume: check.volume }), ...shape, ...(Object.keys(problems).length && { problems, severity }), ...(severity === "broken" && check.where ? { where: check.where } : {}), ...stack, ...(notes.length && { notes }) };
   })];
   return { objects, ...(drawn.length > limit && { more: drawn.length - limit }) };
 }
@@ -1086,9 +1431,10 @@ function stackErrors(id: string, depth = 0): string[] {
         if (!failed) continue;
         const folds = stackNotes(operand.id).filter((n) => /inside out/i.test(n));
         try {
-          const check = meshCheck([operand.id])[0] as { insideOut?: number; openEdges?: number; nonManifoldEdges?: number } | undefined;
-          if (folds.length || check?.insideOut) out.push(`operand ${name} is inside out${check?.insideOut ? ` (${check.insideOut} triangles)` : ""}, which a Boolean can't read: fix it before the cut${folds.length ? `; ${folds.join("; ")}` : ""}`);
-          else if (check && (check.openEdges || check.nonManifoldEdges)) out.push(`operand ${name} isn't closed (${check.openEdges ?? 0} open, ${check.nonManifoldEdges ?? 0} non-manifold edges), which a Boolean can't read`);
+          const check = meshCheck([operand.id])[0];
+          const inverted = (check?.insideOut ?? 0) + (check?.facingIn ?? 0);
+          if (folds.length || inverted) out.push(`operand ${name} is inside out${inverted ? ` (${inverted} triangles)` : ""}, which a Boolean can't read: fix it before the cut${folds.length ? `; ${folds.join("; ")}` : ""}`);
+          else if (check?.triangles && !check.closed) out.push(`operand ${name} isn't closed (${check.openEdges} open, ${check.nonManifoldEdges} non-manifold, ${check.flippedEdges} wound against their neighbours), which a Boolean can't read`);
         } catch {
           // An operand that draws nothing here: its own errors above say why.
         }
@@ -1096,16 +1442,23 @@ function stackErrors(id: string, depth = 0): string[] {
     }
   return out;
 }
-/** What the engine notes about a modifier that worked (a Chamfer whose amount folds the surface, as Max's does). */
+/**
+ * What the engine notes about a modifier that worked (a Chamfer whose amount folds the surface, as Max's does), and each
+ * Boolean operand it applied that did nothing useful, named by the operand ("boolean: operand X: the cut misses the part:
+ * it removes nothing"): a cutter that missed left the part as it was, and the report read as a step that worked.
+ */
 function stackNotes(id: string): string[] {
   const object = model.doc.nodes[id]?.object;
   const stack = object ? sceneView.stackOf(object) : null;
   if (!stack) return [];
   const out: string[] = [];
   for (let k = 0; k < stack.modifiers.length; k++) {
+    const type = stack.modifiers[k]?.modifier.type ?? k;
+    // An operand's note stands beside another's failure: each operand is applied, or passed over, on its own.
+    for (const n of sceneView.operandNotes(object!, k)) out.push(`${type}: operand ${model.doc.nodes[n.id]?.name ?? n.id}: ${n.note}`);
     if (stack.error(k)) continue;
     const note = stack.note(k);
-    if (note) out.push(`${stack.modifiers[k]?.modifier.type ?? k}: ${note}`);
+    if (note) out.push(`${type}: ${note}`);
   }
   return out;
 }
@@ -1646,7 +1999,7 @@ export function agentTools(): AgentTool[] {
     {
       name: "measure",
       description:
-        "Sizes to four decimals, Max's axes (Z up), in the scene's units (its answer says which): each object's drawn box (`nodes`; none named: everything shown) (min, max, size, centre) and triangles; `section` { axis: x | y | z, at, nodes? }: where that plane cuts the objects, as outlines in the plane's other two axes (a profile to compare with a drawing); `gap` [a, b]: the closest the two objects' surfaces come and where (0: touching or crossing).",
+        "Sizes to four decimals, Max's axes (Z up), in the scene's units (its answer says which): each object's drawn box (`nodes`; none named: everything shown) (min, max, size, centre), triangles and volume (signed: negative where the surface faces in; meaningful when closed); `section` { axis: x | y | z, at, nodes? }: where that plane cuts the objects, as outlines in the plane's other two axes (a profile to compare with a drawing); `gap` [a, b]: the closest the two objects' surfaces come and where (0: touching or crossing).",
       inputSchema: { type: "object", properties: { nodes: { type: "array", items: { type: "string" } }, section: { type: "object" }, gap: { type: "array", items: { type: "string" } } } },
       readOnly: true,
       execute: wrap(measure),
@@ -1654,7 +2007,7 @@ export function agentTools(): AgentTool[] {
     {
       name: "mesh_check",
       description:
-        "What is broken in objects' drawn surfaces, after their stacks: open edges (holes, where a closed part should have none), edges three or more faces share, empty triangles, triangles wound inside out against their own normals (they look right in the views and render black in a path tracer when single-sided), and slivers (counted; those whose long side runs along a bend, as a Boolean leaves them, listed), each with up to six places in the world (Max's axes).",
+        "What is broken in objects' drawn surfaces, after their stacks: open edges (holes, where a closed part should have none), edges three or more faces share unevenly (`nonManifoldEdges`), edges whose two faces are wound the same way (`flippedEdges`: a face wound against its neighbours), empty triangles, triangles wound inside out against their own normals (they look right in the views and render black in a path tracer when single-sided), a closed surface facing in throughout (`facingIn`, its volume negative, said in `notes`), and slivers (counted; those whose long side runs along a bend, as a Boolean leaves them, listed), each with up to six places in the world (Max's axes). Also `closed`, the signed `volume`, `pieces` (parts joined by no edge) and, closed, `genus` (holes through it: a mug 1, a box 0). An edge two solids touch along (two faces each way, as a Boolean leaves parts meeting at an edge) is counted in `touchingEdges` and noted, not a fault.",
       inputSchema: { type: "object", properties: { nodes: { type: "array", items: { type: "string" }, description: "The objects to check; none: everything shown." } } },
       readOnly: true,
       execute: wrap((a) => meshCheck(Array.isArray(a.nodes) && a.nodes.length ? (a.nodes as string[]) : shownSurfaces())),

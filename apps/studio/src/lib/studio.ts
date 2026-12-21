@@ -10,6 +10,7 @@ import { type KeyModifier, maxKeymap } from "@3js-studio/behaviour";
 import { Actions, bindKeys, SceneModel, Selection } from "@3js-studio/editor";
 import { emptyDocument, isPickable, metresPerUnit, pickTarget, subtree, type Transform, baseObjectOf } from "@3js-studio/scene";
 import {
+  inCompileTurn,
   LAYER,
   REGION_SHAPES,
   type RegionDraw,
@@ -54,6 +55,7 @@ import { registerViewSwitches } from "./lightLister.ts";
 import { registerTargets } from "./targets.ts";
 import { registerUvEditor } from "./uvEditor.ts";
 import { registerBaking } from "./bake/light.ts";
+import { initPlugins } from "./plugins/plugins.ts";
 import { registerRecipes } from "./bake/recipes.ts";
 import { registerGrids } from "./grids.ts";
 import type { SceneNode as DocNode } from "@3js-studio/scene";
@@ -87,8 +89,11 @@ import { onVertexBaked } from "./vertexBakes.ts";
 import { attributesRead, materialFor, onTextureFailed, onTextureReady, syncMaterials } from "./materials/build.ts";
 import { compileMaterialsAhead } from "@3js-studio/materials";
 import { forgetMaps, linkMaps, onMapLinked } from "./projectFolder.ts";
+import { onVolumeRead } from "./volumes/fileVolume.ts";
 import { registerMaterialActions } from "./materials/editor.ts";
 import { applyLook, SceneView } from "./sceneView.ts";
+import { cookOffPage } from "./cookOffPage.ts";
+import { stillArriving } from "./settled.ts";
 import { graphColour, graphDisplay } from "./graphState.ts";
 import { cancelPicking, pickingTarget } from "./picking.ts";
 import { registerTools } from "./tools.ts";
@@ -143,6 +148,11 @@ export const maxIndexOf = (id: string): number | null =>
 export const model = new SceneModel();
 /** Bumped on every document change, for the panels to read it again. */
 export const docVersion = ref(0);
+/**
+ * Bumped when the scene itself changed: not when another frame is shown, whose animated values come from the tracks.
+ * What is saved goes by this.
+ */
+export const editVersion = ref(0);
 /** Bumped when what the Scene Explorer lists may have changed: not for a move or a setting. */
 export const treeVersion = ref(0);
 /** Bumped when undo or redo becomes possible or not. */
@@ -227,6 +237,31 @@ export const sceneView = new SceneView(() => model.doc, {
     viewports.value?.requestRender();
   },
   editPreview: () => editPreview.value,
+  // The open's cook in a worker: a heavy scene's modifiers held the page for seconds as it opened.
+  cookOffPage: (objects, land) => cookOffPage(objects, land),
+  // What lands from it is compiled for the views before it shows: the frame drawing many new objects at once built all
+  // their materials in it. compileAsync collects what it compiles at once, as it is called: the object is shown and left
+  // uncullable only for that call.
+  // The renderer compiles one thing at a time (@3js-studio/viewport inCompileTurn): the object is shown when its turn comes.
+  prepareDrawn: (drawn) => {
+    const v = viewports.value;
+    const camera = v?.views[0]?.camera;
+    if (!v || !camera) return Promise.resolve();
+    return inCompileTurn(v.renderer, (compile) => {
+      const was: [THREE.Object3D, boolean, boolean][] = [];
+      drawn.traverse((o) => {
+        was.push([o, o.visible, o.frustumCulled]);
+        o.visible = true;
+        o.frustumCulled = false;
+      });
+      const compiled = compile(drawn, camera, v.scene);
+      for (const [o, visible, culled] of was) {
+        o.visible = visible;
+        o.frustumCulled = culled;
+      }
+      return compiled;
+    }).then(() => undefined);
+  },
   hostMaterialFor: (node) => hostMaterialFor(node),
   materialFor: (node) => {
     if (!node.material) return null;
@@ -274,6 +309,14 @@ export const sceneView = new SceneView(() => model.doc, {
   },
 });
 content.add(sceneView.root);
+// What an export, a render or a picture waits for before reading the whole scene: the file being read, and what the open's
+// cook hasn't handed to the views yet.
+stillArriving(() => (loading.value ? "the scene file is still being read" : ""));
+stillArriving(() => {
+  const { objects, preparing } = sceneView.arriving();
+  const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  return [objects && plural(objects, "object is still being cooked", "objects are still being cooked"), preparing && plural(preparing, "object's materials are being prepared for the views", "objects' materials are being prepared for the views")].filter(Boolean).join(", ");
+});
 
 /**
  * The editor's parts as one object (docs/embedding.md): code written from now on takes them from here rather than
@@ -318,6 +361,7 @@ model.onChange((changes, cause) => {
       attachGizmo();
     });
   docVersion.value++;
+  if (cause !== "animate") editVersion.value++;
   const placing = changes.length > 0 && cause !== "load" && changes.every((c) => /\/(transform|params)(\/|$)|^scene\/animation/.test(c.path));
   if (!placing) treeVersion.value++;
   // A move changes no light's settings; a light's own move shows in its preview, which follows its group. A Sun's does:
@@ -1038,7 +1082,7 @@ actions.register("edit.clone", requestClone);
 actions.register("edit.copyObjects", () => (subObject.value ? actions.run("poly.chamfer") : void import("./clipboard.ts").then((c) => c.copyObjects([...selection.items]))));
 actions.register("edit.pasteObjects", () => void import("./clipboard.ts").then((c) => c.pasteObjects()));
 actions.register("tool.link", startLinking);
-actions.register("hierarchy.unlink", unlinkSelection);
+actions.register("hierarchy.unlink", () => unlinkSelection());
 // Insert, as Max's: Affect Pivot Only on and off, from any panel (the Hierarchy panel shows it on). With Select, Move
 // comes on with it, as the panel's button does, so the pivot's gizmo shows; Move, Rotate or Scale stay as they are.
 actions.register("pivot.affectPivotOnly", () => {
@@ -1148,32 +1192,38 @@ actions.register(
   }),
 );
 
-// Modules that import this one register their parts now that it has loaded.
-registerSnapActions();
-initHierarchy();
-initSubObjects();
-initBooleanOperands();
-registerRenderActions();
-registerActiveShadeActions();
-registerAnimationActions();
-registerSplineActions();
-registerTargets();
-registerUvEditor();
-// After this module and bake/light.ts have both run: they import each other, and a hot update that evaluated this one
-// first reached its settings before they existed ("Cannot access showBakedLight before initialization", 2026-12-11).
+// The modules that import this one register their parts once every module has run. They and this one import each other, so
+// which runs first depends on which the page reaches first, and a part registered as this module ran could read another's
+// settings before they existed: the page then failed whole, or every tool did ("Cannot access 'timeRange'", 'mode',
+// 'showBakedLight' "before initialization", on five days). Any of them may now load first.
 queueMicrotask(() => {
+  registerSnapActions();
+  initHierarchy();
+  initSubObjects();
+  initBooleanOperands();
+  registerRenderActions();
+  registerActiveShadeActions();
+  registerAnimationActions();
+  registerSplineActions();
+  registerTargets();
+  registerUvEditor();
+  registerViewSwitches();
+  registerScripting();
+  registerGenerators();
+  registerBackToMax();
+  registerPolyActions();
+  registerPolyOps();
+  registerModes();
+  registerObjectProperties();
+  registerTools();
+  registerMaterialActions();
+  initCameraViews();
   registerBaking(bakeHook);
   registerRecipes();
   registerGrids();
+  // Last: a plugin registers into what the rest set up.
+  initPlugins();
 });
-registerViewSwitches();
-registerScripting();
-registerGenerators();
-registerBackToMax();
-registerPolyActions();
-registerPolyOps();
-registerModes();
-registerObjectProperties();
 // Picking an object for a tool (Align's target, Attach, a Boolean's operands) is a pointer tool on the
 // views while one waits: a click names the object under it; a right click or Esc stops.
 const pickTool: PointerTool = {
@@ -1190,9 +1240,6 @@ watch(pickingTarget, (pick) => {
   if (pick) v.pushTool(pickTool);
   else v.removeTool(pickTool);
 });
-registerTools();
-registerMaterialActions();
-initCameraViews();
 // A MaterialX material compiles in the background through the views' renderer, on a small probe mesh with the
 // attributes a scene's meshes carry, so a big graph doesn't freeze the views (57 of them took about a minute): they show
 // its plain twin, or the version before an edit, until it is ready, then the nodes wearing it are drawn again.
@@ -1229,6 +1276,7 @@ onTextureReady(() => {
   viewports.value?.requestRender();
 });
 onMapLinked(() => viewports.value?.requestRender());
+onVolumeRead(() => viewports.value?.requestRender());
 onTextureFailed((name) => {
   problem.value = bitmapProblem = `${name} can't be shown: its file couldn't be read as an image.`;
 });

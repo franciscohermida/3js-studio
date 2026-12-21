@@ -304,8 +304,14 @@ async function openShowcase({ model, arm }: { model: string; arm: string }): Pro
   else await openDocument(name, await response.json());
   // After the framing, or it puts the views back over the camera.
   await framed();
-  // Shown through its render camera, as its maker framed it, when it has one (a model opened from a post): tried until
-  // the views are up and the camera drawn, for up to 5 s, rather than once after a fixed wait (a review, 2026-12-09).
+  await throughRenderCamera();
+}
+
+/**
+ * Shows the scene through its render camera, as its maker framed it, when it has one (a model opened from a post): tried until
+ * the views are up and the camera drawn, for up to 5 s, rather than once after a fixed wait (a review, 2026-12-09).
+ */
+async function throughRenderCamera(): Promise<void> {
   const { showRenderCamera } = await import("./cameraViews.ts");
   for (let waited = 0; waited < 5000 && showRenderCamera() === false; waited += 200) await new Promise((r) => setTimeout(r, 200));
 }

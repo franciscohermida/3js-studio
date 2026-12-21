@@ -44,10 +44,12 @@ studio.action("render.production");
 | `studio.map(type, { name, params, maps })` | A map's id: any type of `script_reference "materials"` (Max's, V-Ray's, MaterialX's `mx_*` nodes, wired by `maps`) |
 | `studio.materials()`, `.materialOf(name)`, `.maps()` | The scene's materials and maps: settings, wired maps, the objects using a material, unused or not |
 | `studio.setMaterial(name, params, maps)`, `.setMap(…)`, `.deleteMaterial(name | "unused")` | Changes one in place (merged, checked; a map slot set to null unwires it); deletes one, or every unused one |
+| `studio.fogVolume({ densityMap })`, `node.params.densityMap = …` | A Fog Volume's Density Map (V-Ray's Density texture): a map's name or id, `{ type, params }` for a new one, or `""` for even fog. It renders Max's Noise, Smoke and Cellular through space (`coords: "World XYZ"` or `"Object XYZ"`, offsets `offsetX`…`offsetZ`), and Gradient and Gradient Ramp planar (`coords: "Planar from World XYZ"` or `"Planar from Object XYZ"`, `uOffset`, `vOffset`, `uTiling`, `vTiling`; a Gradient Ramp's `flags`, 2 to 7, each `flagNPos` 0 to 100 and `flagNColor`), with any of these wired into their colours (`studio.map("noise", { params, maps: { color2: gradient } })`); anything else renders as even fog, said in the render's warnings. Its offsets keyed (`studio.set`/`set_key` on `map:<id>/params/offsetX`) make the fog drift |
+| `studio.volumeGrid({ file, grid, density, color, anisotropy, scatterGI })` | V-Ray's Volume Grid: a volume from an OpenVDB file or `####` sequence, `density` its Density × (extinction a scene unit at the file's density 1); its box is the file's own |
 | `studio.unwrap(node, { mode })` | UVs laid out automatically (an Unwrap UVW on top, as the UV Editor's Unwrap): `"normal"` for texturing, `"lightmap"` for baking; on an object already drawn |
 | `studio.node(nameOrId)`, `.need`, `.nodes()` | Handles |
 | `studio.timeRange({ start, end, fps })` | Time Configuration |
-| `studio.renderSettings({ width, height, passes, time, rangeStart, rangeEnd, every, camera })` | Render Setup; `camera` is View to Render, by name (null for the active view) |
+| `studio.renderSettings({ width, height, passes, time, rangeStart, rangeEnd, every, camera, reflectCaustics, refractCaustics })` | Render Setup; `camera` is View to Render, by name (null for the active view); the caustics are V-Ray's GI caustics, both on by default as in 3ds Max |
 | `studio.step(label, fn)` | One undo step |
 | `studio.get(path)`, `studio.set(path, value)` | Any document path |
 | `studio.summary()` | The scene as JSON |
@@ -103,20 +105,34 @@ language; in testing it passed as many tasks in fewer calls. Both reach
 the same tab and the same tools; only what is listed changes (apps/studio/vite.config.ts).
 
 The same things as typed tools (`packages/script/src/tools.ts`): list and read the scene, make objects, place them, set
-parameters, stacks, materials with their maps, clones and arrays of them (`clone_object`), keys (modifier settings too),
+parameters, stacks, materials with their maps, a map in an object's map slot (`set_map_slot`: a Fog Volume's Density Map, by
+map name or `{ type, params }`), clones and arrays of them (`clone_object`), keys (modifier settings too),
 aim at a target, Render Setup (`set_render_settings`), and read or write any path.
 
 Every writing tool in the page (`create_object`, `add_modifier`, `boolean`, `poly_edit`, `run_script` and the rest) answers
 with a second part, `geometry`: for each object its step touched (through its node, its object, its modifiers, or a
 Boolean operand it moved), the size in Max's axes (the scene's units, as `measure`'s answer names them), the triangles, whether the surface is closed and manifold, and its
-problems (open edges, non-manifold edges, inside-out shells, slivers on bends) or that it draws nothing (`empty`). An
-agent checks a step from the answer, without a `measure` or `mesh_check`. Hidden objects, lights and cameras are left out; past 12 objects, how many more. A closed object
-carries its `volume`; one with problems a `severity`: `broken` (non-manifold, or open where it isn't a Plane), `renders-black` (triangles inside
-out, which a path tracer shows from behind) or `cosmetic` (empty triangles, slivers on bends). A setting given to a modifier turns on
+problems (open edges, non-manifold edges, faces wound against their neighbours, triangles inside out, a closed surface facing in
+throughout, slivers on bends) or that it draws nothing (`empty`). An agent checks a step from the answer, without a `measure` or
+`mesh_check`. Hidden objects, lights and cameras are left out; past 12 objects, how many more. The check counts each edge by the
+direction its faces run it: one face is a hole, two running it the same way are faces wound against each other, and two each way
+are two solids touching along an edge (a Boolean's parts meeting there), which is noted and not a fault. A closed object carries
+its `volume`, signed: negative is a surface facing in throughout, noted as inside out. `pieces` (parts no edge joins) and, closed,
+`genus` (holes through it) are given where they aren't 1 and 0, so a part a union left floating, or a hole meant to be blind,
+shows. One with problems has a `severity`: `broken` (non-manifold or wound against itself, or open where it isn't a Plane),
+`renders-black` (triangles inside out or a surface facing in, which a path tracer shows from behind) or `cosmetic` (empty
+triangles, slivers on bends). `almostTouching` lists what the step left within 2% of the smaller one's size of a shown
+neighbour without touching it (`gap` and the two closest points): a handle left floating off its mug. It looks at the nearest
+16 pairs by their boxes, for at most 0.3 s, and is never a reason to refuse. An object's `notes` also name each Boolean operand that
+was applied but did nothing useful, with the operand's name: "the cut misses the part: it removes nothing", "the added piece
+doesn't touch the rest: it stays a separate piece", "the operand doesn't overlap the part: nothing is left" (decided by volume and
+pieces, so a cutter inside the part's box that misses its shape is caught too). A note isn't a fault: the result is right, just
+likely not what was meant, and strict doesn't take the step back for one. The Boolean's panel says the same under the operand. A setting given to a modifier turns on
 the switches it hangs on (Chamfer's Min Angle Value needs Limit Effect and Min Angle, off by default as in Max), by the
 panel's own rules, in scripts and tools alike; a tool's answer lists them as `turnedOn`. With `strict: true` any
-writing tool takes its step back, and refuses it, when it leaves an object it touched open, non-manifold or empty that
-wasn't so before (a new object counts as not so before): a step on something already open, such as a Plane, passes.
+writing tool takes its step back, and refuses it, when it leaves an object it touched open, non-manifold, wound against itself,
+inside out or empty that wasn't so before (a new object counts as not so before): a step on something already open, such as a
+Plane, passes, and so does a Boolean that leaves two solids touching along an edge.
 
 **Loft** is Max's, as a modifier on its path (a spline or shape): `add_modifier` on the path with `shapes: [{ at, shape }]`,
 each shape (a spline or shape, by name) at a level along the path in percent, blended from one to the next; `scaleX`,
@@ -168,7 +184,8 @@ follows them.
   objects' drawn parts reach (to 0.1 mm), `page_errors` the page's last 50 errors and warnings (what a cook in a timer left, which
   nothing on screen shows), `page_memory` its JavaScript heap, the engine's WebAssembly memory, the graph cache and the
   heaviest objects, and `reload_page` reloads a page a hot update left half-loaded. `save_scene_file` returns the scene as a `.3js`,
-  `export_glb` as a `.glb`, `export_vrscene` the render as boa-ray takes it (the `.vrscene` and the files it names), and
+  `export_glb` as a `.glb`, `export_vrscene` the render as boa-ray takes it (the `.vrscene` and the files it names; with a folder, into the tab's project's
+  `exports/`), and
   `open_scene_file` opens a `.3js` or `.max` (`merge_scene_file` also takes a `.glb` or a `.mtlx`), each as base64 for the caller to read or
   write on disk, since a page can't open a file dialog for an agent: saving the person's scene to a file before opening
   another in their tab is two calls. A file doesn't hold the undo history, the file on disk the scene was
@@ -185,6 +202,22 @@ follows them.
   writes it when asked (`image`). Calls go to the studio tab looked at last; a header
   `x-page-tab` names another (a tab's number from `pages`, or `automated` for the newest page a browser automation
   drives), so a test never writes into the scene someone is working on.
+- **A project on this computer** (development; apps/studio/projectsPlugin.ts, src/lib/project/): `project_new` makes a project at a
+  folder's full path (its `project.json`, `scenes/`, `assets/`, `renders/`, `exports/` and an `AGENTS.md`) and puts the tab in it,
+  `project_open` opens one, `project` says which the tab is in, `project_files` lists its files by their paths in it, and
+  `project_close` leaves it. A project belongs to a tab: two tabs can each be in their own, and a reload stays in it. A file is then
+  named by its path in the project (a Volume Grid's `assets/volumes/steam.####.vdb`); the agent puts files there with the file system.
+  `create_volume_grid` makes a Volume Grid from a file by path, `set_file` sets an object's file setting by path, as Browse does in
+  the file dialog (a path in the project or a full one, marked outside), `project_files` with `sequences` (and `kind`) lists numbered
+  files as one sequence with its frames, as the dialog shows them, and `volume_grids` reads which grids an OpenVDB file holds (by
+  path, or a Volume Grid's own by `object`).
+- **A project in the published studio** (no local server; src/lib/project/browser.ts): the browser holds the project, a folder the
+  person picks in Chrome and Edge (kept between visits; after a lapse the browser asks again on a click, Reopen in the top bar) or a
+  folder in the browser's private storage in Firefox and Safari. The same tools work on it through `window.studio.tools`, and the
+  project's root is a key, `folder:<id>` or `private:<name>`, not a path. `project_new` makes one in private storage by name (a folder
+  on the computer is the person's to pick); `project_open` takes a name or root. A page can't read a full path: files come in through
+  the person (File > Add Files or Add Folder, or Add Files in Browse's dialog), exports name a project's files by their paths in it,
+  and File > Download Project takes the project out as a zip.
 - **An agent's own eye and hand** (apps/studio/src/lib/agentTools.ts). Modelling to a 2D drawing by numbers and
   renders alone, proportions drift and Booleans leave faults no one sees until later: an agent sees no viewport and
   picks no part by mouse. These tools give it both, after 3dsmax-mcp (`agent_viewport`, `inspect_mesh`,
@@ -199,9 +232,11 @@ follows them.
   projects points to its pixels and picks pixels to the surface there (object, point, normal). `measure` gives
   boxes to a tenth of a millimetre (as `object_bounds` now does), a `section` (where a plane cuts objects, as
   outlines: a profile to hold against a drawing) and a `gap` (the closest two surfaces come). `mesh_check` counts
-  open edges, edges three faces share, empty triangles, triangles wound inside out against their own normals (the
-  views draw them by the normals, so they pass; a path tracer renders a single-sided one black), and slivers, listing those along a bend (where a Boolean
-  leaves them; a chamfer's strips are such slivers too, so look where). `poly_select` and `poly_edit` pick an
+  open edges, edges faces share unevenly (three, or two wound the same way), edges two solids touch along (not a fault),
+  empty triangles, triangles wound inside out against their own normals (the
+  views draw them by the normals, so they pass; a path tracer renders a single-sided one black), a closed surface facing in
+  throughout, and slivers, listing those along a bend (where a Boolean
+  leaves them; a chamfer's strips are such slivers too, so look where), with the signed volume, the pieces and the genus. `poly_select` and `poly_edit` pick an
   Edit Poly's parts by where they are (a box of the world), which way they face, their material, an edge's angle or
   being open, then grow, shrink, loop or ring, and run one of the engine's operations on them as a step of the
   modifier; an empty pick says how many each filter kept. `look` numbers an Edit Poly's parts on the image

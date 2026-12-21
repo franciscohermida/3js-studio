@@ -54,23 +54,27 @@ import {
   setParam,
   wouldLoop,
 } from "../lib/materials/editor.ts";
-import { catalogTree, defaultsOf, materialSpecs, setting, type SettingSpec, slotsOf, specOf, outputsOf, inputsOf, materialXSettingsOf } from "@3js-studio/materials";
+import { catalogTree, defaultsOf, inUse, matchesSearch, materialSpecs, setting, type SettingSpec, slotsOf, specOf, outputsOf, inputsOf, materialXSettingsOf } from "@3js-studio/materials";
+import { dropOnSlot, hoverSlot } from "../lib/materials/mapSlots.ts";
 import { swatch } from "../lib/materials/swatch.ts";
 import { docVersion, model, selected } from "../lib/studio.ts";
+import MaterialMapList from "./MaterialMapList.vue";
 import SlateNode from "./SlateNode.vue";
 import Spinner from "./Spinner.vue";
 import WindowResize from "./WindowResize.vue";
 
 const header = useTemplateRef<HTMLElement>("header");
-const { style, startResize } = useFloatingWindow(
+const { style, startResize, raise } = useFloatingWindow(
   "slate-window",
   header,
   { x: 120, y: 70, width: 1120, height: 680 },
   { width: 640, height: 360 },
+  () => editorOpen.value,
 );
 
 /** The Material/Map Browser's tree, from the registry (catalog.ts). */
 const browserTree = catalogTree();
+const browserQuery = ref("");
 const NODE_W = 184;
 const vFocus = { mounted: (el: HTMLInputElement) => el.focus() };
 type NodeData = {
@@ -150,7 +154,7 @@ const edges = computed<Edge[]>(() =>
   ),
 );
 
-const { screenToFlowCoordinate, getSelectedEdges, getSelectedNodes, setCenter, getViewport } = useVueFlow("slate");
+const { screenToFlowCoordinate, getSelectedEdges, getSelectedNodes, setCenter, getViewport, findNode, dimensions } = useVueFlow("slate");
 
 /** Only a map's output into a slot, and never a map into itself. */
 /** A map's output into a setting's slot, a material's into a Multi/Sub-Object's, and never a wire that would loop back. */
@@ -186,7 +190,7 @@ const found = computed(() => {
       (!into || m.category === (multi ? "material" : "map")) &&
       // From a map's output: only what has a slot to take it.
       (!search.value?.from || slotsOf({ type: m.type, params: {} }).length > 0) &&
-      (!q || m.label.toLowerCase().includes(q) || m.type.toLowerCase().includes(q)),
+      matchesSearch(m, q),
   );
 });
 watch(query, () => (hit.value = 0));
@@ -231,10 +235,26 @@ function onConnectStart(p: OnConnectStartParams) {
   connected = false;
   wireFrom = p;
 }
+// A wire out of a map, or a map node, dragged over a map slot outside Slate: the slot shows it would take the map.
+useEventListener(
+  window,
+  "pointermove",
+  (e: PointerEvent) => {
+    if (wireFrom?.handleType === "source" && wireFrom.nodeId && kindOf(wireFrom.nodeId) === "map") hoverSlot({ x: e.clientX, y: e.clientY });
+  },
+  { capture: true },
+);
+function onNodeDrag({ nodes: moved, event }: NodeDragEvent) {
+  if (moved.length === 1 && kindOf(moved[0]!.id) === "map" && event && "clientX" in event) hoverSlot({ x: (event as MouseEvent).clientX, y: (event as MouseEvent).clientY });
+}
 function onConnectEnd(e?: MouseEvent | TouchEvent) {
+  hoverSlot(null);
   const from = wireFrom;
   wireFrom = null;
   if (connected || !from || !from.nodeId || !e || !("clientX" in e)) return;
+  // A map's output let go on a map slot outside Slate (a Fog Volume's Density Map): the slot takes the map, as Max's
+  // map buttons take a node's output dragged onto them.
+  if (from.handleType === "source" && kindOf(from.nodeId) === "map" && dropOnSlot({ x: e.clientX, y: e.clientY }, from.nodeId)) return;
   if ((e.target as HTMLElement | null)?.closest?.(".vue-flow__node")) return;
   const kind = kindOf(from.nodeId);
   if (!kind) return;
@@ -275,6 +295,20 @@ function onEdgeUpdateEnd({ edge }: { edge: Edge }) {
 }
 
 function onNodeDragStop({ nodes: moved, event }: NodeDragEvent) {
+  hoverSlot(null);
+  // A map node dragged out of the view and let go on a map slot (a Fog Volume's Density Map): the slot takes the map, and
+  // the node goes back where it was.
+  if (moved.length === 1 && event && "clientX" in event && kindOf(moved[0]!.id) === "map") {
+    const at = { x: (event as MouseEvent).clientX, y: (event as MouseEvent).clientY };
+    const r = view.value?.getBoundingClientRect();
+    const outside = r && (at.x < r.left || at.x > r.right || at.y < r.top || at.y > r.bottom);
+    if (outside && dropOnSlot(at, moved[0]!.id)) {
+      const was = nodes.value.find((n) => n.id === moved[0]!.id)?.position;
+      const node = findNode(moved[0]!.id);
+      if (was && node) node.position = { ...was };
+      return;
+    }
+  }
   const next = { ...positions.value };
   for (const n of moved) next[n.id] = { x: Math.round(n.position.x), y: Math.round(n.position.y) };
   positions.value = next;
@@ -353,9 +387,12 @@ slateView.centre = () => {
 };
 // What was brought in is put in sight: centred on where it was placed (known here, so nothing waits for the view to
 // draw and measure it), at the zoom the view has unless that is too far out to read it.
-watch(focusRequest, (request) => {
+// Asked as the editor opens (a map slot's click), the view isn't there yet: it waits for the view to have a size, a few
+// frames at most, or the centring was lost and the node sat at the view's edge.
+watch(focusRequest, async (request) => {
   const at = request && positions.value[request.id];
   if (!at) return;
+  for (let k = 0; k < 30 && !(dimensions.value.width > 0); k++) await new Promise(requestAnimationFrame);
   void setCenter(at.x + NODE_W / 2, at.y + 80, { zoom: Math.max(getViewport().zoom, 0.8), duration: 250 });
 });
 function onDragStart(e: DragEvent, type: string) {
@@ -403,7 +440,7 @@ const groups = computed(() => {
   const own = record.value ? inputsOf(record.value) : null;
   // Each with its own signature's kind: `add` switched to float offers numbers, not colours.
   const settings = record.value ? materialXSettingsOf(record.value, spec.value?.settings ?? []) : (spec.value?.settings ?? []);
-  for (const s of settings) if (!own || s.name === "signature" || own.has(s.name)) out.set(s.group, [...(out.get(s.group) ?? []), s]);
+  for (const s of settings) if ((!own || s.name === "signature" || own.has(s.name)) && (!record.value || inUse(record.value, s.name))) out.set(s.group, [...(out.get(s.group) ?? []), s]);
   return [...out];
 });
 const value = (s: SettingSpec) =>
@@ -438,7 +475,9 @@ const tool =
 <template>
   <section
     v-if="editorOpen"
-    class="fixed z-40 flex flex-col overflow-hidden rounded-[4px] border bg-panel shadow-[0_12px_32px_rgb(0_0_0/0.5)]"
+    @pointerdown.capture="raise"
+    @focusin="raise"
+    class="fixed flex flex-col overflow-hidden rounded-[4px] border bg-panel shadow-[0_12px_32px_rgb(0_0_0/0.5)]"
     :class="active ? 'border-sodium/60' : 'border-rule'"
     :style="style"
     aria-label="Slate Material Editor"
@@ -502,45 +541,15 @@ const tool =
         class="overflow-y-auto border-r border-rule py-2 text-[12px]"
         aria-label="Material/Map Browser"
       >
-        <!-- The registry's tree (catalog.ts), as Max's browser groups it: Materials and Maps, then General, V-Ray and
-             MaterialX, MaterialX's nodes under its own groups, folded until opened. A type's line is its tooltip. -->
-        <template v-for="top in browserTree" :key="top.name">
-          <h3 class="px-3 pt-2 pb-1 text-[11px] font-semibold text-muted" :title="top.description">{{ top.name }}</h3>
-          <template v-for="family in top.groups" :key="family.name">
-            <h4 class="px-3 pt-1 text-[10px] text-faint" :title="family.description">{{ family.name }}</h4>
-            <button
-              v-for="e in family.entries"
-              :key="e.type"
-              type="button"
-              draggable="true"
-              class="flex w-full cursor-grab items-center gap-2 px-3 py-1 text-left hover:bg-hover"
-              :title="`${e.description}\n\nDrag into the view, or double-click to add.`"
-              @dragstart="onDragStart($event, e.type)"
-              @dblclick="addInView(e.type)"
-            >
-              <span class="size-2.5 shrink-0 rounded-full" :class="e.kind === 'material' ? 'bg-sodium' : 'bg-[#6fbf8a]'" aria-hidden="true" />
-              {{ e.label }}<span v-if="e.default" class="ml-auto text-[10px] text-faint">default</span>
-            </button>
-            <details v-for="sub in family.groups" :key="sub.name" class="group/sub">
-              <summary class="cursor-pointer list-none px-3 py-1 text-[11px] text-muted hover:bg-hover" :title="sub.description">
-                <span class="inline-block w-3 text-faint group-open/sub:rotate-90" aria-hidden="true">›</span>{{ sub.name }}
-              </summary>
-              <button
-                v-for="e in sub.entries"
-                :key="e.type"
-                type="button"
-                draggable="true"
-                class="flex w-full cursor-grab items-center gap-2 py-1 pr-3 pl-6 text-left hover:bg-hover"
-                :title="`${e.description}\n\nDrag into the view, or double-click to add.`"
-                @dragstart="onDragStart($event, e.type)"
-                @dblclick="addInView(e.type)"
-              >
-                <span class="size-2.5 shrink-0 rounded-full bg-[#6fbf8a]" aria-hidden="true" />
-                {{ e.label }}
-              </button>
-            </details>
-          </template>
-        </template>
+        <!-- The registry's tree (catalog.ts), as Max's browser groups it, under Max's Search by Name; the modal browser a map
+             slot opens shows the same list (MaterialMapList.vue). -->
+        <input
+          v-model="browserQuery"
+          class="mx-2 mb-1 h-6 w-[calc(100%-1rem)] rounded-[3px] border border-rule bg-sunken px-1.5 text-[12px] outline-none focus:border-sodium/70"
+          placeholder="Search by Name…"
+          aria-label="Search by Name"
+        />
+        <MaterialMapList :tree="browserTree" :query="browserQuery" mode="slate" @drag="onDragStart" @add="addInView" />
         <h3 class="px-3 pt-4 pb-1 text-[11px] font-semibold text-muted">Scene Materials</h3>
         <p
           v-if="!Object.keys(model.doc.materials ?? {}).length"
@@ -589,6 +598,7 @@ const tool =
           @connect-end="onConnectEnd"
           @edge-update="onEdgeUpdate"
           @edge-update-end="onEdgeUpdateEnd"
+          @node-drag="onNodeDrag"
           @node-drag-stop="onNodeDragStop"
           @node-click="onNodeClick"
           @pane-click="picked = null"

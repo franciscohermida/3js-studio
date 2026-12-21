@@ -9,9 +9,10 @@
     "./data/*": "./data/*"
   },
   "scripts": {
-    "type-check": "tsc --noEmit"
+    "type-check": "tsrs --noEmit"
   },
   "devDependencies": {
+    "tsrs": "catalog:",
     "typescript": "catalog:"
   }
 }

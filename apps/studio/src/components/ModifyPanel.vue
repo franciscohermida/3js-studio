@@ -10,6 +10,7 @@ import {
   type ParameterSpec,
 } from "@open-formats/three-modifiers";
 import { computed, onUnmounted, ref, watch, watchEffect } from "vue";
+import { fogSettingShown } from "@3js-studio/scene";
 
 import {
   addModifier,
@@ -27,6 +28,7 @@ import {
   enabledOf,
   errorOf,
   noteOf,
+  operandNotesOf,
   modifierChoices,
   moveModifier,
   removeModifier,
@@ -49,6 +51,8 @@ import {
 import { model, selectedItems, viewportVersion, viewports } from "../lib/studio.ts";
 import { setSubObject, sharedGizmo, SUB_LEVELS, subObject } from "../lib/subobjects.ts";
 import { uvEditorOpen } from "../lib/uvEditor.ts";
+import { volumeGrids, volumeProblem } from "../lib/volumes/fileVolume.ts";
+import { objectPanels } from "../lib/plugins/plugins.ts";
 import { cookStats } from "../lib/generators.ts";
 import { graphEditorOpen } from "../lib/graphState.ts";
 import ParameterField from "./ParameterField.vue";
@@ -82,6 +86,30 @@ const base = computed(() => {
   return node.value && row.value?.base ? baseOf(node.value.id) : null;
 });
 const row = computed(() => rows.value[rowIndex.value] ?? null);
+/** A Fog Volume's: of its shape's sizes only those of its shape are shown. */
+const fogBase = computed(() => (base.value?.spec.type === "fogVolume" ? base.value.params : null));
+/** A Volume Grid's: why its file draws no box, and its file's grids. */
+const gridBase = computed(() => (base.value?.spec.type === "volumeGrid" ? base.value.params : null));
+const baseShown = computed(() => {
+  void stackVersion.value;
+  const b = base.value;
+  if (!b) return [];
+  const fog = fogBase.value;
+  return fog ? b.spec.parameters.filter((p) => fogSettingShown(fog, p.name)) : b.spec.parameters;
+});
+// Each reads the stack's version: a setting's change can keep the same params object, which gridBase alone wouldn't see.
+const volumeNote = computed(() => {
+  void stackVersion.value;
+  const p = gridBase.value;
+  return p && typeof p.file === "string" && p.file.trim() ? volumeProblem(p.file, typeof p.grid === "string" ? p.grid : "density") : null;
+});
+/** The grids its file holds at the frame shown, for Grid's list (from the file's header, through the resolver). */
+const fileGrids = computed(() => {
+  void stackVersion.value;
+  const p = gridBase.value;
+  return p && typeof p.file === "string" && p.file.trim() ? volumeGrids(p.file) : null;
+});
+const gridValue = computed(() => (void stackVersion.value, typeof gridBase.value?.grid === "string" && gridBase.value.grid ? gridBase.value.grid : "density"));
 const settings = computed(() => {
   void stackVersion.value;
   return node.value && row.value ? settingsOf(node.value.id, row.value) : null;
@@ -93,6 +121,11 @@ const rowNote = computed(() => {
 const rowError = computed(() => {
   void stackVersion.value;
   return node.value && row.value ? errorOf(node.value.id, row.value) : null;
+});
+/** A Boolean row's operands that were applied but did nothing useful, for its panel to note beside each. */
+const rowOperandNotes = computed(() => {
+  void stackVersion.value;
+  return node.value && row.value ? operandNotesOf(node.value.id, row.value) : [];
 });
 const enabled = (r: (typeof rows.value)[number]) => {
   void stackVersion.value;
@@ -597,7 +630,7 @@ function setSetting(name: string, value: unknown) {
         </div>
         <PolyPanel v-if="polyRow" :node="node.id" :modifier="polyRow" :error="rowError" class="mt-3" />
         <SplinePanel v-else-if="splineRow" :node="node.id" :modifier="splineRow" :error="rowError" class="mt-3" />
-        <BooleanPanel v-else-if="booleanRow" :modifier="booleanRow" :error="rowError" class="mt-3" />
+        <BooleanPanel v-else-if="booleanRow" :modifier="booleanRow" :error="rowError" :operand-notes="rowOperandNotes" class="mt-3" />
         <section v-else-if="row" class="mt-3 border-t border-rule">
           <button
             type="button"
@@ -673,15 +706,36 @@ function setSetting(name: string, value: unknown) {
               <p v-if="rowError" class="mt-3 text-danger">{{ rowError }}</p>
               <p v-else-if="rowNote" class="mt-3 text-muted">{{ rowNote[0]!.toUpperCase() + rowNote.slice(1) }}</p>
             </template>
+            <!-- A plugin's object type lays out its own settings (a simulator's sources, air and droplets). -->
+            <component :is="objectPanels.get(base.spec.type)" v-else-if="base && objectPanels.has(base.spec.type)" :node-id="node.id" />
             <div v-else-if="base" class="grid gap-1.5">
-              <ParameterField
-                v-for="p in base.spec.parameters"
-                :key="p.name"
-                :spec="p"
-                :value="base.params[p.name] ?? p.default"
-                :scale="scale"
-                @change="updateBase(node.id, p.name, $event as never)"
-              />
+              <template v-for="p in baseShown" :key="p.name">
+                <!-- A Volume Grid's Grid: the grids its file holds, from the file's header (V-Ray's Volume Grid lists its channels so). -->
+                <label v-if="gridBase && p.name === 'grid' && fileGrids && 'grids' in fileGrids" class="grid grid-cols-[minmax(0,6.5rem)_minmax(0,1fr)] items-center gap-x-2" :title="p.hint">
+                  <span class="truncate text-muted">{{ p.label }}</span>
+                  <select
+                    class="h-6 w-full min-w-0 rounded-[3px] border border-rule bg-sunken px-1.5 hover:bg-hover"
+                    :aria-label="p.label"
+                    :value="gridValue"
+                    @change="updateBase(node.id, 'grid', ($event.target as HTMLSelectElement).value as never)"
+                  >
+                    <option v-for="g in fileGrids.grids" :key="g.name" :value="g.name" :disabled="!g.density">
+                      {{ g.name }} ({{ g.valueType }}{{ g.activeVoxels !== null ? `, ${g.activeVoxels.toLocaleString()} voxels` : "" }}){{ g.density ? "" : ": not a density" }}
+                    </option>
+                    <option v-if="!fileGrids.grids.some((g) => g.name === gridValue)" :value="gridValue">{{ gridValue }} (not in this file)</option>
+                  </select>
+                </label>
+                <ParameterField
+                  v-else
+                  :spec="p"
+                  :value="base.params[p.name] ?? p.default"
+                  :scale="scale"
+                  @change="updateBase(node.id, p.name, $event as never)"
+                />
+              </template>
+              <p v-if="volumeNote" class="mt-1 text-danger">{{ volumeNote }}</p>
+              <!-- The file the time slider's frame shows (a sequence's), as V-Ray's Volume Grid names the frame it loaded. -->
+              <p v-else-if="gridBase && fileGrids && 'framePath' in fileGrids" class="mt-1 break-all text-faint">Shows {{ fileGrids.framePath }}</p>
               <pre v-if="cookStats.get(node.id)" class="mt-1 whitespace-pre-wrap font-[inherit] text-faint">{{ cookStats.get(node.id) }}</pre>
             </div>
             <div v-else-if="row.base && graphBase" class="grid gap-2">

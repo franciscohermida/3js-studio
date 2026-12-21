@@ -4,20 +4,29 @@
 // Name and Color and the Parameters of the object just made, which can be changed until another
 // is made.
 import { maxPanels } from "@3js-studio/behaviour";
-import { objectSpec } from "@3js-studio/scene";
+import { fogSettingShown, objectSpec } from "@3js-studio/scene";
 import { Box, Camera, ChevronDown, Lightbulb, Orbit, PenTool, Settings2, Wind } from "@lucide/vue";
 import { computed, onBeforeUnmount, ref } from "vue";
 
 import { autoGrid, creating, startCreating, stopCreating } from "../lib/create.ts";
+import { createEntries, objectPanels, pluginOfType } from "../lib/plugins/plugins.ts";
 import { baseOf, updateBase } from "../lib/stacks.ts";
 import { docVersion, model, selectedItems, viewportVersion, viewports } from "../lib/studio.ts";
 import ParameterField from "./ParameterField.vue";
 
 const ICONS: Record<string, unknown> = { geometry: Box, shapes: PenTool, lights: Lightbulb, cameras: Camera, helpers: Settings2, spacewarps: Wind, systems: Orbit };
-const categories = maxPanels.create.categories;
-const category = ref(categories[0]!.id);
+// Max's categories, with what plugins add listed in subcategories of their own (as tyFlow lists its own).
+const categories = computed(() =>
+  maxPanels.create.categories.map((c) => {
+    const added = createEntries.value.filter((e) => e.category === c.id).map((e) => ({ label: e.subcategory, objects: e.types }));
+    return added.length ? { ...c, subcategories: [...c.subcategories, ...added] } : c;
+  }),
+);
+const category = ref(maxPanels.create.categories[0]!.id);
 const subcategory = ref(0);
-const current = computed(() => categories.find((c) => c.id === category.value)!);
+const current = computed(() => categories.value.find((c) => c.id === category.value)!);
+/** A plugin's object type still being found is said so on its button. */
+const experimental = (type: string) => !!pluginOfType(type)?.experimental;
 const objects = computed(() => current.value.subcategories[subcategory.value]?.objects ?? []);
 
 function chooseCategory(id: string) {
@@ -98,7 +107,7 @@ function recolor(event: Event) {
             :aria-pressed="creating === type"
             @click="press(type)"
           >
-            {{ objectSpec(type)?.label ?? type }}
+            {{ objectSpec(type)?.label ?? type }}<span v-if="experimental(type)" class="sr-only"> (experimental)</span>
           </button>
         </div>
         <p v-else class="text-muted">{{ current.subcategories[subcategory]?.label }} aren't built yet.</p>
@@ -122,9 +131,13 @@ function recolor(event: Event) {
           <ChevronDown class="size-3.5 text-muted transition-transform" :class="open.parameters ? '' : '-rotate-90'" aria-hidden="true" />
           Parameters
         </button>
-        <div v-if="open.parameters" class="grid gap-1.5 px-3 pb-4">
+        <!-- A plugin's object type lays out its own settings, here as in Modify. -->
+        <div v-if="open.parameters && objectPanels.has(base.spec.type)" class="px-3 pb-4">
+          <component :is="objectPanels.get(base.spec.type)" :node-id="item.id" />
+        </div>
+        <div v-else-if="open.parameters" class="grid gap-1.5 px-3 pb-4">
           <ParameterField
-            v-for="p in base.spec.parameters"
+            v-for="p in base.spec.type === 'fogVolume' ? base.spec.parameters.filter((s) => fogSettingShown(base!.params, s.name)) : base.spec.parameters"
             :key="p.name"
             :spec="p"
             :value="base.params[p.name] ?? p.default"

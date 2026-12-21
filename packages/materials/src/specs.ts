@@ -7,6 +7,7 @@
 // (backToMax.ts, from `maxClass` and each setting's `maxProp`). A setting marked `map` has a slot a map can be
 // wired into (Max's map buttons beside a swatch or a number); a Multi/Sub-Object's slots take materials, one for each
 // material ID. A map setting whose slot has no value of its own (Mix's mask) is `kind: "slot"`.
+import { CODE_MAP_DEFAULT } from "./codeMap.ts";
 import { inputsOf, MATERIALX_MAPS } from "./materialx.ts";
 import type { Params } from "@3js-studio/scene";
 
@@ -26,6 +27,8 @@ export interface SettingSpec {
   maxProp?: string;
   /** The MAXScript property of the map in its slot, when it isn't `${maxProp ?? name}_map` or one the class names. */
   maxMap?: string;
+  /** Kept by Max elsewhere than a property of the map (a Noise's Source and offsets are its XYZ generator's): Back to Max leaves it out. */
+  notInMax?: boolean;
 }
 
 export interface MaterialSpec {
@@ -43,6 +46,36 @@ export interface MaterialSpec {
 const c = (name: string, label: string, def: string, group: string, extra: Partial<SettingSpec> = {}): SettingSpec => ({ name, label, kind: "color", default: def, group, ...extra });
 const n = (name: string, label: string, def: number, group: string, extra: Partial<SettingSpec> = {}): SettingSpec => ({ name, label, kind: "number", default: def, step: 0.05, group, ...extra });
 const slot = (name: string, label: string, group: string, extra: Partial<SettingSpec> = {}): SettingSpec => ({ name, label, kind: "slot", default: 0, map: true, group, ...extra });
+
+/**
+ * A 3D map's Coordinates (Max's XYZ generator): Source, and the offsets added before its Size divides. Max keeps them on the
+ * map's generator, not the map, so Back to Max leaves them out. `from` is a new one's Source.
+ */
+const XYZ = (from: "Explicit Map Channel" | "Object XYZ"): SettingSpec[] => [
+  { name: "coords", label: "Source", kind: "choice", choices: ["Explicit Map Channel", "Object XYZ", "World XYZ"], default: from, group: "Coordinates", notInMax: true },
+  { name: "offsetX", label: "Offset X", kind: "number", default: 0, step: 1, group: "Coordinates", notInMax: true },
+  { name: "offsetY", label: "Offset Y", kind: "number", default: 0, step: 1, group: "Coordinates", notInMax: true },
+  { name: "offsetZ", label: "Offset Z", kind: "number", default: 0, step: 1, group: "Coordinates", notInMax: true },
+];
+
+/**
+ * A 2D map's Coordinates (Max's UV generator): Mapping on the UVs or planar from the object's or the world's X and Y (Max's
+ * axes, one repeat a scene unit at Tiling 1), then Offset and Tiling about the middle as Max places a map:
+ * u' = (u − U Offset − 0.5) × U Tiling + 0.5. Planar, it repeats outside 0..1, as V-Ray's planar world mapping wraps.
+ */
+const PLANAR: SettingSpec[] = [
+  { name: "coords", label: "Mapping", kind: "choice", choices: ["Explicit Map Channel", "Planar from Object XYZ", "Planar from World XYZ"], default: "Explicit Map Channel", group: "Coordinates", notInMax: true },
+  { name: "uOffset", label: "U Offset", kind: "number", default: 0, step: 0.1, group: "Coordinates", notInMax: true },
+  { name: "vOffset", label: "V Offset", kind: "number", default: 0, step: 0.1, group: "Coordinates", notInMax: true },
+  { name: "uTiling", label: "U Tiling", kind: "number", default: 1, step: 0.1, group: "Coordinates" },
+  { name: "vTiling", label: "V Tiling", kind: "number", default: 1, step: 0.1, group: "Coordinates" },
+];
+
+/** Gradient Ramp's flags: as many as V-Ray's ramp takes on boa-ray's GPU. */
+export const RAMP_FLAGS = 7;
+const RAMP_DEFAULTS: [number, string][] = [[0, "#000000"], [50, "#808080"], [100, "#ffffff"]];
+/** Gradient Ramp's shapes, in MAXScript's order (Gradient_Type), which is V-Ray's `gradient_type`. */
+export const RAMP_TYPES = ["4 Corner", "Box", "Diagonal", "Lighting", "Linear", "Mapped", "Normal", "Pong", "Radial", "Spiral", "Sweep", "Tartan"] as const;
 
 /** Max's own maps beyond the first four, and V-Ray's: settings and slots under their MAXScript names. */
 const MORE_MAPS: MaterialSpec[] = [
@@ -139,8 +172,58 @@ const MORE_MAPS: MaterialSpec[] = [
       c("cellColor", "Cell Color", "#ffffff", "Cell Color", { map: true, maxMap: "cellmap" }),
       c("divColor1", "Division Colors #1", "#808080", "Division Colors", { map: true, maxMap: "divmap1" }),
       c("divColor2", "Division Colors #2", "#000000", "Division Colors", { map: true, maxMap: "divmap2" }),
+      { name: "type", label: "Cell Type", kind: "choice", choices: ["Circular", "Chips"], default: "Circular", group: "Cell Characteristics" },
+      { name: "fractal", label: "Fractal", kind: "boolean", default: 0, group: "Cell Characteristics" },
+      n("iterations", "Iterations", 3, "Cell Characteristics", { min: 1, max: 8, step: 1 }),
+      n("roughness", "Roughness", 0, "Cell Characteristics", { min: 0, max: 1, step: 0.05 }),
       n("size", "Size", 5, "Cell Characteristics", { min: 0.001, step: 0.5 }),
       n("spread", "Spread", 0.5, "Cell Characteristics", { min: 0, max: 1, step: 0.05 }),
+      n("low", "Low", 0, "Thresholds", { min: 0, max: 1, maxProp: "lowThresh" }),
+      n("mid", "Mid", 0.5, "Thresholds", { min: 0, max: 1, maxProp: "midThresh" }),
+      n("high", "High", 1, "Thresholds", { min: 0, max: 1, maxProp: "highThresh" }),
+      // Through space in the object's own (Max's default for its 3D maps), as the views drew Cellular before it had a Source.
+      ...XYZ("Object XYZ"),
+    ],
+  },
+  {
+    // Max's Smoke: turbulence over its Iterations, raised to Exponent, between its two colours, as V-Ray's TexSmoke
+    // (boa-ray's version: the same character, not the same pattern). A 3D map: Object XYZ as Max's.
+    type: "smoke",
+    label: "Smoke",
+    family: "Max",
+    maxClass: "Smoke",
+    category: "map",
+    settings: [
+      n("size", "Size", 40, "Smoke Parameters", { min: 0.001, step: 1 }),
+      n("phase", "Phase", 0, "Smoke Parameters", { step: 0.1 }),
+      n("iterations", "# Iterations", 5, "Smoke Parameters", { min: 1, max: 20, step: 1 }),
+      n("exponent", "Exponent", 1.5, "Smoke Parameters", { min: 0.001, step: 0.1 }),
+      c("color1", "Color #1", "#000000", "Smoke Parameters", { map: true, maxMap: "map1" }),
+      c("color2", "Color #2", "#ffffff", "Smoke Parameters", { map: true, maxMap: "map2" }),
+      ...XYZ("Object XYZ"),
+    ],
+  },
+  {
+    // Max's Gradient Ramp: colours at flags along a shape, as V-Ray's TexGradRamp. Flags 1 to Flags in use, each a place (0
+    // to 100, as Max's ramp shows it) and a colour that takes a map; Max keeps them on the ramp's own flag list, so Back
+    // to Max leaves them out. Interpolation is the whole ramp's, as Max's is.
+    type: "gradientRamp",
+    label: "Gradient Ramp",
+    family: "Max",
+    maxClass: "Gradient_Ramp",
+    category: "map",
+    settings: [
+      { name: "gradientType", label: "Gradient Type", kind: "choice", choices: RAMP_TYPES, default: "Linear", group: "Gradient Ramp Parameters", maxProp: "Gradient_Type" },
+      { name: "interpolation", label: "Interpolation", kind: "choice", choices: ["Custom", "Ease In", "Ease In Out", "Ease Out", "Linear", "Solid"], default: "Linear", group: "Gradient Ramp Parameters", maxProp: "Interpolation" },
+      n("flags", "Flags", RAMP_DEFAULTS.length, "Gradient Ramp Parameters", { min: 2, max: RAMP_FLAGS, step: 1, notInMax: true }),
+      ...Array.from({ length: RAMP_FLAGS }, (_, k) => {
+        const [at, colour] = RAMP_DEFAULTS[k] ?? [100, "#ffffff"];
+        return [
+          n(`flag${k + 1}Pos`, `Flag ${k + 1} Position`, at, "Flags", { min: 0, max: 100, step: 1, notInMax: true }),
+          c(`flag${k + 1}Color`, `Flag ${k + 1} Color`, colour, "Flags", { map: true, notInMax: true }),
+        ];
+      }).flat(),
+      ...PLANAR,
     ],
   },
   {
@@ -224,6 +307,19 @@ const MORE_MAPS: MaterialSpec[] = [
       n("vOffset", "V Offset", 0, "Coordinates", { maxProp: "coords.V_Offset", step: 0.01 }),
     ],
   },
+  {
+    // The Code Map (codeMap.ts): one WGSL function; its own inputs are named as the function's parameters are.
+    type: "code",
+    label: "Code Map",
+    category: "map",
+    settings: [
+      { name: "code", label: "Code (WGSL)", kind: "text", default: CODE_MAP_DEFAULT, group: "Code" },
+      c("a", "A", "#1a1a1a", "Inputs", { map: true }),
+      c("b", "B", "#e0e0e0", "Inputs", { map: true }),
+      n("x", "X", 4, "Inputs", { map: true, step: 0.1 }),
+      n("y", "Y", 1, "Inputs", { map: true, step: 0.1 }),
+    ],
+  },
 ];
 
 /** V-Ray's material, under its MAXScript names; each map slot its `texmap_` property. */
@@ -270,11 +366,24 @@ const FIRST: MaterialSpec[] = [
     label: "Noise",
     category: "map",
     settings: [
-      { name: "color1", label: "Color #1", kind: "color", default: "#000000", group: "Noise Parameters" },
-      { name: "color2", label: "Color #2", kind: "color", default: "#ffffff", group: "Noise Parameters" },
-      { name: "size", label: "Size", kind: "number", default: 25, min: 1, max: 200, step: 5, group: "Noise Parameters" },
-      { name: "levels", label: "Levels", kind: "number", default: 3, min: 1, max: 8, step: 5, group: "Noise Parameters" },
+      // Max's Noise: a 3D map. Through space (Object XYZ, World XYZ) the views draw it as boa-ray does V-Ray's TexNoiseMax
+      // (packages/materials nodes.ts), and a Fog Volume's Density Map exports it so; on the UVs (Explicit Map Channel) the
+      // views draw a tile of it, which renders take as an image. A new one is on the UVs, unlike Max's (Object XYZ): a
+      // surface's renders in the page take a map only as an image so far, and through space they would show it flat. Noise
+      // Type is Fractal by default, unlike Max's Regular: a Noise made before it drew its Levels, and one that leaves it out
+      // (a script's) reads as that.
+      { name: "noiseType", label: "Noise Type", kind: "choice", choices: ["Regular", "Fractal", "Turbulence"], default: "Fractal", group: "Noise Parameters", maxProp: "type" },
+      { name: "color1", label: "Color #1", kind: "color", default: "#000000", group: "Noise Parameters", map: true },
+      { name: "color2", label: "Color #2", kind: "color", default: "#ffffff", group: "Noise Parameters", map: true },
+      { name: "size", label: "Size", kind: "number", default: 25, min: 0.001, step: 5, group: "Noise Parameters" },
+      { name: "high", label: "High", kind: "number", default: 1, min: 0, max: 1, step: 0.05, group: "Noise Parameters", maxProp: "thresholdHigh" },
+      { name: "low", label: "Low", kind: "number", default: 0, min: 0, max: 1, step: 0.05, group: "Noise Parameters", maxProp: "thresholdLow" },
+      { name: "levels", label: "Levels", kind: "number", default: 3, min: 1, max: 10, step: 5, group: "Noise Parameters" },
       { name: "phase", label: "Phase", kind: "number", default: 0, step: 5, group: "Noise Parameters" },
+      { name: "coords", label: "Source", kind: "choice", choices: ["Explicit Map Channel", "Object XYZ", "World XYZ"], default: "Explicit Map Channel", group: "Coordinates", notInMax: true },
+      { name: "offsetX", label: "Offset X", kind: "number", default: 0, step: 1, group: "Coordinates", notInMax: true },
+      { name: "offsetY", label: "Offset Y", kind: "number", default: 0, step: 1, group: "Coordinates", notInMax: true },
+      { name: "offsetZ", label: "Offset Z", kind: "number", default: 0, step: 1, group: "Coordinates", notInMax: true },
       { name: "uTiling", label: "U Tiling", kind: "number", default: 1, step: 0.1, group: "Coordinates" },
       { name: "vTiling", label: "V Tiling", kind: "number", default: 1, step: 0.1, group: "Coordinates" },
     ],
@@ -297,13 +406,12 @@ const FIRST: MaterialSpec[] = [
     label: "Gradient",
     category: "map",
     settings: [
-      { name: "color1", label: "Color #1", kind: "color", default: "#000000", group: "Gradient Parameters" },
-      { name: "color2", label: "Color #2", kind: "color", default: "#808080", group: "Gradient Parameters" },
-      { name: "color3", label: "Color #3", kind: "color", default: "#ffffff", group: "Gradient Parameters" },
+      { name: "color1", label: "Color #1", kind: "color", default: "#000000", group: "Gradient Parameters", map: true },
+      { name: "color2", label: "Color #2", kind: "color", default: "#808080", group: "Gradient Parameters", map: true },
+      { name: "color3", label: "Color #3", kind: "color", default: "#ffffff", group: "Gradient Parameters", map: true },
       { name: "center", label: "Color 2 Position", kind: "number", default: 0.5, min: 0, max: 1, step: 0.05, group: "Gradient Parameters" },
       { name: "gradientType", label: "Gradient Type", kind: "choice", choices: ["Linear", "Radial"], default: "Linear", group: "Gradient Parameters" },
-      { name: "uTiling", label: "U Tiling", kind: "number", default: 1, step: 0.1, group: "Coordinates" },
-      { name: "vTiling", label: "V Tiling", kind: "number", default: 1, step: 0.1, group: "Coordinates" },
+      ...PLANAR,
     ],
   },
   {
@@ -616,11 +724,21 @@ export function slotsOf(record: { type: string; params: Params }): SettingSpec[]
   const spec = specOf(record.type);
   if (record.type !== "multi") {
     const own = inputsOf(record);
-    return spec?.settings.filter((s) => s.map && (!own || own.has(s.name))) ?? [];
+    return spec?.settings.filter((s) => s.map && (!own || own.has(s.name)) && inUse(record, s.name)) ?? [];
   }
   const count = Math.max(1, Math.round(Number(record.params.count ?? 4)));
   return Array.from({ length: count }, (_, k): SettingSpec => ({ name: `slot${k + 1}`, label: `ID ${k + 1}`, kind: "number", default: 0, group: "" }));
 }
+
+/** Whether a setting is in use: a Gradient Ramp's flags past its Flags count aren't (shown nowhere, read by no renderer). */
+export function inUse(record: { type: string; params: Params }, name: string): boolean {
+  if (record.type !== "gradientRamp") return true;
+  const flag = /^flag(\d+)(Pos|Color)$/.exec(name);
+  return !flag || Number(flag[1]) <= rampFlags(record.params);
+}
+
+/** How many flags a Gradient Ramp uses: 2 to RAMP_FLAGS. */
+export const rampFlags = (params: Params): number => Math.min(RAMP_FLAGS, Math.max(2, Math.round(Number(params.flags ?? 3)) || 3));
 
 export function defaultsOf(type: string): Params {
   const params: Params = {};

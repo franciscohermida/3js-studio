@@ -15,6 +15,12 @@
         "file.recover",
         "file.summaryInfo",
         "-",
+        "file.newProject",
+        "file.openProject",
+        "file.closeProject",
+        "file.addFiles",
+        "file.addFolder",
+        "file.downloadProject",
         "file.projectFolder",
         "-",
         "file.exportGlb",
@@ -95,7 +101,9 @@
         "anim.start",
         "anim.end",
         "anim.previousKey",
-        "anim.nextKey"
+        "anim.nextKey",
+        "-",
+        "footsteps.alongPath"
       ]
     },
     {

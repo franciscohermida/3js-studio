@@ -10,6 +10,7 @@ import type { Animation } from "./animation.ts";
 export type Id = string;
 export type Vec3 = [number, number, number];
 import type { NodeNote, NoteRecord } from "./notes.ts";
+import type { StoredLook } from "./look.ts";
 /** x, y, z, w. */
 export type Quat = [number, number, number, number];
 
@@ -100,6 +101,10 @@ export interface NodeBake {
   intensity?: number;
   /** "bounce": only light that came off other surfaces is baked, direct light stays live; "all": direct light baked too. */
   light?: "bounce" | "all";
+  /** The light's mean direction at each texel (a traced bake): three images one above another, for red, green and blue. */
+  direction?: string;
+  /** The lights whose direct light stayed out of the lightmap, by node: live in the views. Left out, `light` says. */
+  live?: string[];
   /** The lightmap's side in texels, and the samples it took. */
   size?: number;
   samples?: number;
@@ -407,6 +412,11 @@ export interface SceneDocument {
   /** Render Setup's settings, the scene's as in Max; each left out at its default. */
   renderSettings?: RenderSetup;
   /**
+   * The scene's finish (look.ts): exposure, tone curve, grade, bloom, grain and vignette, read by the frame window for stills
+   * and film and by the real-time post alike. Each layer's settings, any left out at their defaults; none, every layer off.
+   */
+  look?: StoredLook;
+  /**
    * How bright the views draw the scene, in stops (0 left out): Max's Scene Linear Exposure in a view's colour
    * management. A scene lit for a renderer's units (a sun of 85) is far over the views' range; the views take it down
    * without touching a light. Renders keep their own exposure (the frame window's Exposure layer).
@@ -482,8 +492,16 @@ export interface RenderSetup {
   every: number;
   /** View to Render: a camera node, rendered whichever view is active; left out, the active view. */
   camera?: string;
+  /**
+   * V-Ray's Reflective GI caustics (SettingsGI `reflect_caustics`): light that reaches a surface off a mirror or water
+   * after a diffuse bounce. On, as V-Ray for 3ds Max starts (the App SDK plugin's own default is off, which is why Max's
+   * exports always write it). Off for a small lamp off rippling water, which a path tracer finds only as specks.
+   */
+  reflectCaustics: boolean;
+  /** V-Ray's Refractive GI caustics (SettingsGI `refract_caustics`): light through glass, a sky through a window. On, as V-Ray for 3ds Max starts. */
+  refractCaustics: boolean;
 }
-export const RENDER_SETUP_DEFAULTS: RenderSetup = { width: 800, height: 600, passes: 256, maxDepth: 8, time: "single", rangeStart: 0, rangeEnd: 100, every: 1 };
+export const RENDER_SETUP_DEFAULTS: RenderSetup = { width: 800, height: 600, passes: 256, maxDepth: 8, time: "single", rangeStart: 0, rangeEnd: 100, every: 1, reflectCaustics: true, refractCaustics: true };
 
 /**
  * A material: its kind ("physical", Max's Physical Material) and settings; a setting that takes a

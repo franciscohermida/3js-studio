@@ -10,8 +10,9 @@ import * as THREE from "three";
 import { domeTexture, domeTextureNow } from "../images.ts";
 
 import type { FogVolume } from "../lightView.ts";
+import { fogGeometry } from "./fogGeometry.ts";
 import { content, model, nodeIdOf, sceneView } from "../studio.ts";
-import { renderMaterialOf } from "./renderMaterial.ts";
+import { plainMaterialOf, renderMaterialOf } from "./renderMaterial.ts";
 import { drawn } from "./vrscene.ts";
 
 /** Whether a node renders: its own Renderable (Object Properties) and its layers', as in Max. */
@@ -50,16 +51,6 @@ function studioSky(): THREE.DataTexture {
  * A Fog Volume's material, as three-gpu-pathtracer's FogVolumeMaterial is (it reads `isFogVolumeMaterial`, `density` as
  * extinction a unit, the colour as the scattering albedo, `scatterAnisotropy`), without loading that package here.
  */
-/**
- * A box of fog on its base, the base sunk a hair below the pivot: a box set on a floor shares the floor's plane, and a ray
- * meeting the surface and the fog's edge at once came out bright on one side and noisy on the other.
- */
-function fogBox(fog: FogVolume): THREE.BufferGeometry {
-  const sink = Math.max(fog.height * 1e-3, 1e-4);
-  const height = Math.max(fog.height, 1e-4) + sink;
-  return new THREE.BoxGeometry(Math.max(fog.width, 1e-4), Math.max(fog.length, 1e-4), height).translate(0, 0, height / 2 - sink);
-}
-
 class FogMaterial extends THREE.MeshStandardMaterial {
   readonly isFogVolumeMaterial = true;
   density = 0.015;
@@ -78,7 +69,10 @@ export class TraceScene {
   // the scene's bounds, as vrscene.ts gives boa-ray.
   #key = new THREE.RectAreaLight(new THREE.Color(1, 0.97, 0.92), 9, 1, 1);
 
-  constructor(camera: THREE.Camera) {
+  /** `plain`: for a tracer that can't run three's nodes (MuTracer), each material's plain twin. */
+  readonly #materialOf: (mesh: THREE.Mesh) => THREE.Material | THREE.Material[];
+  constructor(camera: THREE.Camera, plain = false) {
+    this.#materialOf = plain ? plainMaterialOf : renderMaterialOf;
     this.#camera = camera;
   }
 
@@ -157,7 +151,7 @@ export class TraceScene {
       let made = this.#fogs.get(source);
       const shape = fog.shape === "sphere" ? `s/${fog.radius}` : `b/${fog.width}/${fog.length}/${fog.height}`;
       if (!made || made.shape !== shape) {
-        const geometry = fog.shape === "sphere" ? new THREE.SphereGeometry(Math.max(fog.radius, 1e-4), 32, 16) : fogBox(fog);
+        const geometry = fogGeometry(fog);
         if (made) {
           made.mesh.geometry.dispose();
           made.mesh.geometry = geometry;
@@ -172,7 +166,7 @@ export class TraceScene {
         this.geometryChanged = true;
         changed = true;
       }
-      const look = `${fog.color}/${fog.extinction}/${fog.anisotropy}`;
+      const look = `${fog.color}/${fog.extinction}/${fog.anisotropy}/${fog.scatterGI}`;
       if (made.look !== look) {
         const m = made.mesh.material as FogMaterial;
         m.color.set(fog.color);
@@ -233,7 +227,7 @@ export class TraceScene {
         this.geometryChanged = true;
         changed = true;
       }
-      const material = renderMaterialOf(source);
+      const material = this.#materialOf(source);
       if (copy.geometry !== source.geometry || !same(copy.material, material)) {
         copy.geometry = source.geometry;
         copy.material = material;

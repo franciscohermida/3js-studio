@@ -22,6 +22,16 @@ export const renderMaterialOf = (mesh: THREE.Mesh): Materials => rendered.get(me
  */
 const twinOf = (m: Materials): Materials => (Array.isArray(m) ? m.map(renderTwinOf) : renderTwinOf(m));
 
+/**
+ * What a renderer that can't run three's nodes takes (boa-ray's scene, MuTracer): a node material's plain twin, which
+ * holds its images and constants. A MaterialX one stays itself: both read its document.
+ */
+export const plainMaterialOf = (mesh: THREE.Mesh): Materials => {
+  const plain = (m: THREE.Material) => (typeof m.userData.materialX === "string" ? m : renderTwinOf(m));
+  const own = renderMaterialOf(mesh);
+  return Array.isArray(own) ? own.map(plain) : plain(own);
+};
+
 /** A copy of a tree, each mesh with the material it renders with rather than the one the views draw. */
 export function cloneAsRendered<T extends THREE.Object3D>(source: T): T {
   const copy = source.clone(true) as T;

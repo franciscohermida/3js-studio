@@ -7,7 +7,7 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "type-check": "tsc --noEmit"
+    "type-check": "tsrs --noEmit -p tsconfig.json"
   },
   "peerDependencies": {
     "three": ">=0.186.0"
@@ -15,6 +15,7 @@
   "devDependencies": {
     "@types/three": "0.187.0",
     "three": "0.187.0",
-    "typescript": "~6.0.3"
+    "tsrs": "7.1.0",
+    "typescript": "7.1.2"
   }
 }

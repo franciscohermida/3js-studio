@@ -1,0 +1,12 @@
+{
+  // Vue for TypeScript 7.1: every tsconfig whose files include `.vue` extends this file (the app's).
+  //
+  // `@vue/content-mapper` turns each `.vue` file into the TypeScript the checker reads, so `tsrs --runExternalCode` does
+  // what vue-tsc did. A program that inherits this entry fails with TS18068 unless `--runExternalCode` is passed, which
+  // is why it is not in tsconfig.base.json: the Worker's config and the packages extend that and have no `.vue`.
+  //
+  // `extensions` repeats the mapper's own default: the tsrs bundled in Vite+ follows the 7.1 beta, where it was required.
+  // The package resolves from this file's folder: it is a devDependency of the root package.json. Vue options go in the
+  // entry's `options` (the top-level `vueCompilerOptions` is not read).
+  "contentMappers": [{ "package": "@vue/content-mapper", "extensions": [".vue"] }]
+}

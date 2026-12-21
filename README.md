@@ -45,21 +45,33 @@ Max's waiting.
 - **Materials**:
   - The Slate Material Editor: Max's, V-Ray's and MaterialX's materials and maps, wired as nodes.
   - Textures, and UVW mapping with the UV Editor.
+  - The Code Map: a map of your own, written as one WGSL function.
 - **Lights and cameras**:
-  - Plane, disc, sphere, dome, omni, spot and direct lights, and a Sun & Sky.
+  - Plane, disc, sphere, dome, omni, spot and direct lights (with Max's Light Cone), and a Sun & Sky.
   - A physical camera with an optional target and lens shift.
 - **Rendering** with path tracers that run in the browser (boa-ray, MuTracer and three-gpu-pathtracer):
   - Render, Render Setup's sequences, or ActiveShade, which keeps rendering while you work.
-  - A frame window with V-Ray-style colour corrections.
+  - A frame window with V-Ray-style colour corrections, and a film finish (bloom, a shoulder, grain) saved with the scene.
   - Open Image Denoise on WebGPU.
+  - Light and materials baked to textures, path traced by boa-ray or as a quick preview.
+- **Fog, smoke and steam**: Fog Volumes, their density drawn by any of Max's 3D maps, and Volume Grids, which render OpenVDB files and
+  sequences.
+- **Plugins**, added to the core as V-Ray and tyFlow are to Max. Three come with it, all experimental and all on the GPU in the tab
+  ([plugins/](plugins/README.md)):
+  - **Mist**: steam and smoke that go round the scene's objects, written as OpenVDB.
+  - **Water**: still water rung by footsteps, exact at any frame.
+  - **Dust**: motes in the air as real geometry, blurred by the camera's own lens.
 - **Files**:
   - Opens `.max` scenes without 3ds Max, through open-formats, with their layers, groups, instances and
     modifier stacks; opens `.glb`.
   - Saves `.3js`, a zip holding the scene, its meshes and its textures.
-  - Exports glTF, and a MAXScript that rebuilds the scene in 3ds Max.
+  - Exports glTF, `.vrscene` (a frame or a range), and a MAXScript that rebuilds the scene in 3ds Max.
+  - Projects: a folder holding a production's scenes and the files they use, on your computer or kept by the browser.
 - **Shared scenes**: Share copies a link, and everyone who opens it edits the scene live. Each
   person sees the others' cameras and selections.
 - **Scripting and agents**: a Script Listener, and tools an agent calls over MCP, joining a shared scene as a person.
+
+It runs on WebGPU alone: current Chrome or Edge, Safari 26, and Firefox 141 or later on Windows (145 on Apple silicon Macs).
 
 How the parts work is in [docs/](docs/README.md).
 
@@ -72,7 +84,7 @@ How the parts work is in [docs/](docs/README.md).
   a Rust crate that runs natively and in the browser. It also implements Max's modifiers for
   three.js, checked against Max vertex by vertex. MIT or Apache-2.0.
 - **[boa-ray](https://github.com/franciscohermida/boa-ray)** is a production renderer that reads V-Ray scenes and renders them the way V-Ray does: on
-  the CPU, in the browser (WebAssembly in Web Workers), and with Open Image Denoise. It is 3js
+  the GPU (WebGPU) or the CPU, in the browser or from the command line, with Open Image Denoise. It is 3js
   Studio's Render and ActiveShade. Apache-2.0.
 
 Their packages are copied into `vendor/` from their own repositories, WebAssembly built, so this repository builds on its own.
@@ -114,6 +126,8 @@ locally (`pnpm dev`) needs none of them.
 | `packages/cook` | A scene document cooked to three.js geometry with no editor in it, in a browser or in Node: Max's primitives, modifier stacks, placed scenes, scripted scenes and procedural graphs ([docs/graphs.md](docs/graphs.md)), by the code the studio draws with. What an app ships to draw what the studio edits ([docs/hosts.md](docs/hosts.md)). |
 | `packages/materials` | A scene's materials and maps as three.js materials: the catalogue of families (Max's, V-Ray's, MaterialX's, in MAXScript's names), every map as TSL nodes, and materials made from the document's records, with plain twins for the renderers. Images come from the app (`useMaterialImages`). |
 | `packages/renderers` | Path tracers behind one small interface: boa-ray, MuTracer and three-gpu-pathtracer, with the bench that compares them ([docs/renderers](docs/renderers/README.md)). |
+| `packages/realtime` | Pieces of a real-time WebGPU renderer, free of Vue: a studio scene baked for a page, its lamps with soft shadows, water, steam and dust, the scene's finish, and GPU timing. An app builds its page from them; the studio's frame window uses the finish. |
+| `plugins/` | Mist, Water and Dust, and how a plugin is made ([plugins/README.md](plugins/README.md)). |
 | `apps/studio` | The editor itself: Vue 3 and Tailwind v4, with the viewports hosted in a TresJS canvas. `server/` is its Cloudflare Worker (scene rooms on Durable Objects). |
 | `vendor/` | Copied in, not edited here: open-formats' packages (`vendor/open-formats`) and boa-ray's (`vendor/boa-ray`), each with its WebAssembly built and its licences beside it; and `vendor/page-mcp` (the page tools' bridge to an agent) and `vendor/r2-sync` (the public bucket's upload), the author's own libraries. A change to any of them is made in its own repository. |
 | `docs/` | How the parts work: the scene graph, scripting, procedural graphs, host apps, embedding, the renderers, and the modelling guide agents read. |
@@ -152,7 +166,7 @@ behaviour data without the studio's UI.
 - **[Tailwind CSS](https://tailwindcss.com)** (MIT).
 - **[Open Image Denoise](https://www.openimagedenoise.org)** (Apache-2.0), by Intel: the denoiser's
   network, run in the browser through **[oidn-webgpu](https://github.com/pissang/oidn-webgpu)** (MIT), by
-  pissang, and **[ONNX Runtime Web](https://onnxruntime.ai)** (MIT), by Microsoft.
+  pissang.
 - **[Hono](https://hono.dev)** (MIT) and Cloudflare's **[Agents SDK](https://github.com/cloudflare/agents)**
   (MIT): the Worker and the shared scene rooms.
 - **[open-formats](https://github.com/franciscohermida/open-formats)** and **[boa-ray](https://github.com/franciscohermida/boa-ray)**, sibling projects by the same author (above).
@@ -163,6 +177,7 @@ Ideas, not code, came from:
   panels and behaviours.
 - **Blender**: the outliner, editing and fly navigation. Blender is GPL, so its design was studied
   and none of its code was used.
+- **tyFlow**: how plugins sit in the editor, and a simulator made of scene objects.
 - **V-Ray**: the frame buffer, its colour corrections, and the light and camera settings.
 - **[Pascal Editor](https://github.com/pascalorg/editor)** and
   **[polystrata](https://github.com/pboyer/polystrata)**: approaches to editor structure and polygon operations.
@@ -178,9 +193,12 @@ The Text shape's typeface is Helvetiker, from three.js's examples, after MgOpen 
 own licence ([packages/cook/src/fonts/LICENSE](packages/cook/src/fonts/LICENSE)), which the studio's site serves at
 `/FONTS-LICENSE.txt` and the cooker's build carries beside its code.
 
+`packages/scene` holds ports of NumPy's random number generator and of two of three.js's tone curves, with their licences in
+[THIRD-PARTY-NOTICES.md](packages/scene/THIRD-PARTY-NOTICES.md).
+
 ## Trademarks
 
 Autodesk and 3ds Max are trademarks of Autodesk, Inc. V-Ray is a trademark of Chaos Software.
 Adobe, Photoshop and Illustrator are trademarks of Adobe Inc. Houdini is a trademark of Side Effects
-Software Inc. (SideFX). Blender is a trademark of the Blender Foundation. 3js Studio is not affiliated with or endorsed by
+Software Inc. (SideFX). Blender is a trademark of the Blender Foundation. tyFlow is Tyson Ibele Productions'. 3js Studio is not affiliated with or endorsed by
 any of them. The names are used only to say what it works like and which files it reads.

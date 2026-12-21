@@ -3,8 +3,9 @@
 // rendering and follows the work: a view that moves sends boa-ray the camera (no rebuild), an edit
 // sends the scene again (boa-ray rebuilds what changed). boa-ray loads on first use, in Web Workers.
 import { beforeReload } from "../reloadOnChange.ts";
+import { encodePng } from "../png.ts";
 import type { BoaRayFrame, BoaRayRenderer } from "@boxofapps/ray-wasm";
-import { cameraFov, metresPerUnit, RENDER_SETUP_DEFAULTS, renderFlagsOf, type RenderSetup, vrayPropertiesOf } from "@3js-studio/scene";
+import { cameraFov, directCone, metresPerUnit, type Params, RENDER_SETUP_DEFAULTS, renderFlagsOf, type RenderSetup, vrayPropertiesOf } from "@3js-studio/scene";
 import { FORMER_ID, type Tracer, type TracerId, tracerIdOf, tracerKind } from "@3js-studio/renderers";
 import * as THREE from "three";
 import { useLocalStorage } from "@vueuse/core";
@@ -16,10 +17,17 @@ import type { BoaRaySource } from "@3js-studio/renderers/boa-ray";
 import { currentTime, showFrame, timeRange } from "../animation.ts";
 import { actions, content, docVersion, model, nodeIdOf, sceneView, viewports } from "../studio.ts";
 import { denoised, denoiseInfo, denoiseQuality, onFrame as onDenoiseFrame, resetDenoise, showDenoised } from "./denoise.ts";
-import { grade, gradeImage } from "./grade.ts";
+import { display, gradeImage, look } from "./grade.ts";
+import { materialsReady } from "@3js-studio/materials";
+import { materialsSettled, pluginWorkDone, preparedForRender } from "../settled.ts";
 import { domesRead, renders, TraceScene } from "./traceScene.ts";
-import { type Lens, writeVrscene } from "./vrscene.ts";
+import { SceneSender } from "./vrsceneEdit.ts";
+import { edited, giveBack, startWarming, takeWarm } from "./warm.ts";
+import { type Lens, VOLUME_FILE, type Vrscene, type VrsceneOptions, vrsceneText, writeVrscene } from "./vrscene.ts";
 import { cameraNode, cameraOfView } from "../cameraViews.ts";
+import { bytesOf } from "../project/resolver.ts";
+import { onVolumeFrame, volumeOf, volumeProblem } from "../volumes/fileVolume.ts";
+import { densityMapOf, densityOf } from "../lightView.ts";
 
 export type RenderMode = "production" | "activeShade";
 
@@ -82,14 +90,14 @@ export const tracerStats = ref<{ settled?: number; renderMs?: number } | null>(n
 const THREE_TO_MAX = new THREE.Matrix4().makeRotationX(Math.PI / 2);
 
 let renderer: BoaRayRenderer | null = null;
-let sent = new Set<string>();
+/** What the renderer in the window has of the scene. */
+let sender = new SceneSender();
 /**
  * A sequence's boa-ray renderer, kept from frame to frame as the GPU tracers' is: each frame's scene goes to it with
- * `update`. On its workers that keeps every unchanged mesh's BVH and the bitmaps it has (the boa-ray session,
- * 2026-12-10), where a new renderer a frame loaded the whole scene again; on the GPU it builds the GPU's scene again
- * but keeps the device and the renderer.
+ * `update`, only what changed (vrsceneEdit.ts): unchanged meshes, images and shaders stay where they are, where a new
+ * renderer a frame loaded the whole scene again.
  */
-let heldBoaRay: { key: string; made: BoaRayRenderer; sent: Set<string>; listening: () => void; reason: string } | null = null;
+let heldBoaRay: { key: string; made: BoaRayRenderer; sender: SceneSender; listening: () => void; reason: string } | null = null;
 function dropHeldBoaRay() {
   if (heldBoaRay && renderer === heldBoaRay.made) renderer = null;
   heldBoaRay?.listening();
@@ -204,15 +212,108 @@ export async function debugView(view: "samples" | "albedo" | "normal"): Promise<
   return url ? { url } : { problem: view === "samples" ? "The tracer isn't ready yet." : "The albedo and normal are the denoiser's: turn the denoiser on and render again." };
 }
 
-/** boa-ray's note on the scene's Fog Volumes, which it doesn't render yet (V-Ray's Environment Fog, not in boa-ray). */
-function fogsUnfollowed(): string {
-  const names = Object.values(model.doc.nodes)
-    .filter((n) => {
-      const o = n.object ? model.doc.objects[n.object] : undefined;
-      return o?.base.kind === "helper" && o.base.type === "fogVolume";
-    })
-    .map((n) => n.name);
-  return names.length ? `boa-ray doesn't render Fog Volumes yet (${names.slice(0, 4).join(", ")}${names.length > 4 ? ` and ${names.length - 4} more` : ""}): three-gpu-pathtracer does.` : "";
+/** Settings the GPU tracers leave out: a light's Directional and what it affects, a Direct light's cone, and a fog's unevenness. */
+export function directionalUnfollowed(label: string): string[] {
+  const names = sceneView.lights().filter((l) => l.params.enabled !== false && (l.type === "planeLight" || l.type === "discLight") && Number(l.params.directional) > 0);
+  const affecting = sceneView.lights().filter((l) => l.params.enabled !== false && ((l.params.affectDiffuse ?? 1) !== 1 || (l.params.affectSpecular ?? 1) !== 1 || l.params.affectReflections === false));
+  const coned = sceneView.lights().filter((l) => l.params.enabled !== false && l.type === "directLight" && directCone(l.params) !== null);
+  const uneven = Object.values(model.doc.nodes).filter((n) => {
+    const base = n.object ? model.doc.objects[n.object]?.base : undefined;
+    return base?.kind === "helper" && base.type === "fogVolume" && !!densityMapOf(base.params, model.doc.maps);
+  }).length;
+  const count = (n: number) => `${n} ${n === 1 ? "light" : "lights"}`;
+  return [
+    ...(names.length ? [`${label} doesn't narrow a light by its Directional (${count(names.length)}): boa-ray does.`] : []),
+    ...(affecting.length ? [`${label} doesn't follow a light's Affect Diffuse, Specular or Reflections (${count(affecting.length)}): boa-ray does.`] : []),
+    ...(coned.length ? [`${label} lights the whole scene by a Direct light with a cone (${count(coned.length)}), as with Overshoot on.`] : []),
+    ...(uneven ? [`${label} shows ${uneven === 1 ? "a Fog Volume's Density Map" : `${uneven} Fog Volumes' Density Maps`} as even fog: boa-ray draws ${uneven === 1 ? "it" : "them"}.`] : []),
+    ...fileVolumeNotes(label),
+  ];
+}
+
+/**
+ * Fog Volumes whose Density Map no renderer here draws (`densityOf`'s problem: a map it doesn't read, or one on the UVs,
+ * there or wired below it): shown as even fog, said by name, for boa-ray and the export as for the GPU tracers.
+ */
+export function densityMapNotes(): string[] {
+  return Object.values(model.doc.nodes).flatMap((n) => {
+    const base = n.object ? model.doc.objects[n.object]?.base : undefined;
+    const map = base?.kind === "helper" && base.type === "fogVolume" && renders(n.id) ? densityMapOf(base.params, model.doc.maps) : null;
+    const read = map ? densityOf(map, model.doc.maps) : null;
+    return map && read && "problem" in read ? [`${n.name}'s Density Map ${map.name} renders as even fog. ${read.problem}`] : [];
+  });
+}
+
+/**
+ * Volumes from OpenVDB files (Volume Grids, a simulator's cache): the page's GPU tracers show them as nothing, having no way to the file (the
+ * tab's boa-ray reads it, as does an exported scene); `reads` for boa-ray, which says only what it couldn't read, and why.
+ */
+export function fileVolumeNotes(label: string, reads = false): string[] {
+  const at = { metresPerUnit: metresPerUnit(model.doc) };
+  const volumes = Object.values(model.doc.nodes).flatMap((n) => {
+    const base = n.object ? model.doc.objects[n.object]?.base : undefined;
+    const volume = base?.kind === "helper" ? volumeOf(base.type, base.params, { ...at, name: n.name }) : null;
+    return volume && renders(n.id) ? [{ node: n, volume }] : [];
+  });
+  if (!volumes.length) return [];
+  const names = volumes.map((v) => v.node.name);
+  const list = names.slice(0, 4).join(", ") + (names.length > 4 ? ` and ${names.length - 4} more` : "");
+  const problems = volumes.flatMap(({ node, volume }) => {
+    const problem = volumeProblem(volume.path, volume.grid);
+    return problem ? [`${node.name}: ${problem}`] : [];
+  });
+  if (reads) return [...problems, ...unreadVolumes];
+  return [`${label} shows a volume from a file as nothing (${list}): render it with boa-ray, in the page or from an exported scene (export_vrscene).`, ...problems];
+}
+
+/** The volume files the tab's boa-ray couldn't be given at the last scene sent, each with why. */
+let unreadVolumes: string[] = [];
+/** The last volume file read for the tab's boa-ray: its path, size and how long the read took (and the renderer's update, once it took it). */
+export const volumeLoad = shallowRef<{ path: string; bytes: number; readMs: number; updateMs?: number } | null>(null);
+/** Reads under way, so two renderers asking for one frame read it once. */
+const reading = new Map<string, Promise<Uint8Array>>();
+
+/**
+ * The scene for the tab's boa-ray with its volume files (written with `volumeFiles` "page"): each file the renderer hasn't
+ * had yet (`sender`; none for a new renderer) read through the resolver, once a frame, and sent under the name the scene
+ * gives it. A frame's file is 80 to 90 MB for a steam, so it is read only when the frame shown names a file the renderer
+ * lacks, never for a pass or an unrelated edit, and the page keeps no copy once it is sent. A file that can't be read is
+ * left out of the scene with its volume, and said in the notes.
+ */
+export async function withVolumeFiles(written: Vrscene, sender: SceneSender | null): Promise<Vrscene> {
+  const volumes = written.volumes ?? [];
+  unreadVolumes = [];
+  if (!volumes.length) return written;
+  const files = [...written.files];
+  const failed = new Set<string>();
+  await Promise.all(
+    volumes.map(async ({ name, path }) => {
+      if (sender?.has(name)) return;
+      const started = performance.now();
+      let read = reading.get(name);
+      if (!read) {
+        read = bytesOf(path);
+        reading.set(name, read);
+        void read.finally(() => reading.delete(name)).catch(() => {});
+      }
+      try {
+        const bytes = await read;
+        files.push({ name, bytes });
+        const readMs = Math.round(performance.now() - started);
+        volumeLoad.value = { path, bytes: bytes.length, readMs };
+        console.info(`[3js-studio] volume ${path}: ${(bytes.length / 1e6).toFixed(1)} MB read in ${readMs} ms for boa-ray`);
+      } catch (error) {
+        failed.add(name);
+        unreadVolumes.push(`${path} isn't rendered in the page: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }),
+  );
+  if (!failed.size) return { ...written, files };
+  // Its cache and the grid that reads it go; the global volume too when no grid is left.
+  const caches = new Set(written.plugins.filter((p) => p.type === "PhxShaderCache" && failed.has(String(p.params.cache_path).replaceAll('"', ""))).map((p) => p.name));
+  let plugins = written.plugins.filter((p) => !caches.has(p.name) && !(p.type === "PhxShaderSim" && caches.has(String(p.params.cache))));
+  if (!plugins.some((p) => p.type === "PhxShaderSim")) plugins = plugins.filter((p) => p.type !== "PhxShaderSimVol");
+  return { ...written, plugins, files };
 }
 
 /** The tracers' camera told its lens: depth of field in `userData.lens` (f-number, focus in scene units, metres a unit), and the film. */
@@ -263,10 +364,20 @@ function cameraPlacement(camera: THREE.PerspectiveCamera, { width, height } = re
   };
 }
 
-async function scene(camera = renderCamera(), size = renderSize.value, lens = renderLens(), withoutMaterialX = boaRayOnGpu.value) {
+async function scenePlugins(camera = renderCamera(), size = renderSize.value, lens = renderLens(), withoutMaterialX = boaRayOnGpu.value, bakeChannel?: number, standIn?: (o: THREE.Object3D) => THREE.Material | undefined, volumeFiles?: VrsceneOptions["volumeFiles"]): Promise<Vrscene> {
   if (!camera) throw new Error("There is no perspective view to render.");
+  // What plugins make for this render's camera (a bake's is no camera in particular).
+  await preparedForRender({ camera: bakeChannel === undefined ? camera : null, ...size });
+  // Where things stand now: the views work that out as they draw, and a scene written before they have would lag a frame.
+  content.updateMatrixWorld(true);
   return writeVrscene(content, {
+    nameOf: (o) => nodeIdOf(o) ?? undefined,
     withoutMaterialX,
+    bakeChannel,
+    volumeFiles,
+    maxDepth: renderSettings.value.maxDepth,
+    caustics: { reflect: renderSettings.value.reflectCaustics, refract: renderSettings.value.refractCaustics },
+    standIn,
     ...size,
     metresPerUnit: metresPerUnit(model.doc),
     camera,
@@ -280,21 +391,47 @@ async function scene(camera = renderCamera(), size = renderSize.value, lens = re
   });
 }
 
-/** The production render as boa-ray's input: the vrscene and the files it names (images, skies, MaterialX documents). */
-export const vrsceneForRender = () => scene(undefined, undefined, undefined, false);
+async function scene(...of: Parameters<typeof scenePlugins>) {
+  const written = await scenePlugins(...of);
+  return { ...written, text: vrsceneText(written.plugins) };
+}
+
+/** The studio's object a mesh of the scene is, by name. */
+export const objectNameOf = (mesh: THREE.Object3D): string => model.doc.nodes[nodeIdOf(mesh) ?? ""]?.name ?? "";
+/** The production render's plugins now, for a range of frames (vrsceneRange.ts). */
+export const pluginsForRender = (bakeChannel?: number) => scenePlugins(undefined, undefined, undefined, false, bakeChannel, undefined, "sequence");
+
+/**
+ * The scene for a light bake: its UVs on `channel`, from no camera in particular, each Node with the studio's node it is.
+ * MaterialX graphs are left out, which boa-ray's GPU doesn't take: `standIn` gives a mesh its graph as images, and one
+ * without goes by its plain colour (`plain` names them).
+ */
+export async function vrsceneForBake(channel: number, standIn?: (o: THREE.Object3D) => THREE.Material | undefined) {
+  const written = await scene(new THREE.PerspectiveCamera(50, 1, 0.1, 100), { width: 16, height: 16 }, null, true, channel, standIn);
+  return { ...written, nodes: written.nodes.map(({ node, mesh }) => ({ node, id: nodeIdOf(mesh) ?? "" })) };
+}
+
+/** The production render as boa-ray's input: the vrscene and the files it names (images, skies, MaterialX documents), with the object each Node is; `bakeChannel` adds that map channel's UVs. */
+export async function vrsceneForRender(bakeChannel?: number) {
+  // Volumes from files go as their path for the frame shown, which a renderer outside the page reads from disk.
+  const { nodes, ...written } = await scene(undefined, undefined, undefined, false, bakeChannel, undefined, "frame");
+  return { ...written, nodes: nodes.map(({ node, mesh }) => ({ node, object: objectNameOf(mesh) })) };
+}
 
 /** One view as boa-ray's input, for ActiveShade in a viewport (activeShade.ts). */
 export function boaRaySource(index: number): BoaRaySource {
   const view = viewports.value!.views[index]!;
   const lens = () => renderLens(cameraNode(cameraOfView(index)));
-  const sent = new Set<string>();
+  const sender = new SceneSender();
   return {
-    async write(size) {
-      const written = await scene(view.camera as THREE.PerspectiveCamera, size, lens());
-      const files = written.files.filter((f) => !sent.has(f.name));
-      for (const f of files) sent.add(f.name);
+    async write(size, edit) {
+      // Volume files as the frame shown names them, read only when boa-ray lacks that frame's file.
+      const written = await withVolumeFiles(await scenePlugins(view.camera as THREE.PerspectiveCamera, size, lens(), undefined, undefined, undefined, "page"), edit ? sender : null);
       const plain = plainNote(written.plain);
-      return { text: written.text, files, allFiles: written.files, notes: plain ? [plain] : [] };
+      const notes = [...(plain ? [plain] : []), ...fileVolumeNotes("boa-ray", true), ...densityMapNotes()];
+      if (edit) return { text: "", files: [], allFiles: [], notes, ...sender.edit(written) };
+      const whole = sender.whole(written);
+      return { text: whole.text, files: whole.files, allFiles: whole.files, notes };
     },
     gpu: () => (boaRayOnGpu.value ? true : "auto"),
     place: (size) => cameraPlacement(view.camera as THREE.PerspectiveCamera, size, lens()),
@@ -340,6 +477,7 @@ async function startTracer(mine: number, id: TracerId) {
     camera.updateMatrixWorld(true);
   };
   await domesRead();
+  await preparedForRender({ camera: view, width, height });
   if (mine !== session) return;
   const key = [id, width, height, productionPasses.value, denoiseQuality.value, renderSettings.value.maxDepth].join("/");
   let made: Tracer;
@@ -361,14 +499,17 @@ async function startTracer(mine: number, id: TracerId) {
     if (held) dropHeld();
     const camera = view.clone();
     place(camera);
-    const mirror = new TraceScene(camera);
+    const mirror = new TraceScene(camera, id === "mutracer");
     mirror.sync();
     const canvas = document.createElement("canvas");
     canvas.width = width;
     canvas.height = height;
     const make = await kind.load();
     if (mine !== session) return;
-    made = make(canvas, { scene: mirror.scene, camera }, { width, height, maxSamples: productionPasses.value, denoise: denoiseQuality.value !== "off", bounces: renderSettings.value.maxDepth });
+    // High is OIDN's large network, the one boa-ray's High runs; Fast the tracer's own.
+    const denoiseWeights = denoiseQuality.value === "high" ? (await import("@boxofapps/ray-wasm/models/oidn-rt-hdr-calb-cnrm-large.tza?url")).default : undefined;
+    if (mine !== session) return;
+    made = make(canvas, { scene: mirror.scene, camera }, { width, height, maxSamples: productionPasses.value, denoise: denoiseQuality.value !== "off", denoiseWeights, bounces: renderSettings.value.maxDepth });
     if (keepTracer) held = { key, made, mirror, camera };
   }
   tracer = made;
@@ -376,7 +517,8 @@ async function startTracer(mine: number, id: TracerId) {
   startedAt.value = performance.now();
   let shown = 0;
   // Object Properties' flags the GPU tracers can't follow yet: said in the window, as boa-ray's warnings are.
-  const unfollowed = flagsUnfollowed(id === "mutracer" ? "MuTracer" : "three-gpu-pathtracer");
+  const label = id === "mutracer" ? "MuTracer" : "three-gpu-pathtracer";
+  const unfollowed = [...flagsUnfollowed(label), ...directionalUnfollowed(label)];
   // A kept tracer still reports the last frame as finished until it has seen the change: that image isn't this one's.
   let restarted = !reused;
   const since = performance.now();
@@ -400,7 +542,7 @@ async function startTracer(mine: number, id: TracerId) {
       }
       // Until then the image isn't the scene's (empty, or its materials' constants); it starts again when it is.
       const pending = p.pending ? [`MuTracer is ${p.pending}: the image starts again when it's done.`] : [];
-      warnings.value = [...pending, ...unfollowed, ...p.notes].join("\n");
+      warnings.value = [unloaded, ...pending, ...unfollowed, ...p.notes].filter(Boolean).join("\n");
       const finished = p.phase === "finished";
       if (p.samples === shown && !finished) return;
       shown = p.samples;
@@ -426,9 +568,21 @@ async function startTracer(mine: number, id: TracerId) {
   }, 400);
 }
 
+/**
+ * The scene as Render writes it for boa-ray, at a size of its own, and the switches it renders with: for the renderer kept ready
+ * between renders (warm.ts), so what it holds is what a render would give it.
+ */
+export async function boaRayInput(size: { width: number; height: number }): Promise<{ written: Vrscene; guides: boolean; maxDepth: number }> {
+  return { written: await scenePlugins(undefined, size, undefined, undefined, undefined, undefined, "page"), guides: denoiseQuality.value !== "off", maxDepth: renderSettings.value.maxDepth };
+}
+
+/** The images the render under way began without, said with its notes. */
+let unloaded = "";
+
 /** Starts a render; one already running is replaced. */
 export async function startRender(next: RenderMode): Promise<void> {
   halt();
+  stoppedEarly.value = false;
   tracerStats.value = null;
   const mine = ++session;
   mode.value = next;
@@ -440,12 +594,28 @@ export async function startRender(next: RenderMode): Promise<void> {
   resetDenoise();
   try {
     usedRenderer.value = next === "production" ? productionRenderer.value : "boa-ray";
+    // The materials' images first: a render of one still loading shows it black, and boa-ray's scene would go without it.
+    // A sequence's later frames wait only when something is on its way: its materials are the first frame's.
+    // What plugins make for the frame (a water cooked for it), a sequence's every frame too.
+    if (keepTracer) await pluginWorkDone();
+    const now = keepTracer ? await materialsReady(0) : null;
+    const { images } = now && !now.images && !now.compiling ? now : await materialsSettled(15_000);
+    unloaded = images ? `${images} ${images === 1 ? "image hadn't" : "images hadn't"} loaded when the render began: those surfaces render without.` : "";
+    if (mine !== session) return;
     if (next === "production" && productionRenderer.value !== "boa-ray") return await startTracer(mine, productionRenderer.value);
-    const [{ BoaRayRenderer }, written] = await Promise.all([import("@boxofapps/ray-wasm"), scene()]);
+    // A sequence's frame moved while the renderer is made (its first can take seconds): ActiveShade sends it once it follows.
+    let framesMoved = false;
+    stopEarlyFrames?.();
+    stopEarlyFrames = onVolumeFrame(() => (framesMoved = true));
+    const [{ BoaRayRenderer }, raw] = await Promise.all([import("@boxofapps/ray-wasm"), scenePlugins(undefined, undefined, undefined, undefined, undefined, undefined, "page")]);
     if (mine !== session) return;
     const key = [outputSize.value.width, outputSize.value.height, productionPasses.value, denoiseQuality.value, renderSettings.value.maxDepth].join("/");
-    const listen = (made: BoaRayRenderer) =>
-      made.onFrame((f) => {
+    // Volume files: those a kept renderer lacks, or every one for a new renderer.
+    const reuse = next === "production" && keepTracer && heldBoaRay?.key === key;
+    let written = await withVolumeFiles(raw, reuse ? heldBoaRay!.sender : null);
+    if (mine !== session) return;
+    const listen = (made: BoaRayRenderer) => {
+      const offFrames = made.onFrame((f) => {
         if (mine !== session) return;
         frame.value = f;
         onDenoiseFrame(f);
@@ -454,24 +624,39 @@ export async function startRender(next: RenderMode): Promise<void> {
           finishedAt.value = performance.now();
         }
       });
+      // boa-ray's GPU stopping on an error (its device lost, out of memory) ends the image: the render's problem, said in the window.
+      const offErrors = made.onError((message) => {
+        if (mine !== session) return;
+        status.value = "error";
+        problem.value = `boa-ray stopped: ${message}`;
+        finishedAt.value = performance.now();
+      });
+      return () => {
+        offFrames();
+        offErrors();
+      };
+    };
     if (next === "production" && keepTracer && heldBoaRay?.key === key) {
       const held = heldBoaRay;
       held.listening();
-      const fresh = written.files.filter((f) => !held.sent.has(f.name));
+      const { edit, accepted } = held.sender.edit(written);
       restarted();
       // Refused (on the GPU, a frame using what its kernel lacks): the held renderer goes and this frame is made anew,
       // which chooses the workers, as a renderer a frame did. Listened to only once it has this frame, so the old scene
       // it goes back to isn't shown as this one.
-      const took = await held.made.update(written.text, fresh).then(() => true, () => false);
+      const took = await edited(held.made.update(edit)).then(() => true, () => false);
       if (mine !== session) return;
       if (took) {
-        for (const f of fresh) held.sent.add(f.name);
+        accepted();
         held.listening = listen(held.made);
         renderer = held.made;
-        warnings.value = [held.made.scene.warnings, held.reason, plainNote(written.plain), fogsUnfollowed()].filter(Boolean).join("\n");
+        warnings.value = [unloaded, held.made.scene.warnings, held.reason, plainNote(written.plain), ...fileVolumeNotes("boa-ray", true), ...densityMapNotes()].filter(Boolean).join("\n");
         return;
       }
       held.listening = () => {};
+      // A new renderer is made below: it wants every volume file, the kept one's too.
+      written = await withVolumeFiles(raw, null);
+      if (mine !== session) return;
     }
     if (heldBoaRay) dropHeldBoaRay();
     const options =
@@ -480,24 +665,32 @@ export async function startRender(next: RenderMode): Promise<void> {
         : { passes: Infinity, coarse: 4, guides: denoiseQuality.value !== "off", maxDepth: renderSettings.value.maxDepth };
     // boa-ray GPU: the GPU or, refused for what the graphs' leaving out doesn't cover, the CPU, saying why.
     let refused = "";
-    const made = boaRayOnGpu.value
-      ? await BoaRayRenderer.create(written.text, written.files, { ...options, gpu: true }).catch((error: unknown) => {
-          refused = error instanceof Error ? error.message : String(error);
-          return BoaRayRenderer.create(written.text, written.files, { ...options, gpu: false });
-        })
-      : await BoaRayRenderer.create(written.text, written.files, options);
+    // The renderer kept ready for this scene (warm.ts), when there is one: nothing read, uploaded or compiled again.
+    const warmed = next === "production" && !keepTracer ? await takeWarm(raw, outputSize.value, productionPasses.value, renderSettings.value.maxDepth, denoiseQuality.value !== "off") : null;
+    if (mine !== session) return void (warmed && giveBack(warmed.made, true));
+    sender = warmed?.sender ?? new SceneSender();
+    const whole = warmed ? null : sender.whole(written);
+    const made = warmed
+      ? warmed.made
+      : boaRayOnGpu.value
+        ? await BoaRayRenderer.create(whole!.text, whole!.files, { ...options, gpu: true }).catch((error: unknown) => {
+            refused = error instanceof Error ? error.message : String(error);
+            return BoaRayRenderer.create(whole!.text, whole!.files, { ...options, gpu: false });
+          })
+        : await BoaRayRenderer.create(whole!.text, whole!.files, options);
     if (mine !== session) return made.dispose();
     renderer = made;
-    sent = new Set(written.files.map((f) => f.name));
     // Since boa-ray's GPU kernel (2026-12-10) it takes the page's GPU when the scene allows, its workers otherwise, and says why.
     const chose = made as unknown as { backend?: string; gpuReason?: string };
     boaRayBackend.value = chose.backend ? { backend: chose.backend, reason: chose.gpuReason ?? "" } : null;
-    warnings.value = [made.scene.warnings, refused ? `boa-ray GPU refused the scene, so it renders on the CPU: ${refused}` : chose.backend === "cpu" && chose.gpuReason ? `boa-ray on the CPU: ${chose.gpuReason}` : "", plainNote(written.plain), fogsUnfollowed()].filter(Boolean).join("\n");
+    warnings.value = [unloaded, made.scene.warnings, refused ? `boa-ray GPU refused the scene, so it renders on the CPU: ${refused}` : chose.backend === "cpu" && chose.gpuReason ? `boa-ray on the CPU: ${chose.gpuReason}` : "", plainNote(written.plain), ...fileVolumeNotes("boa-ray", true), ...densityMapNotes()].filter(Boolean).join("\n");
     status.value = "rendering";
     startedAt.value = performance.now();
     const listening = listen(made);
-    if (next === "production" && keepTracer) heldBoaRay = { key, made, sent: new Set(sent), listening, reason: chose.backend === "cpu" && chose.gpuReason ? `boa-ray on the CPU: ${chose.gpuReason}` : "" };
-    if (next === "activeShade") follow(made, mine);
+    if (next === "production" && keepTracer) heldBoaRay = { key, made, sender, listening, reason: chose.backend === "cpu" && chose.gpuReason ? `boa-ray on the CPU: ${chose.gpuReason}` : "" };
+    stopEarlyFrames?.();
+    stopEarlyFrames = null;
+    if (next === "activeShade") follow(made, mine, framesMoved);
   } catch (error) {
     if (mine !== session) return;
     status.value = "error";
@@ -505,8 +698,10 @@ export async function startRender(next: RenderMode): Promise<void> {
   }
 }
 
-/** ActiveShade: the camera and the document, followed while the render runs. */
-function follow(r: BoaRayRenderer, mine: number) {
+let stopEarlyFrames: (() => void) | null = null;
+
+/** ActiveShade: the camera and the document, followed while the render runs; `framesMoved`, a volume's frame moved before it began. */
+function follow(r: BoaRayRenderer, mine: number, framesMoved = false) {
   const camera = renderCamera();
   let last = camera ? JSON.stringify(cameraPlacement(camera)) : "";
   // The views move without telling the document; their camera is compared a few times a second.
@@ -547,26 +742,34 @@ function follow(r: BoaRayRenderer, mine: number) {
     // Unless its depth of field focuses at the target: then the target distance is the focus, which only the scene carries.
     const focusFollows = camera?.params.dof === true && camera.params.customFocus !== true;
     if (camera && changes.every((c) => c.path.startsWith(`node:${camera.node.id}/transform`) || (!focusFollows && c.path === `object:${camera.node.object}/base/params/targetDistance`))) return;
+    resend();
+  });
+  // A sequence's volume shows another frame's file: the scene goes again with it (the time alone changes no document).
+  const stopFrames = onVolumeFrame(() => resend(0));
+  if (framesMoved) resend(0);
+  function resend(settle = 250) {
     window.clearTimeout(pending);
     pending = window.setTimeout(async () => {
       if (mine !== session) return;
-      const written = await scene().catch(() => null);
+      const written = await scenePlugins(undefined, undefined, undefined, undefined, undefined, undefined, "page")
+        .then((w) => withVolumeFiles(w, sender))
+        .catch(() => null);
       if (!written || mine !== session) return;
-      const fresh = written.files.filter((f) => !sent.has(f.name));
-      for (const f of fresh) sent.add(f.name);
+      const { edit, accepted } = sender.edit(written);
       restarted();
-      await r
-        .update(written.text, fresh)
-        .catch((error: unknown) => (problem.value = String(error)));
-      warnings.value = [r.scene.warnings, plainNote(written.plain), fogsUnfollowed()].filter(Boolean).join("\n");
-    }, 250);
-  });
+      const sending = performance.now();
+      await edited(r.update(edit)).then(accepted, (error: unknown) => (problem.value = String(error)));
+      if (edit.files?.some((f) => f.name.startsWith(VOLUME_FILE)) && volumeLoad.value) volumeLoad.value = { ...volumeLoad.value, updateMs: Math.round(performance.now() - sending) };
+      warnings.value = [r.scene.warnings, plainNote(written.plain), ...fileVolumeNotes("boa-ray", true), ...densityMapNotes()].filter(Boolean).join("\n");
+    }, settle);
+  }
   stopFollowing = () => {
     window.clearInterval(timer);
     window.clearTimeout(pending);
     window.clearTimeout(resized);
     stopWatch();
     stopSize();
+    stopFrames();
   };
 }
 
@@ -594,8 +797,11 @@ function halt() {
   session++;
   stopFollowing?.();
   stopFollowing = null;
+  stopEarlyFrames?.();
+  stopEarlyFrames = null;
   // A sequence's kept boa-ray renderer goes when the sequence ends (renderSequence), as its kept tracer does.
-  if (renderer !== heldBoaRay?.made) renderer?.dispose();
+  // The renderer kept between renders goes back to warm.ts (unless it failed); any other goes.
+  if (renderer && renderer !== heldBoaRay?.made && !giveBack(renderer, status.value !== "error")) renderer.dispose();
   renderer = null;
   window.clearInterval(tracerTimer);
   // A sequence's kept tracer goes when the sequence ends (renderSequence).
@@ -608,8 +814,12 @@ function halt() {
   mode.value = null;
 }
 
-/** Stops rendering, a sequence with it; the last image stays in the window. */
+/** Whether the image in the window was stopped before its passes were done: it stays, unfinished. */
+export const stoppedEarly = ref(false);
+
+/** Stops rendering, a sequence with it; the last image stays in the window. The renderer goes, its workers ended at once. */
 export function stopRender(): void {
+  if (status.value === "preparing" || status.value === "rendering") stoppedEarly.value = true;
   sequenceRun++;
   sequence.value = null;
   // A render started now is its own, not the stopped sequence's: it doesn't take the kept tracer, which the sequence's
@@ -632,6 +842,9 @@ export function framesToRender(): number[] {
 export const sequence = ref<{ at: number; total: number; frame: number } | null>(null);
 let sequenceRun = 0;
 
+/** The frame the grain is drawn for (the scene's time, which a sequence sets to each frame it renders). */
+export const grainFrame = () => Math.round(currentTime.value);
+
 /** What the window's image is as a PNG, graded as it is shown but for its Preview Exposure. */
 export async function frameToPng(): Promise<Uint8Array | null> {
   const f = frame.value;
@@ -640,9 +853,10 @@ export async function frameToPng(): Promise<Uint8Array | null> {
   for (let k = 0; k < 600 && denoiseQuality.value !== "off" && usedRenderer.value === "boa-ray" && denoiseInfo.busy; k++) await new Promise((r) => setTimeout(r, 50));
   const d = denoised.value;
   const useDenoised = usedRenderer.value === "boa-ray" && denoiseQuality.value !== "off" && showDenoised.value && d && d.width === f.width && d.height === f.height;
-  const canvas = new OffscreenCanvas(f.width, f.height);
-  canvas.getContext("2d")!.putImageData(gradeImage(f.width, f.height, useDenoised ? d.color : f.color, f.alpha, { ...grade.value, display: { ...grade.value.display, exposure: 0 } }), 0, 0);
-  return new Uint8Array(await (await canvas.convertToBlob({ type: "image/png" })).arrayBuffer());
+  // Encoded from the bytes themselves: a canvas premultiplies by alpha, and thin fog's colour (alpha near 0.04) came back
+  // rounded, darker in Chrome and brighter in Firefox than the render. The bytes are the command line's (gradeImage exact).
+  const image = await gradeImage(f.width, f.height, useDenoised ? d.color : f.color, f.alpha, look.value, { ...display.value, exposure: 0 }, false, true, grainFrame());
+  return encodePng(f.width, f.height, image.data);
 }
 
 type OutputFolder = FileSystemDirectoryHandle & { requestPermission(o: { mode: "readwrite" }): Promise<PermissionState> };
@@ -746,6 +960,11 @@ export const renderOutput = computed(() => {
 
 /** Registers the render actions; studio.ts calls it once it has loaded (the two import each other). */
 export function registerRenderActions(): void {
+  // Another scene (File > New, Open, a room's scene) ends the render: its renderer goes, so nothing traces a scene that is gone.
+  model.onChange((_changes, cause) => {
+    if (cause === "load" && (status.value === "preparing" || status.value === "rendering")) stopRender();
+  });
+  startWarming();
   actions.register("render.production", startFromSetup);
   actions.register("render.window", () => (windowOpen.value = !windowOpen.value));
   actions.register("render.setup", () => (setupOpen.value = !setupOpen.value));

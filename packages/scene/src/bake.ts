@@ -7,6 +7,7 @@
 // - lightmap: the light arriving at each point, without the surface's colour; the material multiplies it at run time,
 //   so textures stay sharp and tiling. "bounce" bakes only light off other surfaces (direct light stays live), "all"
 //   bakes direct light too.
+//   Each light can say otherwise for itself (its Baked Light setting): live or baked whatever the recipe.
 // - complete: the final lit colour, surface times light (plus what glows), in one image: drawn unlit, the cheapest at
 //   run time, with no live light and no tiling detail (Max's CompleteMap).
 // - occlusion: how enclosed each point is, no light at all; works under live lights. In a texture or per vertex.
@@ -14,7 +15,20 @@
 
 /** One output of a recipe. Sizes are an atlas's side in texels; distances are metres. */
 export type BakeOutput =
-  | { kind: "lightmap"; light: "bounce" | "all"; size: number; samples: number; bounces?: number; probesPerMetre?: number }
+  | {
+      kind: "lightmap";
+      light: "bounce" | "all";
+      size: number;
+      /** The preview's. */
+      samples: number;
+      bounces?: number;
+      probesPerMetre?: number;
+      /** "preview" (when left out): seconds, approximate. "traced": path traced by boa-ray, with the light's direction. */
+      engine?: "preview" | "traced";
+      /** The traced bake's: how clean each part is before denoising, as a share of its own light (0.1), and the most passes (4096). */
+      noise?: number;
+      passes?: number;
+    }
   | { kind: "complete"; size: number; samples: number; bounces?: number; probesPerMetre?: number }
   | { kind: "occlusion"; target: "texture" | "vertices"; size?: number; rays: number; distance: number }
   | { kind: "material"; size: number; elements: ("baseColor" | "roughness" | "metalness" | "emission")[]; apply: boolean };
@@ -48,6 +62,13 @@ export const BUILT_IN_RECIPES: readonly BakeRecipe[] = [
     note: "Direct and bounced light in a lightmap; the lights are off on what is baked. For a scene whose lights stay as they are.",
     channel: 2,
     outputs: [{ kind: "lightmap", light: "all", size: 1024, samples: 64 }],
+  },
+  {
+    id: "lightmap-traced",
+    name: "Lightmap, path traced",
+    note: "All light in a lightmap, path traced by boa-ray, for the quality of a render: light through narrow gaps, contact shadows, sun and sky, and normal maps that still read. Seconds to minutes. A light set to Live keeps its direct light out of it.",
+    channel: 2,
+    outputs: [{ kind: "lightmap", light: "all", engine: "traced", size: 1024, samples: 64 }],
   },
   {
     id: "complete",
@@ -102,6 +123,8 @@ function outputProblem(o: unknown): string | null {
     case "lightmap":
       if (o.light !== "bounce" && o.light !== "all") return 'a lightmap\'s light is "bounce" or "all"';
       if (!size(o.size) || !whole(o.samples, 1, 256)) return "a lightmap takes a size of 16 to 8192 and 1 to 256 samples";
+      if (o.engine !== undefined && o.engine !== "preview" && o.engine !== "traced") return 'a lightmap\'s engine is "preview" or "traced"';
+      if (!optional(o.noise, 0, 1) || (o.passes !== undefined && !whole(o.passes, 1, 65536))) return "a traced lightmap's noise is 0 to 1 and its passes 1 to 65536";
       if (!optional(o.bounces, 0, 8) || !optional(o.probesPerMetre, 0.05, 24)) return "a lightmap's bounces are 0 to 8 and its probes a metre 0.05 to 24";
       return null;
     case "complete":
@@ -139,3 +162,10 @@ export function recipeProblem(r: unknown): string | null {
   if (r.outputs.filter((o) => isRecord(o) && (o.kind === "lightmap" || o.kind === "complete")).length > 1) return `recipe ${r.id} has more than one lightmap or complete bake: an object holds one lightmap`;
   return null;
 }
+
+/**
+ * Whether a light's direct light goes into a lightmap: its own Baked Light setting, or the recipe's when that is "auto".
+ * Its bounces are baked either way. A dome, and a sun's sky, are always baked: the views take their diffuse light off
+ * what wears a lightmap.
+ */
+export const bakesDirect = (params: Record<string, unknown>, recipe: "bounce" | "all"): boolean => (params.bakedLight === "baked" ? true : params.bakedLight === "live" ? false : recipe === "all");

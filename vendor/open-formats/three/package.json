@@ -8,7 +8,7 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "type-check": "tsc --noEmit"
+    "type-check": "tsrs --noEmit -p tsconfig.json"
   },
   "dependencies": {
     "@open-formats/max": "workspace:*"
@@ -19,6 +19,7 @@
   "devDependencies": {
     "@types/three": "^0.187.0",
     "three": "^0.187.0",
-    "typescript": "~5.9.3"
+    "tsrs": "7.1.0",
+    "typescript": "7.1.2"
   }
 }

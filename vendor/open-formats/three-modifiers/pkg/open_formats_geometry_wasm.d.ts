@@ -80,6 +80,36 @@ export class Evaluated {
 }
 
 /**
+ * Operands of a Boolean taken as one, for one kernel call where there would be one each
+ * (2026-12-20: 33 vents cut one after another took 0.5 to 5 s, in one Boolean 84 to 167 ms). Each is placed as it is
+ * added, and only while its box meets none of the others', so the group is pieces apart, which the kernel takes
+ * without its self-intersection scan. Each operand keeps its polygons' materials, smoothing and maps.
+ */
+export class OperandGroup {
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * Adds `operand` placed by `matrix` (as `withOperand` takes it) when its box meets none of the group's; false, and
+     * the group as it was, when it meets one.
+     */
+    add(operand: PolyMesh, matrix: Float32Array): boolean;
+    constructor();
+    /**
+     * The operands, in turn, whose box misses `base`'s: a cut that removes nothing there, a piece added apart. A miss
+     * inside the base's box is not told apart within a group.
+     */
+    outside(base: PolyMesh): Uint32Array;
+    /**
+     * The group as one mesh, already placed: give it to `withOperand` or `withOperandSeam` with the identity matrix.
+     */
+    toMesh(): PolyMesh;
+    /**
+     * How many operands the group holds.
+     */
+    readonly count: number;
+}
+
+/**
  * What [`PolyMesh::edit`] made: the new mesh, the level the operation worked at and what is
  * selected there (usually what Max leaves selected: the polygons an Extrude made, the edges a
  * Cap closed), and whether the operation is checked against 3ds Max's own result.
@@ -168,6 +198,12 @@ export class PolyMesh {
      * passes up, or the whole mesh's box when it passes none.
      */
     modContext(): string;
+    /**
+     * What to say about a Boolean step from this mesh to `result` that did nothing useful, though it didn't fail: a cut
+     * that removes nothing, an added piece that touches nothing, an intersection that leaves nothing. `undefined` when
+     * the step did what it should. The operand may be in its own space: only its pieces are counted.
+     */
+    operandNote(operation: string, operand: PolyMesh, result: PolyMesh): string | undefined;
     /**
      * A 3ds Max primitive built as Max builds it, from settings as JSON (`{ "type": "box",
      * "length": 25, … }`; see `Primitive::from_json`). Shaded by its smoothing groups, as Max
@@ -390,6 +426,7 @@ export interface InitOutput {
     readonly __wbg_conformsurface_free: (a: number, b: number) => void;
     readonly __wbg_conformtargets_free: (a: number, b: number) => void;
     readonly __wbg_evaluated_free: (a: number, b: number) => void;
+    readonly __wbg_operandgroup_free: (a: number, b: number) => void;
     readonly __wbg_polyedit_free: (a: number, b: number) => void;
     readonly __wbg_polymesh_free: (a: number, b: number) => void;
     readonly __wbg_sdffield_free: (a: number, b: number) => void;
@@ -416,6 +453,11 @@ export interface InitOutput {
     readonly evaluated_triangles: (a: number, b: number) => void;
     readonly evaluated_uvs: (a: number, b: number) => void;
     readonly noiseVolume: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
+    readonly operandgroup_add: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly operandgroup_count: (a: number) => number;
+    readonly operandgroup_new: () => number;
+    readonly operandgroup_outside: (a: number, b: number, c: number) => void;
+    readonly operandgroup_toMesh: (a: number) => number;
     readonly polyOperations: (a: number) => void;
     readonly polyedit_checked: (a: number) => number;
     readonly polyedit_detached: (a: number, b: number) => void;
@@ -434,6 +476,7 @@ export interface InitOutput {
     readonly polymesh_fromTrianglesCarrying: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => void;
     readonly polymesh_modContext: (a: number, b: number) => void;
     readonly polymesh_note: (a: number, b: number) => void;
+    readonly polymesh_operandNote: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly polymesh_polygons: (a: number) => number;
     readonly polymesh_primitive: (a: number, b: number, c: number) => void;
     readonly polymesh_selectionIndices: (a: number, b: number) => void;

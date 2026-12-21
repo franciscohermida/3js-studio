@@ -20,6 +20,7 @@ import {
   isFrozen,
   isShown,
   metresPerUnit,
+  objectSpec,
   type ModifierRecord,
   type PolyMesh,
   type SubObjectSelection,
@@ -32,16 +33,22 @@ import { attribute, diffuseColor, float, lights, texture, uniform, uv, vec4 } fr
 import { MeshBasicNodeMaterial, MeshLambertNodeMaterial, MeshPhongNodeMaterial, MeshPhysicalNodeMaterial, MeshStandardNodeMaterial } from "three/webgpu";
 import { type Modifier, ModifierStack, shapeFrom, type ShapeSettings, type SplineShape } from "@open-formats/three-modifiers";
 import { wantVertexBakes } from "./vertexBakes.ts";
+import { bakedIrradiance, wearBakedLight } from "./bakedLight.ts";
 import * as THREE from "three";
 
-import { disposeVisual, lightVisual } from "./lightView.ts";
+import { densityMapsOf, disposeVisual, lightVisual } from "./lightView.ts";
 import { type Batch, edgesBatch, surfaceBatch } from "./batches.ts";
 import { setRenderMaterial } from "./render/renderMaterial.ts";
 import { evaluateGraph, graphInstances, graphLookupIn, graphMerges, graphThreeGeometry, inStackSpace, maxPrimitive, recordFor, textShape, operandNodesOf, operandsOf, picksOf, primitiveGeometry, selectionSpec, smoothingOf, toModifier, transformShape, withPickedShapes } from "@3js-studio/cook";
 import { toBytes } from "@3js-studio/poly";
+import { buffersOf, type CookedObject, fromCooked, type OperandNote, passedSelection, type PassedSelection, toCooked } from "./cookMessage.ts";
 
 interface Evaluated {
-  stack: ModifierStack;
+  /**
+   * Its stack, or null for an object cooked off the page (the open's cook, in a worker: `cookOffPage`), whose geometry is the
+   * worker's; its stack is built here the first time anything needs it (an edit, its errors, an operand, a picked shape).
+   */
+  stack: ModifierStack | null;
   /** The base as last built, to tell a base edit from a modifier edit. */
   base: string;
   /** Each modifier on the stack, as last pushed. */
@@ -52,11 +59,20 @@ interface Evaluated {
   version: number;
   /** For a file's object: each material id's index on the loader's mesh. */
   materials: Map<number, number> | null;
+  /** For an object cooked off the page: what the engine said of each modifier row, and the base's selection, as the worker's stack had them. */
+  rows?: CookedObject["rows"];
+  baseSelection?: PassedSelection | null;
   /** A graph object's packed copies: a geometry and its copies' matrices each, drawn instanced in the object's space. */
   instances?: { geometry: THREE.BufferGeometry; matrices: Float32Array; count: number }[];
 }
 
 /** A parametric shape's splines; none while its sizes make none (the first moment of a drag). */
+/** A Boolean row's operands the engine applied that did nothing useful; a failed or unset one is the row's error. */
+function operandNotesOf(stack: ModifierStack, row: number): OperandNote[] {
+  if (stack.modifiers[row]?.modifier.type !== "boolean") return [];
+  return stack.operandProblems(row).flatMap((p) => (p.kind === "note" ? [{ id: p.id, note: p.problem }] : []));
+}
+
 function shapeOf(type: string, params: Record<string, unknown>): SplineShape {
   try {
     if (type === "text") return textShape(params);
@@ -103,10 +119,31 @@ const withoutCopy = (m: THREE.Material) => copyOf.get(m) ?? m;
 /** What a file's loader gave each of its meshes, for when no material of the document is assigned. */
 const fileMaterials = new WeakMap<THREE.Mesh, THREE.Material | THREE.Material[]>();
 /** A node's baked light as the views draw it: its lightmap and a multiplier. */
-export type BakedLight = { map: THREE.Texture; intensity: number; /** Direct light baked too: the scene's lights left out, so it isn't counted twice. */ direct?: boolean };
-/** No lights: a fully baked node's view copy takes its light from its lightmap (and the environment) alone. */
-let noLights: unknown = null;
-const copyKey = (flags: DisplayFlags, baked: BakedLight | null) => `${flags.seeThrough}/${flags.backfaceCull}/${baked?.map.uuid ?? ""}/${baked?.direct ? 1 : 0}`;
+export type BakedLight = {
+  map: THREE.Texture;
+  intensity: number;
+  /** The light's direction beside it (a path-traced bake): normal maps read under it. */
+  direction?: THREE.Texture;
+  /** The scene's lights whose direct light isn't in it, drawn live; null for all of them (only bounced light is baked). */
+  live: THREE.Light[] | null;
+};
+/** The lights a baked node's view copy is lit by, for each set of them: those whose light isn't in its lightmap. */
+const lightSets = new Map<string, unknown>();
+const lightsKey = (live: THREE.Light[]) => live.map((l) => l.uuid).join();
+function lightsOf(live: THREE.Light[]): unknown {
+  const key = lightsKey(live);
+  if (!lightSets.has(key)) lightSets.set(key, lights(live));
+  return lightSets.get(key);
+}
+/** A baked light's multiplier as its materials read it. */
+const intensities = new WeakMap<THREE.Texture, { value: number }>();
+function intensityOf(baked: BakedLight) {
+  let held = intensities.get(baked.map);
+  if (!held) intensities.set(baked.map, (held = uniform(baked.intensity) as unknown as { value: number }));
+  held.value = baked.intensity;
+  return held;
+}
+const copyKey = (flags: DisplayFlags, baked: BakedLight | null) => `${flags.seeThrough}/${flags.backfaceCull}/${baked?.map.uuid ?? ""}/${baked?.direction?.uuid ?? ""}/${baked?.live ? lightsKey(baked.live) : "all"}`;
 /**
  * A plain three.js material's node version, its settings copied over as three's own conversion does (NodeLibrary
  * fromMaterial): only a node material takes `lightsNode`, so a fully baked object with a plain material (an imported
@@ -133,10 +170,11 @@ function viewMaterial(base: THREE.Material, flags: DisplayFlags, baked: BakedLig
   let made = copies.get(key);
   if (!made) {
     let copy: THREE.Material;
-    if (baked?.direct && asNode(base)) {
+    if (baked && asNode(base)) {
       copy = new NODE_CLASSES[base.type]!();
       copySettings(base, copy);
     } else copy = base.clone();
+    if (baked) wearBakedLight(copy, baked.map, baked.direction, intensityOf(baked));
     copies.set(key, (made = { copy, version: -1 }));
     copyOf.set(copy, base);
     base.addEventListener("dispose", () => copy.dispose());
@@ -204,7 +242,8 @@ function lookMaterial(base: THREE.Material, mesh: THREE.Mesh, bake: BakeLooks, f
       const ao = vertex ? attribute("bakedOcclusion", "float") : texture(source!, uv(source!.channel)).r;
       out = vec4(ao, ao, ao, float(1));
     } else {
-      const light = texture(source!, uv(source!.channel)).rgb.mul(intensity);
+      // What a matt surface sends back of it: over π, as three's own shading has it (left out, the look was 3 times too bright).
+      const light = bakedIrradiance(source!, bake.light!.direction).mul(intensity).div(Math.PI);
       // The surface's colour as the material computes it (its maps and graphs included), before any lighting.
       out = look === "bakedLight" ? vec4(light, float(1)) : vec4(diffuseColor.rgb.mul(light), diffuseColor.a);
     }
@@ -255,10 +294,8 @@ function syncViewCopy(base: THREE.Material, flags: DisplayFlags, copy: THREE.Mat
   if (copy.type !== base.type && asNode(base)) copySettings(base, copy);
   else copy.copy(base);
   if (baked) {
-    const lit = copy as THREE.MeshStandardMaterial;
-    lit.lightMap = baked.map;
-    lit.lightMapIntensity = baked.intensity;
-    if (baked.direct && (copy as { isNodeMaterial?: boolean }).isNodeMaterial) (copy as unknown as { lightsNode: unknown }).lightsNode = (noLights ??= lights([]));
+    intensityOf(baked);
+    if (baked.live) (copy as unknown as { lightsNode: unknown }).lightsNode = lightsOf(baked.live);
   }
   if (flags.seeThrough) {
     // Max's X-Ray: the object at about a third, so what is behind and inside shows.
@@ -306,7 +343,21 @@ export interface SceneViewOptions {
   graphColour?: (object: Id) => string | undefined;
   /** The attributes a graph object's material reads (Attribute maps): kept on what it draws. */
   graphAttributes?: (object: Id) => string[];
+  /**
+   * The open's cook off the page (a new document, `update("all")`): the objects given, in order (what each reads first), cooked
+   * elsewhere (a worker running this same class's `cookOnly` over the document), each handed back to `land` as it is done.
+   * Left out, everything cooks here.
+   */
+  cookOffPage?: (objects: Id[], land: (id: Id, cooked: CookedObject) => void) => Promise<void>;
+  /**
+   * Readies what an object cooked off the page draws before it shows (the views' renderer compiling its materials, apart from
+   * the frame): it stays hidden until this is done. Left out, it shows at once.
+   */
+  prepareDrawn?: (drawn: THREE.Object3D) => Promise<void>;
 }
+
+/** Whether this is a tab in the background, which draws no frames (never so in a worker, which has no document). */
+const hiddenTab = () => globalThis.document?.visibilityState === "hidden";
 
 /** Max's object space (Z up) as three's (Y up). */
 const TO_THREE = new THREE.Matrix4().makeRotationX(-Math.PI / 2);
@@ -357,6 +408,8 @@ export class SceneView {
   }
   /** Files' objects whose stacks should run. */
   #wanted = new Set<Id>();
+  /** Objects being cooked off the page: drawn as each lands (`#land`), or cooked here if anything needs one first. */
+  #pending = new Set<Id>();
   /** Objects whose Editable Poly selection (what the base passes up its stack) was written. */
   #selectionChanged = new Set<Id>();
   #materials = new Map<
@@ -378,6 +431,11 @@ export class SceneView {
   /** The Group drawing a node. */
   groupOf(id: Id): THREE.Group | undefined {
     return this.#drawn.get(id)?.group;
+  }
+
+  /** The group in Max's object space that draws a node, hidden with it: where a plugin hangs what it draws for one of its objects. */
+  spaceOf(id: Id): THREE.Group | undefined {
+    return this.#drawn.get(id)?.space;
   }
 
   /** What draws a node, without its children: its surface and edges, or what the file drew. */
@@ -404,7 +462,49 @@ export class SceneView {
       this.#wanted.add(object);
       this.#evaluate(object);
     }
-    return this.#evaluated.get(object)?.stack;
+    // Cooked off the page, or still being: its stack is built now.
+    if (this.#pending.has(object) || (this.#evaluated.has(object) && !this.#evaluated.get(object)!.stack)) this.#evaluate(object);
+    return this.#evaluated.get(object)?.stack ?? undefined;
+  }
+
+  /** What the engine says of a modifier row's failure, without building a stack an object cooked off the page hasn't got. */
+  modifierError(object: Id, row: number): string | null {
+    const evaluated = this.#evaluated.get(object);
+    if (evaluated && !evaluated.stack && evaluated.rows) return evaluated.rows[row]?.error ?? null;
+    return this.stackOf(object)?.error(row) ?? null;
+  }
+
+  /** What the engine notes of a modifier row that works, likewise. */
+  modifierNote(object: Id, row: number): string | null {
+    const evaluated = this.#evaluated.get(object);
+    if (evaluated && !evaluated.stack && evaluated.rows) return evaluated.rows[row]?.note ?? null;
+    return this.stackOf(object)?.note(row) ?? null;
+  }
+
+  /** A Boolean row's operands that were applied but did nothing useful (a cut that missed), each by its id, likewise. */
+  operandNotes(object: Id, row: number): OperandNote[] {
+    const evaluated = this.#evaluated.get(object);
+    if (evaluated && !evaluated.stack && evaluated.rows) return evaluated.rows[row]?.operandNotes ?? [];
+    const stack = this.stackOf(object);
+    return stack ? operandNotesOf(stack, row) : [];
+  }
+
+  /** The sub-object selection leaving a row (-1: the base), in brief, likewise. */
+  selectionLeaving(object: Id, index: number): PassedSelection | null {
+    const evaluated = this.#evaluated.get(object);
+    if (evaluated && !evaluated.stack && evaluated.rows) return index === -1 ? (evaluated.baseSelection ?? null) : (evaluated.rows[index]?.selection ?? null);
+    try {
+      return passedSelection(this.stackOf(object)?.selection(index));
+    } catch {
+      return null;
+    }
+  }
+
+  /** Whether what an object's stack ends in is lines (a spline or shape), likewise. */
+  endsInShape(object: Id): boolean {
+    const evaluated = this.#evaluated.get(object);
+    if (evaluated && !evaluated.stack) return evaluated.geometry === this.#empty && evaluated.edges !== this.#empty;
+    return !!this.stackOf(object)?.shape();
   }
 
   /** Whether an object's stack has run. */
@@ -434,8 +534,8 @@ export class SceneView {
     const doc = this.#doc();
     const object = doc.nodes[picked]?.object;
     if (!object || object === id) return null;
-    if (!this.#evaluated.has(object)) this.#evaluate(object);
-    const shape = this.#evaluated.get(object)?.stack.shape();
+    if (!this.#evaluated.get(object)?.stack) this.#evaluate(object);
+    const shape = this.#evaluated.get(object)?.stack?.shape();
     if (!shape) return null;
     if (!inStackSpace(type, name)) return shape;
     const owner = Object.values(doc.nodes).find((n) => n.object === id);
@@ -460,12 +560,12 @@ export class SceneView {
         const made = this.generatedMesh?.(o.id);
         return made ? [{ ...out, bytes: ModifierStack.fromGeometry(made.geometry).toBytes(), matrix: [...into.elements] }] : [];
       }
-      if (!this.#evaluated.has(node.object)) {
+      if (!this.#evaluated.get(node.object)?.stack) {
         this.#wanted.add(node.object);
         this.#evaluate(node.object);
       }
       const source = this.#evaluated.get(node.object);
-      return source ? [{ ...out, bytes: source.stack.toBytes(), matrix: [...into.clone().multiply(this.#objectSpace(o.id)).elements] }] : [];
+      return source?.stack ? [{ ...out, bytes: source.stack.toBytes(), matrix: [...into.clone().multiply(this.#objectSpace(o.id)).elements] }] : [];
     });
   }
 
@@ -502,13 +602,13 @@ export class SceneView {
           now.add(`${k}/${key}`);
           continue;
         }
-        // A file's object runs its stack for this: its mesh is what the operand gives.
-        if (!this.#evaluated.has(object)) {
+        // A file's object runs its stack for this: its mesh is what the operand gives. So does one cooked off the page.
+        if (!this.#evaluated.get(object)?.stack) {
           this.#wanted.add(object);
           this.#evaluate(object);
         }
         const source = this.#evaluated.get(object);
-        if (!source) continue;
+        if (!source?.stack) continue;
         const cache = base ? `${object}:base` : object;
         let kept = this.#operandBytes.get(cache);
         if (kept?.version !== source.version) this.#operandBytes.set(cache, (kept = { version: source.version, bytes: source.stack.toBytes(base ? -1 : undefined) }));
@@ -572,6 +672,8 @@ export class SceneView {
     if (changes === "all") {
       // A new document: a file's objects show the loader's meshes again until edited.
       this.#wanted.clear();
+      this.#pending.clear();
+      this.#preparing.clear();
       for (const id of [...this.#evaluated.keys()]) this.#dropObject(id);
       for (const id of Object.keys(doc.objects)) if (differs(id)) this.#wanted.add(id);
       Object.keys(doc.objects).forEach((id) => (objects.add(id), this.#baseChanged.add(id)));
@@ -603,6 +705,13 @@ export class SceneView {
         // Materials and maps change in place (materials/build.ts): no node needs drawing again, unless what it draws
         // with changes: a Multi/Sub-Object's array, or a file's material leaving what the loader drew.
         else if (record.kind === "material" || record.kind === "map") {
+          // A Fog Volume whose Density Map this is, or a map wired below it (a key moving its offset: the fog drifts), is
+          // drawn again with it.
+          if (record.kind === "map")
+            for (const n of Object.values(doc.nodes)) {
+              const base = n.object ? doc.objects[n.object]?.base : undefined;
+              if (base?.kind === "helper" && typeof base.params.densityMap === "string" && base.params.densityMap && densityMapsOf(base.params, doc.maps).some((m) => m.id === record.id)) nodes.add(n.id);
+            }
           for (const n of Object.values(doc.nodes)) {
             const m = n.material ? doc.materials?.[n.material] : undefined;
             if (m && (m.type === "multi" || m.file)) nodes.add(n.id);
@@ -685,7 +794,12 @@ export class SceneView {
       order.push(id);
     };
     for (const id of objects) visit(id);
+    // A new document's objects that a worker can cook (what they are made from is the document's alone) are cooked there, and
+    // drawn as each lands; the rest cook here, now.
+    const offPage = changes === "all" && this.#options.cookOffPage ? this.#offPageOf(order, readsOf) : new Set<Id>();
+    for (const id of offPage) this.#pending.add(id);
     for (const id of order) {
+      if (offPage.has(id)) continue;
       // One object the engine can't read isn't the whole scene's problem.
       try {
         this.#evaluate(id);
@@ -712,8 +826,197 @@ export class SceneView {
       const record = recordOf(c.path);
       return record?.kind === "node" && this.#kept.has(record.id) && /\/transform(\/|$)/.test(c.path);
     });
-    if (!keptOnly) this.#scheduleBatches();
+    // While objects cooked off the page land, the batches wait for the last (`#landSome`): made over each landing they cost
+    // every few frames a merge of the whole scene.
+    if (!keptOnly && !this.#pending.size) this.#scheduleBatches();
     this.#options.onDrawn?.();
+    if (offPage.size) {
+      const sent = order.filter((id) => offPage.has(id));
+      // Whatever didn't land (the worker failed, or stopped) cooks here, so nothing stays undrawn.
+      void this.#options.cookOffPage!(sent, (id, cooked) => this.#arrive(id, cooked)).catch(() => undefined).then(() => this.#cookHere(sent));
+    }
+  }
+
+  /**
+   * Which of a new document's objects a worker can cook, from `order` (what each reads first): a primitive, an Editable Poly, a
+   * shape or a spline, or a Reference to one, whose operands and picked shapes are such objects too, at its end result (no row
+   * chosen in Modify, no preview). A file's object, a graph or what a host app makes needs the page.
+   */
+  #offPageOf(order: Id[], readsOf: Map<Id, Id[]>): Set<Id> {
+    const doc = this.#doc();
+    const preview = this.#options.editPreview?.()?.object;
+    const out = new Set<Id>();
+    for (const id of order) {
+      const o = doc.objects[id];
+      if (!o || id === preview || this.#options.upTo?.(id) !== undefined) continue;
+      const kind = o.base.kind;
+      if (kind === "reference" ? !out.has(o.base.object) : kind !== "primitive" && kind !== "poly" && kind !== "shape" && kind !== "spline") continue;
+      if ((readsOf.get(id) ?? []).some((node) => !out.has(doc.nodes[node]?.object ?? ""))) continue;
+      out.add(id);
+    }
+    return out;
+  }
+
+  /** Objects still waiting for the worker, cooked here and drawn. */
+  #cookHere(ids: readonly Id[]) {
+    // What arrived and waits its turn to land isn't left over.
+    const queued = new Set(this.#arrived.map((a) => a.id));
+    const left = ids.filter((id) => this.#pending.has(id) && !queued.has(id));
+    if (!left.length) return;
+    const doc = this.#doc();
+    for (const id of left) {
+      try {
+        this.#evaluate(id);
+      } catch (error) {
+        console.error(`${doc.objects[id]?.base.kind ?? "An object"} ${id} couldn't be evaluated:`, error);
+      }
+    }
+    const objects = new Set(left);
+    for (const node of Object.values(doc.nodes))
+      if (node.object && objects.has(node.object)) {
+        this.#drawNode(node.id);
+        this.#drawn.get(node.id)?.group.updateMatrixWorld(true);
+      }
+    this.#scheduleBatches();
+    this.#options.onDrawn?.();
+  }
+
+  /** What the worker has sent and the views haven't drawn yet: drawn a few a frame (`#landSome`). */
+  #arrived: { id: Id; cooked: CookedObject }[] = [];
+  #landing: { frame: number; timer: ReturnType<typeof setTimeout> } | null = null;
+  /** Nodes landed from the worker and hidden until the views' renderer has prepared what they draw (`prepareDrawn`), each with its drawing. */
+  #preparing = new Map<Id, object>();
+
+  /**
+   * What of a new document hasn't reached the views yet: objects the worker is still cooking or that wait their turn to land,
+   * and nodes kept hidden while the views' renderer prepares their materials. Whatever reads the whole scene waits for both
+   * to be 0 (settled.ts `sceneArrived`): an export begun meanwhile left them out.
+   */
+  arriving(): { objects: number; preparing: number } {
+    return { objects: this.#pending.size, preparing: this.#preparing.size };
+  }
+
+  /** An object cooked off the page has arrived: drawn in its turn, a few a frame, so no frame draws many new things at once. */
+  #arrive(id: Id, cooked: CookedObject) {
+    this.#arrived.push({ id, cooked });
+    this.#landLater();
+  }
+
+  /**
+   * The next landing: on the next frame, or after a moment where frames don't come (a hidden tab draws none, and there what
+   * arrived waited until the tab was shown).
+   */
+  #landLater() {
+    if (this.#landing) return;
+    const go = () => {
+      if (!this.#landing) return;
+      cancelAnimationFrame(this.#landing.frame);
+      clearTimeout(this.#landing.timer);
+      this.#landing = null;
+      this.#landSome();
+    };
+    this.#landing = { frame: requestAnimationFrame(go), timer: setTimeout(go, 100) };
+  }
+
+  /** Lands what arrived for a few milliseconds of this frame, the rest the next; in a hidden tab, which draws nothing, all of it. */
+  #landSome() {
+    const until = hiddenTab() ? Infinity : performance.now() + 6;
+    while (this.#arrived.length && performance.now() < until) {
+      const { id, cooked } = this.#arrived.shift()!;
+      this.#land(id, cooked);
+    }
+    if (this.#arrived.length) this.#landLater();
+    // The last of a cook landed: the batches are made once, over everything.
+    else if (!this.#pending.size) {
+      this.#scheduleBatches();
+      this.#options.onDrawn?.();
+    }
+  }
+
+  /** An object cooked off the page lands: drawn as the worker made it; its stack is built here when something needs it. */
+  #land(id: Id, cooked: CookedObject) {
+    // Cooked here meanwhile (an edit, an operand), or another document opened: what the worker made is let go.
+    if (!this.#pending.delete(id)) return;
+    const doc = this.#doc();
+    if (!doc.objects[id]) return;
+    let geometry = this.#empty;
+    let edges = this.#empty;
+    if (cooked.lines) {
+      edges = fromCooked(cooked.lines);
+      edges.computeBoundingSphere();
+    } else if (cooked.surface) {
+      geometry = fromCooked(cooked.surface);
+      edges = new THREE.BufferGeometry();
+      edges.setAttribute("position", geometry.getAttribute("position"));
+      const polygonEdges = (geometry.userData.modifiers as { edges?: Uint32Array } | undefined)?.edges;
+      if (polygonEdges) edges.setIndex(new THREE.BufferAttribute(polygonEdges, 1));
+      geometry.computeBoundingSphere();
+      edges.boundingSphere = geometry.boundingSphere?.clone() ?? null;
+    }
+    this.#evaluated.set(id, { stack: null, base: cooked.base, modifiers: [], geometry, edges, version: 1, materials: null, rows: cooked.rows, baseSelection: cooked.base_selection ?? null });
+    for (const node of Object.values(doc.nodes)) {
+      if (node.object !== id) continue;
+      this.#drawNode(node.id);
+      const drawn = this.#drawn.get(node.id);
+      if (!drawn) continue;
+      drawn.group.updateMatrixWorld(true);
+      // Hidden until the views' renderer has its materials ready, so its first frame doesn't build them. A hidden tab draws no
+      // frame, so there it shows at once.
+      const prepare = this.#options.prepareDrawn;
+      if (prepare && drawn.space.visible && !hiddenTab()) {
+        drawn.space.visible = false;
+        this.#preparing.set(node.id, drawn);
+        void prepare(drawn.space)
+          // Shown all the same (its first frame builds what the compile didn't), and said.
+          .catch((error) => console.error(`3js Studio: ${node.name ?? node.id}'s materials couldn't be compiled ahead of its first draw:`, error))
+          .then(() => {
+            if (this.#preparing.get(node.id) === drawn) this.#preparing.delete(node.id);
+            const now = this.#doc().nodes[node.id];
+            if (now && this.#drawn.get(node.id) === drawn) drawn.space.visible = this.#visible(now);
+            this.#options.onDrawn?.();
+          });
+      }
+    }
+    this.#options.onDrawn?.();
+  }
+
+  /**
+   * A worker's cook of a document (`cookOffPage`): each of `ids`, in the order given (what each reads first), evaluated by this
+   * class's own code and handed to `each` with the buffers it may give away.
+   */
+  cookOnly(ids: readonly Id[], each: (id: Id, cooked: CookedObject, transfer: ArrayBuffer[]) => void): void {
+    for (const id of ids) this.#baseChanged.add(id);
+    for (const id of ids) {
+      try {
+        this.#evaluate(id);
+      } catch (error) {
+        console.error(`${this.#doc().objects[id]?.base.kind ?? "An object"} ${id} couldn't be evaluated:`, error);
+        continue;
+      }
+      const evaluated = this.#evaluated.get(id);
+      if (!evaluated) continue;
+      const stack = evaluated.stack!;
+      const selectionAt = (k: number) => {
+        try {
+          return passedSelection(stack.selection(k));
+        } catch {
+          return null;
+        }
+      };
+      const cooked: CookedObject = {
+        base: evaluated.base,
+        rows: stack.modifiers.map((_, k) => {
+          const operandNotes = operandNotesOf(stack, k);
+          return { error: stack.error(k) ?? null, note: stack.note(k) ?? null, selection: selectionAt(k), ...(operandNotes.length && { operandNotes }) };
+        }),
+        base_selection: selectionAt(-1),
+      };
+      if (evaluated.geometry !== this.#empty) cooked.surface = toCooked(evaluated.geometry);
+      else if (evaluated.edges !== this.#empty) cooked.lines = toCooked(evaluated.edges);
+      // A copy goes, its buffers given away: what reads this object later in the cook (a Reference, a Boolean) needs its own.
+      const copy = structuredClone(cooked);
+      each(id, copy, buffersOf(copy));
+    }
   }
 
   /** Where the batches are drawn from: added to the views' scene by whoever holds them. */
@@ -914,6 +1217,8 @@ export class SceneView {
   }
 
   #evaluate(id: Id) {
+    // Cooked here now: what the worker sends for it is let go (`#land`).
+    this.#pending.delete(id);
     const doc = this.#doc();
     const object = doc.objects[id];
     if (!object) return;
@@ -948,9 +1253,10 @@ export class SceneView {
       // Conform's `before`: its targets as they stood before their own stacks, named apart (`id:base`), as the cooker does.
       .map((m) => (m.type === "conform" && Array.isArray(m.params.before) ? { ...m, params: { ...m.params, before: (m.params.before as Id[]).map((t) => `${t}:base`) } } : m));
     let evaluated = this.#evaluated.get(id);
-    const rebuilt = !evaluated || evaluated.base !== base || changed;
-    if (!evaluated || evaluated.base !== base || changed) {
-      evaluated?.stack.dispose();
+    // Cooked off the page, it has no stack yet: built now, from its base.
+    const rebuilt = !evaluated || !evaluated.stack || evaluated.base !== base || changed;
+    if (!evaluated || !evaluated.stack || evaluated.base !== base || changed) {
+      evaluated?.stack?.dispose();
       for (const i of evaluated?.instances ?? []) i.geometry.dispose();
       let instances: Evaluated["instances"];
       const exact =
@@ -958,9 +1264,9 @@ export class SceneView {
           ? maxPrimitive(object.base.type, object.base.params)
           : null;
       let stack: ModifierStack;
-      const sourceShape = source?.stack.shape();
+      const sourceShape = source?.stack?.shape();
       if (sourceShape) stack = ModifierStack.fromShape(sourceShape);
-      else if (source) stack = ModifierStack.fromMesh(source.stack.toBytes());
+      else if (source?.stack) stack = ModifierStack.fromMesh(source.stack.toBytes());
       else if (object.base.kind === "import") {
         fromFile = this.#options.importedBase?.(object.base.source, object.base.index) ?? null;
         if (!fromFile) return;
@@ -999,7 +1305,7 @@ export class SceneView {
       };
       this.#evaluated.set(id, evaluated);
     } else {
-      const stack = evaluated.stack;
+      const stack = evaluated!.stack!;
       const same =
         evaluated.modifiers.length === modifiers.length &&
         evaluated.modifiers.every((m, k) => m.id === modifiers[k]!.id);
@@ -1017,16 +1323,18 @@ export class SceneView {
         evaluated.modifiers = modifiers.map((m) => ({ id: m.id, json: JSON.stringify(m) }));
       }
     }
+    // Built or kept above: an object's own stack from here on.
+    const stack = evaluated!.stack!;
     // The Editable Poly's selection, for the modifiers above that act on what is picked.
-    const selectionHook = (evaluated.stack as unknown as SelectionStack).setBaseSelection;
-    if (selectionHook && object.base.kind === "poly" && (rebuilt || this.#selectionChanged.has(id))) selectionHook.call(evaluated.stack, selectionSpec(object.base.mesh.selection));
+    const selectionHook = (stack as unknown as SelectionStack).setBaseSelection;
+    if (selectionHook && object.base.kind === "poly" && (rebuilt || this.#selectionChanged.has(id))) selectionHook.call(stack, selectionSpec(object.base.mesh.selection));
     this.#selectionChanged.delete(id);
-    if (modifiers.some((m) => m.type === "boolean" || m.type === "conform")) this.#setOperands(id, evaluated.stack, modifiers);
+    if (modifiers.some((m) => m.type === "boolean" || m.type === "conform")) this.#setOperands(id, stack, modifiers);
     const upTo = this.#toEndResult ? undefined : this.#options.upTo?.(id);
     // Still a shape at this row: lines, no surface.
-    const shape = evaluated.stack.shape(upTo === undefined ? {} : { upTo });
+    const shape = stack.shape(upTo === undefined ? {} : { upTo });
     if (shape) {
-      const lines = evaluated.stack.lines(upTo === undefined ? {} : { upTo });
+      const lines = stack.lines(upTo === undefined ? {} : { upTo });
       // Its knots, in the lines' own space: the Vertex snap takes them (snaps.ts); the lines alone are its interpolation.
       lines.userData.knots = Float32Array.from(shape.splines.flatMap((s) => s.knots.flatMap((k) => k.point)));
       lines.computeBoundingSphere();
@@ -1037,7 +1345,7 @@ export class SceneView {
       evaluated.version++;
       return;
     }
-    const geometry = evaluated.stack.geometry(upTo === undefined ? {} : { upTo });
+    const geometry = stack.geometry(upTo === undefined ? {} : { upTo });
     // A file's stack carries material ids in its groups; the loader's mesh numbers its materials its own way.
     if (evaluated.materials) for (const group of geometry.groups) group.materialIndex = evaluated.materials.get(group.materialIndex ?? 0) ?? 0;
     const edges = new THREE.BufferGeometry();
@@ -1261,7 +1569,11 @@ export class SceneView {
     const base = node.object ? baseObjectOf(doc, node.object)?.base : undefined;
     const color = isFrozen(doc, node) ? FROZEN : node.wireColor;
     const helper = base?.kind === "light" || base?.kind === "camera" || base?.kind === "helper";
-    const key = helper ? JSON.stringify([base.type, base.params, color, metresPerUnit(doc)]) : "";
+    // The name too: a plugin's object may render a cache named after it; and whether its kind is known, as a plugin's comes
+    // known when the plugin loads after the scene.
+    // A Fog Volume's Density Map is a map of the scene's: what it and the maps wired below it are now draws with it.
+    const density = helper ? densityMapsOf(base.params, doc.maps) : null;
+    const key = helper ? JSON.stringify([base.type, base.params, color, metresPerUnit(doc), node.name, !!objectSpec(base.type), density]) : "";
     if (drawn.light?.key === key) return;
     if (drawn.light) {
       drawn.light.group.removeFromParent();
@@ -1269,7 +1581,7 @@ export class SceneView {
       drawn.light = null;
     }
     if (!helper) return;
-    const group = lightVisual(base.type, base.params, color, metresPerUnit(this.#doc()));
+    const group = lightVisual(base.type, base.params, color, metresPerUnit(this.#doc()), node.name, doc.maps);
     group.traverse((o) => (o.userData.studioId = node.id));
     drawn.space.add(group);
     drawn.light = { group, key };
@@ -1289,6 +1601,13 @@ export class SceneView {
       drawn.space.updateWorldMatrix(true, false);
       out.push({ id, type: base.type, params: base.params, space: drawn.space.matrixWorld.clone() });
     }
+    return out;
+  }
+
+  /** The three.js lights these nodes draw, for what is lit by them alone (a baked surface's live lights); a hidden one is off. */
+  threeLightsOf(ids: Iterable<Id>): THREE.Light[] {
+    const out: THREE.Light[] = [];
+    for (const id of ids) this.#drawn.get(id)?.group.traverseVisible((o) => o instanceof THREE.Light && out.push(o));
     return out;
   }
 
@@ -1372,12 +1691,13 @@ export class SceneView {
     // A file's drawing is kept by whoever handed it over (a redo puts it back).
     if (drawn.imported) for (const part of drawn.imported) part.removeFromParent();
     this.#drawn.delete(id);
+    this.#preparing.delete(id);
   }
 
   #dropObject(id: Id) {
     const evaluated = this.#evaluated.get(id);
     if (!evaluated) return;
-    evaluated.stack.dispose();
+    evaluated.stack?.dispose();
     for (const i of evaluated.instances ?? []) i.geometry.dispose();
     this.#operandBytes.delete(id);
     if (evaluated.geometry !== this.#empty) evaluated.geometry.dispose();

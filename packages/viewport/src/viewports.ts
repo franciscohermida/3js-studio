@@ -38,7 +38,7 @@ import { ensureBoundsTrees, installBvh } from "./bvh.ts";
 import { Gizmo, type GizmoStyle, type TransformMode } from "./gizmo.ts";
 import { disposeGroup, type GridColors, gridReach, makeGrid, spacingFor } from "./grid.ts";
 import { WebGPURenderer } from "three/webgpu";
-
+import { readyForCanvas, webgpuRenderer } from "./webgpu.ts";
 import { LAYER } from "./layers.ts";
 import { type Point2, type RegionDraw, regionBounds, type RegionSelect, type RegionShape, regionTest, segmentInRegion } from "./region.ts";
 import { type Shading, View, type ViewKind, type ViewSnapshot, viewAxes } from "./view.ts";
@@ -315,7 +315,7 @@ export class Viewports {
     this.gizmo = this.#makeGizmo(scene, options.gizmo ?? "max");
 
     this.#hosted = !!options.renderer;
-    this.renderer = options.renderer ?? new WebGPURenderer({ antialias: true });
+    this.renderer = options.renderer ?? webgpuRenderer({ antialias: true });
     this.renderer.autoClear = false;
     const canvas = this.renderer.domElement;
     if (!this.#hosted) {
@@ -1455,6 +1455,16 @@ export class Viewports {
   }
 
   #drawViews(renderer: this["renderer"]) {
+    // To the canvas, whatever another draw or a compile left set (webgpu.ts readyForCanvas).
+    const giveBack = readyForCanvas(renderer);
+    try {
+      this.#drawEach(renderer);
+    } finally {
+      giveBack();
+    }
+  }
+
+  #drawEach(renderer: this["renderer"]) {
     renderer.setScissorTest(false);
     renderer.setClearColor(clearColor(new Color(this.#colors.orthographic).offsetHSL(0, 0, -0.06), renderer));
     renderer.clear();

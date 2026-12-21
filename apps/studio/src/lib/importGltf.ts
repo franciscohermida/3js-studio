@@ -117,7 +117,7 @@ export async function readGltf(source: string, bytes: Uint8Array): Promise<Impor
   root.traverse((o) => {
     if (!(o instanceof THREE.DirectionalLight)) return;
     const k = index++;
-    const object: SceneObject = { id: `gltf-object:${k}`, base: { kind: "light", type: "directLight", params: { enabled: true, color: `#${o.color.getHexString()}`, intensity: o.intensity } }, modifiers: [] };
+    const object: SceneObject = { id: `gltf-object:${k}`, base: { kind: "light", type: "directLight", params: { enabled: true, color: `#${o.color.getHexString()}`, intensity: o.intensity, overshoot: true } }, modifiers: [] };
     doc.objects[object.id] = object;
     // three's light shines from its place toward its target; a Free Direct shines down its own −Z.
     const matrix = new THREE.Matrix4().lookAt(o.getWorldPosition(new THREE.Vector3()), o.target.getWorldPosition(new THREE.Vector3()), new THREE.Vector3(0, 1, 0));

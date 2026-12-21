@@ -2,12 +2,11 @@
 // The four viewports, and what sits on them: each view's frame, its label menus (the view, and how
 // it is drawn), and what to do when the scene is empty.
 import { chordFor } from "@3js-studio/behaviour";
-import type { ViewKind } from "@3js-studio/viewport";
+import { onRendererTrouble, type ViewKind, webgpuRenderer } from "@3js-studio/viewport";
 import { TresCanvas } from "@tresjs/core";
 import { NeutralToneMapping, PCFShadowMap } from "three";
-import { WebGPURenderer } from "three/webgpu";
 import { choiceOf, pickChoice, RENDERER_CHOICES } from "../lib/render/renderers.ts";
-import { computed, ref, toValue, useTemplateRef, watch, watchEffect } from "vue";
+import { computed, onBeforeUnmount, ref, toValue, useTemplateRef, watch, watchEffect } from "vue";
 
 import {
   actions,
@@ -36,12 +35,56 @@ defineProps<{ dragging: boolean }>();
 // The scene's notes over the views, and their tools (lib/notes.ts).
 initNotes();
 
-/** The views draw on WebGPU; three falls back to WebGL 2 by itself where a browser has no WebGPU. Tres awaits its init(). */
+/** The views draw on WebGPU only (no WebGL 2 fallback: @3js-studio/viewport webgpuRenderer). Tres awaits its init(). */
+let viewsRenderer: unknown = null;
 const makeRenderer = ({ canvas }: { canvas: Parameters<typeof toValue<HTMLCanvasElement>>[0] }) => {
-  const renderer = new WebGPURenderer({ canvas: toValue(canvas), antialias: true });
+  const renderer = webgpuRenderer({ canvas: toValue(canvas), antialias: true });
   renderer.onDeviceLost = (info) => viewsLost(info);
+  // three passes its error record ({ api, type, message }), though its types say a string.
+  renderer.onError = ((info: { type?: string; message?: string }) => viewsGpuError(info)) as never;
+  viewsRenderer = renderer;
   return renderer;
 };
+
+/**
+ * What stops the views is said over them, in plain words with what to do, and as a console error (an agent's page_errors).
+ * A view that has stopped drawing keeps its last picture, which looks like a working view.
+ */
+const viewsNotice = ref("");
+let noticeTimer = 0;
+function sayOverViews(text: string, forMs = 10_000) {
+  window.clearTimeout(noticeTimer);
+  viewsNotice.value = text;
+  if (forMs) noticeTimer = window.setTimeout(() => (viewsNotice.value = ""), forMs);
+}
+// The renderer put right after something left it drawing elsewhere, or a compile that holds the rest back.
+onBeforeUnmount(
+  onRendererTrouble((renderer, message) => {
+    if (renderer !== viewsRenderer) return;
+    sayOverViews(`The views: ${message} If they still look stuck, save, then reload the page.`, 20_000);
+  }),
+);
+/** The views have stopped for good (until a reload): their last picture is covered, so it isn't taken for a working view. */
+const viewsStopped = ref(false);
+
+/**
+ * The GPU refusing the views' work: what it refused isn't drawn. Out of memory is the one a person can act on (other tabs
+ * or programs holding the GPU); another error is said as the GPU gave it. Once every few seconds at most.
+ */
+let gpuErrorSaid = 0;
+function viewsGpuError(info: { type?: string; message?: string }) {
+  const out = info.type === "GPUOutOfMemoryError";
+  console.error(`3js Studio: the views' GPU refused their work (${info.type ?? "GPU error"}): ${info.message ?? "no message"}`);
+  const now = performance.now();
+  if (now - gpuErrorSaid < 5_000) return;
+  gpuErrorSaid = now;
+  sayOverViews(
+    out
+      ? "The GPU is out of memory: parts of the scene may not be drawn. Close other tabs or programs using the GPU, then save and reload the page."
+      : `The GPU refused some of the views' work (${(info.message ?? info.type ?? "no reason given").split("\n")[0]!.slice(0, 160)}): parts of the scene may not be drawn. Save, then reload the page.`,
+    30_000,
+  );
+}
 
 /**
  * When the browser takes the GPU device away (memory pressure from several tabs tracing at once, a driver reset), three
@@ -51,23 +94,25 @@ const makeRenderer = ({ canvas }: { canvas: Parameters<typeof toValue<HTMLCanvas
  * again and again within a minute is left to a reload, said so.
  */
 const rendererGeneration = ref(0);
-const lostNotice = ref("");
 const losses: number[] = [];
-let noticeTimer = 0;
 function viewsLost(info: { message?: string; reason?: string | null }) {
   const why = [info.reason, info.message].filter(Boolean).join(": ") || "no reason given";
   console.error(`3js Studio: the views' GPU device was lost (${why}).`);
   const now = performance.now();
   losses.push(now);
   while (losses.length && now - losses[0]! > 60_000) losses.shift();
-  window.clearTimeout(noticeTimer);
   if (losses.length > 3) {
-    lostNotice.value = `The graphics device keeps being lost (${why}). Save, then reload the page.`;
+    sayOverViews(`The graphics device keeps being lost (${why}), so the views have stopped drawing. Save, then reload the page.`, 0);
+    viewsStopped.value = true;
     return;
   }
-  lostNotice.value = `The graphics device was lost (${why}): the views were made again.`;
-  noticeTimer = window.setTimeout(() => (lostNotice.value = ""), 10_000);
-  rendererGeneration.value++;
+  sayOverViews(`The graphics device was lost (${why}): the views were made again.`);
+  // Laid out, framed and drawn as they were: the new ones start as a fresh tab's.
+  void import("../lib/files.ts").then(({ keepViewsForRemount }) => {
+    const putBack = keepViewsForRemount();
+    rendererGeneration.value++;
+    return putBack();
+  });
 }
 
 const menu = ref<{ view: number; kind: "view" | "shading" } | null>(null);
@@ -263,12 +308,14 @@ const progressText = computed(() => {
         <ViewportsHost />
       </TresCanvas>
     </div>
+    <div v-if="viewsStopped" class="pointer-events-none absolute inset-0 z-10 bg-sunken/70" />
     <p
-      v-if="lostNotice"
+      v-if="viewsNotice"
       role="status"
-      class="pointer-events-none absolute bottom-2 left-1/2 z-20 -translate-x-1/2 rounded-[4px] border border-rule bg-panel/95 px-3 py-1.5"
+      class="pointer-events-none absolute left-1/2 z-20 max-w-[min(90%,40rem)] -translate-x-1/2 rounded-[4px] border border-rule bg-panel/95 px-3 py-1.5"
+      :class="viewsStopped ? 'top-1/2 -translate-y-1/2' : 'bottom-2'"
     >
-      {{ lostNotice }}
+      {{ viewsNotice }}
     </p>
     <AgentActivity />
     <AgentLink />
@@ -285,9 +332,10 @@ const progressText = computed(() => {
       }"
     >
       <div class="absolute inset-0" :class="v.active ? 'ring-2 ring-sodium ring-inset' : ''" />
-      <!-- Max's Safe Frame: what a render shows, its action area and its title area inside. -->
+      <!-- Max's Safe Frame: what a render shows, its action area and its title area inside. The render's edge is a light
+           neutral, not sodium: sodium marks the active view, and with the frame on every view would read as active. -->
       <template v-if="safeFrame">
-        <div class="absolute border border-sodium" :style="safeBox(v.rect, 1, v.frameAspect)" />
+        <div class="absolute border border-ink/60" :style="safeBox(v.rect, 1, v.frameAspect)" />
         <div class="absolute border border-[#7fc9c4]/70" :style="safeBox(v.rect, 0.9, v.frameAspect)" />
         <div class="absolute border border-[#d58f9c]/70" :style="safeBox(v.rect, 0.8, v.frameAspect)" />
       </template>

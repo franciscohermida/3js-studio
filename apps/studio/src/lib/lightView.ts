@@ -5,11 +5,15 @@
 // area, spot and direct lights shine down −Z. Lengths are in the scene's unit: three's physical
 // lights fall off with distance in those units, so intensities in boa-ray's metres are scaled to match, and icons keep the
 // size Max draws them at, in inches whatever the unit.
-import { cameraFov, type Params } from "@3js-studio/scene";
+import { defaultsOf, inUse, specOf } from "@3js-studio/materials";
+import { cameraFov, type DirectCone, directCone, type Id, type MapRecord, type Params, wiredId } from "@3js-studio/scene";
 import { LAYER } from "@3js-studio/viewport";
 import * as THREE from "three";
 import { RectAreaLightTexturesLib } from "three/addons/lights/RectAreaLightTexturesLib.js";
-import { RectAreaLightNode } from "three/webgpu";
+import { float, length, positionWorld, smoothstep, step, uniform, vec2, vec4 } from "three/tsl";
+import { type Node, RectAreaLightNode } from "three/webgpu";
+
+import { boxLines, drawFileVolume, forgetVolumeVisual, registerVolumeSource, volumeOf } from "./volumes/fileVolume.ts";
 
 // WebGPU's area lights read these tables; without them any RectAreaLight, a .max file's too, turns what
 // it lights black. Once, for the whole page.
@@ -20,7 +24,7 @@ let metres = 0.0254;
 /** A size Max draws in inches, in the scene's units. */
 const inches = (n: number) => (n * 0.0254) / metres;
 
-const num = (p: Params, name: string, d: number) => (typeof p[name] === "number" ? (p[name] as number) : d);
+const num = (p: Record<string, unknown>, name: string, d: number) => (typeof p[name] === "number" ? (p[name] as number) : d);
 const flag = (p: Params, name: string, d: boolean) => (typeof p[name] === "boolean" ? (p[name] as boolean) : d);
 
 function circle(r: number, plane: "xy" | "xz" | "yz", z = 0, segments = 48, from = 0, to = Math.PI * 2): THREE.Vector3[] {
@@ -34,6 +38,13 @@ function circle(r: number, plane: "xy" | "xz" | "yz", z = 0, segments = 48, from
     out.push(point(a), point(b));
   }
   return out;
+}
+
+/** A Direct light's cone across, at a height: a circle or a rectangle of these half-sizes. */
+function outline(shape: DirectCone["shape"], [x, y]: [number, number], z: number): THREE.Vector3[] {
+  if (shape === "circle") return circle(x, "xy", z);
+  const c = [new THREE.Vector3(-x, -y, z), new THREE.Vector3(x, -y, z), new THREE.Vector3(x, y, z), new THREE.Vector3(-x, y, z)];
+  return c.flatMap((v, k) => [v, c[(k + 1) % 4]!]);
 }
 
 /** An arrow down −Z from the origin. */
@@ -70,6 +81,9 @@ function iconPoints(type: string, p: Params): THREE.Vector3[] {
       for (let i = 0; i < 8; i++) for (const bit of [1, 2, 4]) if (!(i & bit)) out.push(c[i]!, c[i | bit]!);
       return out;
     }
+    // A Volume Grid draws its file's box (drawFileVolume), as it comes in; with no file yet, a cross at its pivot to pick it by.
+    case "volumeGrid":
+      return typeof p.file === "string" && p.file.trim() ? [] : boxLines(null, inches(10));
     case "fogVolume": {
       // Max's BoxGizmo / SphereGizmo: a box on its base, or a sphere about its pivot.
       if (p.shape === "sphere") {
@@ -91,6 +105,17 @@ function iconPoints(type: string, p: Params): THREE.Vector3[] {
       for (let x = -Math.floor(w / step) * step; x <= w + 1e-9; x += step) out.push(new THREE.Vector3(x, -l, 0), new THREE.Vector3(x, l, 0));
       for (let y = -Math.floor(l / step) * step; y <= l + 1e-9; y += step) out.push(new THREE.Vector3(-w, y, 0), new THREE.Vector3(w, y, 0));
       out.push(new THREE.Vector3(-w, -l, 0), new THREE.Vector3(w, -l, 0), new THREE.Vector3(w, -l, 0), new THREE.Vector3(w, l, 0), new THREE.Vector3(w, l, 0), new THREE.Vector3(-w, l, 0), new THREE.Vector3(-w, l, 0), new THREE.Vector3(-w, -l, 0));
+      return out;
+    }
+    case "footstep": {
+      // A sole of a real foot's size (26 cm), toes along +X, its arch on the inner side, and a line on to where it points.
+      const m = (v: number) => inches(v / 0.0254);
+      const side = p.foot === "right" ? 1 : -1;
+      const sole: [number, number][] = [[-0.13, 0], [-0.12, 0.03], [-0.09, 0.042], [-0.03, 0.03], [0.04, 0.048], [0.1, 0.048], [0.13, 0.028], [0.135, 0], [0.12, -0.03], [0.07, -0.05], [0, -0.045], [-0.09, -0.045], [-0.12, -0.03]];
+      const at = ([x, y]: [number, number]) => new THREE.Vector3(m(x), m(y * side), 0);
+      const out: THREE.Vector3[] = [];
+      sole.forEach((q, k) => out.push(at(q), at(sole[(k + 1) % sole.length]!)));
+      out.push(at([0, 0]), at([0.2, 0]), at([0.2, 0]), at([0.17, 0.02]), at([0.2, 0]), at([0.17, -0.02]));
       return out;
     }
     case "point": {
@@ -138,6 +163,17 @@ function iconPoints(type: string, p: Params): THREE.Vector3[] {
     }
     case "sunLight":
     case "directLight": {
+      const cone = type === "directLight" ? directCone(p) : null;
+      if (cone) {
+        // Its shaft, as Max draws a selected light's cone: Hotspot and Falloff across, at the light and a way down, joined along Falloff.
+        const z = -inches(60);
+        const out = [...arrow(inches(30))];
+        for (const half of [cone.hot, cone.fall]) for (const at of [0, z]) out.push(...outline(cone.shape, half, at));
+        const [x, y] = cone.fall;
+        const edge = cone.shape === "circle" ? [[x, 0], [-x, 0], [0, y], [0, -y]] : [[x, y], [-x, y], [-x, -y], [x, -y]];
+        for (const [a, b] of edge) out.push(new THREE.Vector3(a, b, 0), new THREE.Vector3(a, b, z));
+        return out;
+      }
       const r = inches(type === "sunLight" ? 14 : 8);
       const out = [...circle(r, "xy")];
       for (const t of [0, 0.25, 0.5, 0.75]) {
@@ -147,7 +183,15 @@ function iconPoints(type: string, p: Params): THREE.Vector3[] {
       return [...out, ...arrow(inches(30))];
     }
   }
-  return [];
+  return addedIcons.get(type)?.(p, { inches }) ?? [];
+}
+
+/** The icons of helpers a plugin adds: lines in the object's own space (Max's axes), as pairs. */
+const addedIcons = new Map<string, (params: Params, size: { inches: (n: number) => number }) => THREE.Vector3[]>();
+/** Draws a helper type a plugin adds, as lines; picked by them (`wire`) or by an unseen box round them. */
+export function registerHelperIcon(type: string, draw: (params: Params, size: { inches: (n: number) => number }) => THREE.Vector3[], { wire = true } = {}): void {
+  addedIcons.set(type, draw);
+  if (wire) WIRE_PICKED.add(type);
 }
 
 /**
@@ -155,7 +199,7 @@ function iconPoints(type: string, p: Params): THREE.Vector3[] {
  * inside or behind (a big Dummy round a scene had a ball at its centre that took the clicks meant for what it held).
  */
 // Picked by their wire: a Fog Volume holds objects, which a click inside it picks.
-const WIRE_PICKED = new Set(["dummy", "point", "target", "fogVolume", "grid"]);
+const WIRE_PICKED = new Set(["dummy", "point", "target", "fogVolume", "volumeGrid", "grid"]);
 
 /** The shape a click picks the light by: its surface for area lights, a small ball for the rest. */
 function pickGeometry(type: string, p: Params): THREE.BufferGeometry {
@@ -196,8 +240,98 @@ export interface FogVolume {
   color: string;
   extinction: number;
   anisotropy: number;
+  /** Whether light scatters more than once in it. */
+  scatterGI: boolean;
+  /**
+   * Its Density Map as the renderers read it (`densityOf`): the density is multiplied by the map's mono value at each point
+   * (V-Ray's ColorTextureToMono, the mean of its colour). Null for even fog.
+   */
+  density: DensityMap | null;
+  /** A Density Map the renderers can't draw (`densityOf`'s problem: a map it doesn't read, or one on the UVs): its name and type, shown as even fog and said so. */
+  unsupported: { name: string; type: string } | null;
 }
-function fogOf(p: Params): FogVolume {
+
+/** The maps a density reads, as V-Ray names them: boa-ray reads these in a fog, on the CPU and the GPU. */
+const DENSITY_MAPS: Record<string, { vray: string; dimensions: 2 | 3 }> = {
+  noise: { vray: "TexNoiseMax", dimensions: 3 },
+  smoke: { vray: "TexSmoke", dimensions: 3 },
+  cellular: { vray: "TexCellular", dimensions: 3 },
+  gradient: { vray: "TexGradient", dimensions: 2 },
+  gradientRamp: { vray: "TexGradRamp", dimensions: 2 },
+};
+const READ = "Noise, Smoke, Cellular, Gradient and Gradient Ramp";
+
+/**
+ * A map in a density as the renderers read it: its type, every setting (its defaults where the record leaves one out),
+ * whether it reads the world's space or the fog's own (Max's axes), and the maps wired into its colours, read the same way.
+ */
+export interface DensityMap {
+  id: Id;
+  type: string;
+  params: Params;
+  space: "world" | "object";
+  inputs: Record<string, DensityMap>;
+}
+
+/** The map in a Fog Volume's Density Map slot, if it names one the scene has. */
+export function densityMapOf(p: Params, maps: Record<Id, MapRecord> | undefined): MapRecord | null {
+  return typeof p.densityMap === "string" && p.densityMap ? (maps?.[p.densityMap] ?? null) : null;
+}
+
+/** A Fog Volume's Density Map and every map wired below it: what its drawing and its renders change with. */
+export function densityMapsOf(p: Params, maps: Record<Id, MapRecord> | undefined): MapRecord[] {
+  const out: MapRecord[] = [];
+  const walk = (map: MapRecord | null | undefined, depth: number) => {
+    if (!map || depth > 24 || out.includes(map)) return;
+    out.push(map);
+    for (const wire of Object.values(map.maps)) walk(maps?.[wiredId(wire).id], depth + 1);
+  };
+  walk(densityMapOf(p, maps), 0);
+  return out;
+}
+
+/**
+ * How the renderers read a map in a density (a Fog Volume's Density Map), and the maps wired into its colours, any tree of
+ * them: Max's Noise, Smoke and Cellular through space (Object XYZ, World XYZ), its Gradient and Gradient Ramp planar from
+ * the object's or the world's X and Y, as boa-ray reads them (V-Ray's TexNoiseMax, TexSmoke, TexCellular, TexGradient,
+ * TexGradRamp) and the views draw them alike; or why they can't. This is the one reader the views, boa-ray and the export
+ * share, so the map slot offers what it says renders, and greys the rest with its reason. `maps` are the scene's, for what
+ * is wired below; without them only the map itself is read.
+ */
+export function densityOf(map: Pick<MapRecord, "type" | "params"> & Partial<Pick<MapRecord, "id" | "maps" | "name">>, maps?: Record<Id, MapRecord>): { density: DensityMap } | { problem: string } {
+  return readDensity(map, maps, 0);
+}
+
+function readDensity(map: Pick<MapRecord, "type" | "params"> & Partial<Pick<MapRecord, "id" | "maps" | "name">>, maps: Record<Id, MapRecord> | undefined, depth: number): { density: DensityMap } | { problem: string } {
+  const spec = specOf(map.type);
+  const label = spec?.label ?? map.type;
+  const kind = DENSITY_MAPS[map.type];
+  if (!kind) return { problem: `boa-ray, which renders a density map, reads ${READ} there (V-Ray's ${Object.values(DENSITY_MAPS).map((k) => k.vray).join(", ")}): ${label} isn't read.` };
+  if (depth > 24) return { problem: "Its maps wire into each other in a loop." };
+  const params: Params = { ...defaultsOf(map.type), ...map.params };
+  const coords = String(params.coords);
+  if (kind.dimensions === 3 && coords !== "World XYZ" && coords !== "Object XYZ")
+    return { problem: `A ${label} on the UVs (Source ${coords}), which a fog has none of: set its Source to World XYZ or Object XYZ.` };
+  if (kind.dimensions === 2 && !coords.startsWith("Planar"))
+    return { problem: `A ${label} on the UVs (Mapping ${coords}), which a fog has none of: set its Mapping to Planar from World XYZ or Planar from Object XYZ.` };
+  if (map.type === "gradientRamp" && ["Lighting", "Mapped", "Normal"].includes(String(params.gradientType)))
+    return { problem: `A Gradient Ramp of type ${String(params.gradientType)} asks about a surface, which a fog has none of: boa-ray reads the other types.` };
+  const inputs: Record<string, DensityMap> = {};
+  for (const [slot, wire] of Object.entries(map.maps ?? {})) {
+    const setting = spec?.settings.find((s) => s.name === slot && s.map);
+    const child = maps?.[wiredId(wire).id];
+    if (!setting || !child || !inUse({ type: map.type, params }, slot)) continue;
+    const read = readDensity(child, maps, depth + 1);
+    if ("problem" in read) return { problem: `Its ${setting.label} (${child.name}): ${read.problem}` };
+    inputs[slot] = read.density;
+  }
+  return { density: { id: map.id ?? "", type: map.type, params, space: coords === "World XYZ" || coords === "Planar from World XYZ" ? "world" : "object", inputs } };
+}
+
+function fogOf(p: Params, maps: Record<Id, MapRecord> | undefined): FogVolume {
+  const map = densityMapOf(p, maps);
+  const read = map ? densityOf(map, maps) : null;
+  const density = read && "density" in read ? read.density : null;
   return {
     shape: p.shape === "sphere" ? "sphere" : "box",
     width: num(p, "width", 0),
@@ -207,8 +341,24 @@ function fogOf(p: Params): FogVolume {
     color: typeof p.color === "string" ? p.color : "#ffffff",
     extinction: num(p, "density", 1) / Math.max(num(p, "distance", 1), 1e-6),
     anisotropy: Math.max(-0.99, Math.min(0.99, num(p, "anisotropy", 0))),
+    scatterGI: p.scatterGI === true,
+    density,
+    unsupported: map && !density ? { name: map.name, type: map.type } : null,
   };
 }
+
+/** A Volume Grid's volume, for the exporter (vrscene.ts) and the tab's boa-ray: its file, extinction, colour and scatter direction. */
+registerVolumeSource("volumeGrid", (raw) => {
+  const p = raw as Params;
+  return {
+    path: typeof p.file === "string" ? p.file.trim() : "",
+    grid: typeof p.grid === "string" && p.grid.trim() ? p.grid.trim() : "density",
+    color: typeof p.color === "string" ? p.color : "#ffffff",
+    extinction: Math.max(num(p, "density", 1), 0),
+    anisotropy: Math.max(-0.99, Math.min(0.99, num(p, "anisotropy", 0))),
+    scatterGI: p.scatterGI === true,
+  };
+});
 
 /** The light the shaded views use for it; none for a dome (studio.ts scales the environment instead). */
 function previewLight(type: string, p: Params): THREE.Light | null {
@@ -247,9 +397,24 @@ function previewLight(type: string, p: Params): THREE.Light | null {
     sun.position.set(0, 0, 0);
     sun.target.position.set(0, 0, -1);
     sun.add(sun.target);
+    const cone = type === "directLight" ? directCone(p) : null;
+    if (cone) (sun as THREE.DirectionalLight & { colorNode?: unknown }).colorNode = coneColor(sun, cone);
     return sun;
   }
   return null;
+}
+
+/**
+ * A Direct light's colour at the point shaded, inside its Light Cone: full within Hotspot, fading to nothing at Falloff, and none behind
+ * the light. In place of the colour three takes from the light, so it carries the light's colour and strength itself.
+ */
+function coneColor(light: THREE.DirectionalLight, cone: DirectCone) {
+  const color = uniform(new THREE.Color()).onRenderUpdate((_, self) => void self.value.copy(light.color).multiplyScalar(light.intensity));
+  const toLight = uniform(new THREE.Matrix4()).onRenderUpdate((_, self) => void self.value.copy(light.matrixWorld).invert());
+  const at = toLight.mul(vec4(positionWorld, 1)).xyz;
+  const ramp = (x: Node<"float">, k: 0 | 1) => float(cone.fall[k]).sub(x).div(Math.max(cone.fall[k] - cone.hot[k], 1e-6)).clamp(0, 1);
+  const across = cone.shape === "circle" ? ramp(length(vec2(at.x, at.y)), 0) : ramp(at.x.abs(), 0).mul(ramp(at.y.abs(), 1));
+  return color.mul(smoothstep(0, 1, across)).mul(step(at.z, 0));
 }
 
 const iconMaterials = new WeakMap<THREE.LineSegments, THREE.Material>();
@@ -258,7 +423,7 @@ const iconMaterials = new WeakMap<THREE.LineSegments, THREE.Material>();
  * Builds what draws a light. Its parts carry `userData.helper`, so exports and boa-ray skip them. `metresPerUnit` is the
  * scene's unit (scene's metresPerUnit): what its falloff and its icon's size are measured in.
  */
-export function lightVisual(type: string, params: Params, wire: string, metresPerUnit = 0.0254): THREE.Group {
+export function lightVisual(type: string, params: Params, wire: string, metresPerUnit = 0.0254, name = "", maps?: Record<Id, MapRecord>): THREE.Group {
   metres = metresPerUnit;
   const group = new THREE.Group();
   group.name = `${type} visual`;
@@ -279,13 +444,23 @@ export function lightVisual(type: string, params: Params, wire: string, metresPe
   const on = flag(params, "enabled", true);
   const light = on ? previewLight(type, params) : null;
   if (light) group.add(light);
-  // A Fog Volume: the views show its gizmo, as Max's; the tracers read the fog from here (traceScene.ts).
-  if (type === "fogVolume") group.userData.fogVolume = fogOf(params);
+  // A Fog Volume: the views show its gizmo, as Max's; the tracers read the fog from here (traceScene.ts), its Density Map
+  // from the scene's maps. A volume from a file (a Volume Grid's, or what a plugin's object renders from its cache) is its
+  // own kind, which only boa-ray and the exporter read: the tab's other tracers have no grid to fill (render.ts says so).
+  const volume = volumeOf(type, params, { name, metresPerUnit });
+  if (volume) {
+    const box = drawFileVolume(group, volume, material, inches(10));
+    box.layers.set(LAYER.content);
+    box.layers.enable(LAYER.edges);
+    box.layers.enable(LAYER.helpers);
+    box.userData.wirePick = true;
+  } else if (type === "fogVolume") group.userData.fogVolume = fogOf(params, maps);
   group.traverse((o) => (o.userData.helper = true));
   return group;
 }
 
 export function disposeVisual(group: THREE.Object3D): void {
+  forgetVolumeVisual(group);
   group.traverse((o) => {
     if (o instanceof THREE.LineSegments) {
       o.geometry.dispose();

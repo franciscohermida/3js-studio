@@ -1,0 +1,14 @@
+{
+  "name": "water",
+  "label": "Water",
+  "about": "Still water rung by footsteps: a Water Surface object whose waves are plain waves each at its own speed (gravity and surface tension in water of a depth), a ring from every Footstep in the scene, exact at any frame, cooked on the GPU in the tab as a mesh made for the camera.",
+  "experimental": true,
+  "needs": [],
+  "adds": {
+    "objects": ["waterSurface"],
+    "windows": [],
+    "actions": ["water.demo"],
+    "pageTools": ["water_surface", "water_cook"],
+    "demo": "water.demo"
+  }
+}

@@ -6,7 +6,19 @@
 export interface PrimitiveParameter {
   name: string;
   label: string;
-  kind: "number" | "integer" | "boolean" | "choice" | "color" | "asset" | "text";
+  /**
+   * `file`: a file on this computer, named as a project path (`assets/volumes/steam.####.vdb`) or a full one, chosen with
+   * Browse in the studio's file dialog; `files` says which kinds it takes. `map`: a slot a map is wired into, the map's id in
+   * the scene's maps (empty for none), picked and edited as a material's map slot is (a Fog Volume's Density Map).
+   */
+  kind: "number" | "integer" | "boolean" | "choice" | "color" | "asset" | "text" | "file" | "map";
+  /**
+   * What a `map` slot feeds, which says the maps that fit it and the renderers that read it: `density`, a volume's density
+   * at each point of space, which takes 3D maps (it has no UVs).
+   */
+  feeds?: "density";
+  /** A `file` setting's kinds of file, as the file dialog filters them. */
+  files?: "volumes" | "images" | "scenes";
   unit?: "degrees" | "length";
   min?: number;
   max?: number;
