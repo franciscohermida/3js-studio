@@ -127,7 +127,7 @@ export function flattenByFacing(): void {
 }
 
 /**
- * A layout made by three's unwrapper (`unwrapUVs`, three 0.187): the mesh cut into charts by angle and packed in the
+ * A layout made by three's unwrapper (`unwrapUVs`): the mesh cut into charts by angle and packed in the
  * page, `normal` unfolding each chart by least squares (LSCM) for texturing, as Max's Flatten and Peel do, `lightmap`
  * keeping charts flatter and uniform in density, for baking. Polygons are triangulated in their own plane for it, and
  * the triangles' UVs read back onto the polygons' corners. Null when the charts don't fit the page.

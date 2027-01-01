@@ -12,6 +12,8 @@ import { canPickFolder, storageRoom } from "../lib/project/browser.ts";
 import { browseFolder } from "../lib/project/fileDialog.ts";
 import { knownProjects, makeProject, openProject, projectDialog, projectInFolder, serverProjects, tabProject } from "../lib/project/project.ts";
 import { sizeText } from "../lib/project/sequences.ts";
+import { programIn } from "../lib/program/program.ts";
+import ProgramFolders from "./ProgramFolders.vue";
 import ToolWindow from "./ToolWindow.vue";
 
 const path = ref("");
@@ -190,5 +192,6 @@ async function go(root = path.value) {
         </ul>
       </template>
     </form>
+    <ProgramFolders v-if="programIn" :making="making" @opened="projectDialog = null" />
   </ToolWindow>
 </template>

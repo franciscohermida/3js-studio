@@ -16,7 +16,13 @@ interface Stored {
   at: number;
   /** Its place in the order entries were pushed: what `mark` counts from. */
   seq: number;
+  /** What `collapse` made it of. */
+  parts?: Stored[];
 }
+/** The place of what `also` added to a step made of others: none of its own. */
+const ADDED = -1;
+
+const joined = (label: string, parts: Stored[]): HistoryEntry => ({ label, undo: () => [...parts].reverse().forEach((p) => p.entry.undo()), redo: () => parts.forEach((p) => p.entry.redo()) });
 
 /** How long, in ms, after the last push an entry with the same merge key still joins it. */
 const MERGE_WINDOW = 1000;
@@ -89,12 +95,8 @@ export class History {
     const since = this.#since(mark);
     if (!since.length) return false;
     this.#done.splice(this.#done.length - since.length);
-    const entries = since.map((s) => s.entry);
-    this.#done.push({
-      entry: { label, undo: () => [...entries].reverse().forEach((e) => e.undo()), redo: () => entries.forEach((e) => e.redo()) },
-      at: performance.now(),
-      seq: this.#seq++,
-    });
+    const parts = since.flatMap((s) => s.parts ?? [s]);
+    this.#done.push({ entry: joined(label, parts), at: performance.now(), seq: this.#seq++, parts });
     this.#emit();
     return true;
   }
@@ -107,6 +109,44 @@ export class History {
     this.#undone = [];
     this.#emit();
     return since.length;
+  }
+
+  /**
+   * Lets go of the entry pushed at a place `mark` gave, or of that part of the one it was collapsed into: what it did was taken
+   * back by someone else (a shared scene that refused it).
+   */
+  forget(seq: number): void {
+    const without = (list: Stored[]) =>
+      list.flatMap((s) => {
+        if (s.seq === seq) return [];
+        if (!s.parts?.some((p) => p.seq === seq)) return [s];
+        const parts = s.parts.filter((p) => p.seq !== seq);
+        return parts.some((p) => p.seq !== ADDED) ? [{ ...s, parts, entry: joined(s.entry.label, parts) }] : [];
+      });
+    this.#done = without(this.#done);
+    this.#undone = without(this.#undone);
+    this.#emit();
+  }
+
+  /** The place of the last step done, for `also`; null with none. */
+  get last(): number | null {
+    return this.#done.at(-1)?.seq ?? null;
+  }
+
+  /**
+   * Adds to a step already done, by its place (or to that part of the one it was collapsed into): what came of it a moment later
+   * (a cable that settled) is undone and done again with it. False when it isn't among the steps done any more.
+   */
+  also(seq: number, more: Pick<HistoryEntry, "undo" | "redo">): boolean {
+    const stored = this.#done.find((s) => s.seq === seq || s.parts?.some((p) => p.seq === seq));
+    if (!stored) return false;
+    const part = stored.seq === seq ? stored : stored.parts!.find((p) => p.seq === seq)!;
+    const { label, undo, redo } = part.entry;
+    // One made of others is made anew from them, so what is added is one of them.
+    if (part.parts) part.parts = [...part.parts, { entry: { label, ...more }, at: part.at, seq: ADDED }];
+    else part.entry = { label, undo: () => (more.undo(), undo()), redo: () => (redo(), more.redo()) };
+    if (stored.parts) stored.entry = joined(stored.entry.label, stored.parts!);
+    return true;
   }
 
   /** The done entries pushed at or after `mark`, oldest first (those at the end of the list). */

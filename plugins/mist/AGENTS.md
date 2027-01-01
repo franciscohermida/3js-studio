@@ -17,7 +17,7 @@ the result.
 | --- | --- |
 | `mist_simulator` | Makes a simulator (`create: true`, `name`, `position` in Max's axes and scene units, `rotation` about Z) or changes one's settings (`object`, `settings` by name); `solids` and `emitters` replace its lists by the objects' names. Answers its settings, its grid (cells, box), what it takes from the scene, the walker, the run it would make and where its frames go. One undo step. |
 | `mist_emitter` | Makes a Mist Emitter or changes one: `length`, `width` (its core, metres), `steam`, `warmth`, `variation`, `emissionMap` (a map's id). |
-| `mist_run` | Runs it in the tab: goes on from the last run's checkpoint while the scene that made it holds (`over: true` begins again); `waitSeconds` answers when it ends (or then: it goes on). |
+| `mist_run` | Runs it in the tab: goes on from the last run's checkpoint while the scene that made it holds (`over: true` begins again, and clears every frame the simulator made before, whatever their range); `waitSeconds` answers when it ends (or then: it goes on). |
 | `mist_progress` | The run's stage, message, frames of air and droplets stepped, frames written, seconds, GPU memory; the checkpoint; the frames made. |
 | `mist_frames` | The frames made, as ranges with sizes, and the path the simulator renders. |
 | `mist_stop` | Stops a run at its next frame; it keeps a checkpoint to go on from. |

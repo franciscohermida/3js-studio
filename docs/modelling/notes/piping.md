@@ -9,7 +9,7 @@ Status: untested (2026-12-08).
   make one along points;
 - the **Sweep** modifier (a built-in section carried along a shape: pipe, tube, half round…).
 
-**Seen in runs:**
+**Seen in use:**
 - the seam ring returned by a computed cushion, with a tube of rings built round it (a chair);
 - a 3.4 mm tube following a puckered seam, on another chair build.
 

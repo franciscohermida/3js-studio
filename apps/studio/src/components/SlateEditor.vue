@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { takeMaterialXFile } from "../lib/files.ts";
-import { wiredId } from "@3js-studio/scene";
+import { codeInputs, codeInputValue, wiredId, wiresProblem } from "@3js-studio/scene";
 // The Slate Material Editor (M), as Max lays it out: the Material/Map Browser on the left (drag a
 // kind into the view, or double-click it), the view in the middle with the scene's materials and
 // maps as nodes, and the Parameter Editor on the right for the node picked. The view is Vue Flow:
@@ -27,11 +27,12 @@ import { MiniMap } from "@vue-flow/minimap";
 import "@vue-flow/core/dist/style.css";
 import "@vue-flow/controls/dist/style.css";
 import "@vue-flow/minimap/dist/style.css";
-import { Circle, Eraser, Map as MapIcon, Pipette, Trash, Waypoints, X } from "@lucide/vue";
+import { Circle, Eraser, Map as MapIcon, Pipette, RotateCcw, Trash, Waypoints, X } from "@lucide/vue";
 import { useEventListener, useLocalStorage } from "@vueuse/core";
 import { computed, ref, useTemplateRef, watch } from "vue";
 
 import { useFloatingWindow } from "../lib/floatingWindow.ts";
+import { keyTaken } from "../lib/popups.ts";
 import { assetOf } from "../lib/materials/assets.ts";
 import {
   assignToSelection,
@@ -54,11 +55,14 @@ import {
   setParam,
   wouldLoop,
 } from "../lib/materials/editor.ts";
-import { catalogTree, defaultsOf, inUse, matchesSearch, materialSpecs, setting, type SettingSpec, slotsOf, specOf, outputsOf, inputsOf, materialXSettingsOf } from "@3js-studio/materials";
+import { catalogTree, codeMapState, codeOf, defaultsOf, inUse, matchesSearch, materialSpecs, problemText, setting, type SettingSpec, settingsFor, keptSlots, slotsOf, specOf, outputsOf, inputsOf, materialXSettingsOf } from "@3js-studio/materials";
 import { dropOnSlot, hoverSlot } from "../lib/materials/mapSlots.ts";
+import { missingText, missingUnder } from "../lib/materials/missing.ts";
 import { swatch } from "../lib/materials/swatch.ts";
-import { docVersion, model, selected } from "../lib/studio.ts";
+import { rayProblem } from "../lib/render/codeMapsInRay.ts";
+import { codeMapChecks, docVersion, model, selected } from "../lib/studio.ts";
 import MaterialMapList from "./MaterialMapList.vue";
+import CodeInputSetup from "./CodeInputSetup.vue";
 import SlateNode from "./SlateNode.vue";
 import Spinner from "./Spinner.vue";
 import WindowResize from "./WindowResize.vue";
@@ -85,6 +89,7 @@ type NodeData = {
   slots: SettingSpec[];
   label: string;
   outputs: string[];
+  problem?: string;
 };
 
 /** Every material and map in the scene as a node (new ones in a column until moved). */
@@ -102,9 +107,10 @@ const nodes = computed<Node<NodeData>[]>(() => {
           picked: picked.value?.id === record.id,
           kind,
           record,
-          slots: slotsOf(record),
+          slots: [...slotsOf(record), ...keptSlots(record)],
           label: spec?.label ?? record.type,
           outputs: outputsOf(record),
+          problem: codeProblemOf(record) || imageProblemOf(kind, record),
         },
       });
     });
@@ -336,7 +342,7 @@ useEventListener(
   window,
   "keydown",
   (event: KeyboardEvent) => {
-    if (!editorOpen.value || !active.value) return;
+    if (!editorOpen.value || !active.value || keyTaken(event, editor.value)) return;
     if ((event.target as HTMLElement).closest?.("input, textarea, select")) return;
     const key = event.key.toLowerCase();
     if (key === "tab") {
@@ -435,16 +441,39 @@ const record = computed(() => {
 });
 const spec = computed(() => (record.value ? specOf(record.value.type) : undefined));
 const groups = computed(() => {
+  // The record is the same object after an edit, and a Code Map's rows are what its text says now.
+  void docVersion.value;
   const out = new Map<string, SettingSpec[]>();
   // A MaterialX node shows the inputs its signature has (its type's settings are every signature's).
   const own = record.value ? inputsOf(record.value) : null;
   // Each with its own signature's kind: `add` switched to float offers numbers, not colours.
-  const settings = record.value ? materialXSettingsOf(record.value, spec.value?.settings ?? []) : (spec.value?.settings ?? []);
+  const settings = record.value ? [...materialXSettingsOf(record.value, settingsFor(record.value)), ...keptSlots(record.value)] : [];
   for (const s of settings) if ((!own || s.name === "signature" || own.has(s.name)) && (!record.value || inUse(record.value, s.name))) out.set(s.group, [...(out.get(s.group) ?? []), s]);
   return [...out];
 });
+/** A Code Map's own input a setting of its is, or nothing. */
+const inputOf = (s: SettingSpec) => (record.value?.type === "code" ? codeInputs(record.value.params).find((i) => i.name === s.name) : undefined);
 const value = (s: SettingSpec) =>
-  record.value ? (record.value.params[s.name] ?? s.default ?? setting(record.value.params, spec.value, s.name)) : s.default;
+  inputOf(s) ? codeInputValue(record.value!.params, inputOf(s)!) : record.value ? (record.value.params[s.name] ?? s.default ?? setting(record.value.params, spec.value, s.name)) : s.default;
+/** Why a Code Map's function can't be drawn, by the views or by boa-ray, with its line; empty while the compiler reads it and when it works. */
+function codeProblemOf(of: MapRecord | MaterialRecord | undefined): string {
+  void codeMapChecks.value;
+  if (of?.type !== "code") return "";
+  const code = codeOf(of as MapRecord);
+  const state = codeMapState(code);
+  const wrong = typeof state === "object" ? state : rayProblem(of as MapRecord);
+  return [wrong && problemText(code, wrong), wiresProblem(of)].filter(Boolean).join("\n");
+}
+/** The images not found: a Bitmap's own, or those of the maps wired below a material or a map. */
+const imageProblemOf = (kind: "material" | "map", of: MapRecord | MaterialRecord): string => [kind === "map" ? missingText(of.id) : "", missingUnder(model.doc, of.maps)].filter(Boolean).join("\n");
+const imageProblem = computed(() => {
+  void docVersion.value;
+  return record.value && picked.value ? imageProblemOf(picked.value.kind, record.value) : "";
+});
+const slotProblem = (slot: string) => (record.value?.maps[slot] ? missingUnder(model.doc, { [slot]: record.value.maps[slot] }) : "");
+/** A function being written, kept until it is done: another person's edit draws the panel again, and took the text back to what was last kept. */
+const typing = ref<{ id: string; text: string } | null>(null);
+const codeProblem = computed(() => (void docVersion.value, codeProblemOf(record.value)));
 /** A colour Slate's picker can show: an imported one past what `#rrggbb` holds (above 1) is edited as its numbers. */
 const isHex = (v: unknown) => typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v);
 // In the settings loop, so Vue gives an array (a map has one image setting).
@@ -592,6 +621,7 @@ const tool =
           :selection-key-code="true"
           :multi-selection-key-code="'Control'"
           :pan-on-drag="[1]"
+          :pan-activation-key-code="null"
           :default-viewport="{ x: 24, y: 24, zoom: 1 }"
           @connect="onConnect"
           @connect-start="onConnectStart"
@@ -692,6 +722,7 @@ const tool =
               · on {{ assigned }} {{ assigned === 1 ? "object" : "objects" }}</template
             >
           </p>
+          <p v-if="imageProblem" class="mx-3 mt-2 text-[11px] break-words whitespace-pre-wrap text-[#e08a78]" role="alert">{{ imageProblem }}</p>
           <section
             v-for="[group, settings] in groups"
             :key="group"
@@ -701,9 +732,10 @@ const tool =
             <div
               v-for="s in settings"
               :key="s.name"
-              class="mb-1.5 grid grid-cols-[92px_1fr] items-center gap-2"
+              class="mb-1.5 grid items-center gap-2"
+              :class="s.multiline ? 'grid-cols-1' : 'grid-cols-[92px_1fr]'"
             >
-              <label :for="`slate-${s.name}`" class="truncate text-muted">{{ s.label }}</label>
+              <label :for="`slate-${s.name}`" class="truncate text-muted" :title="s.kept ? 'The function doesn’t take this now: its wire is kept, unread, until it does or is taken out' : s.label">{{ s.label }}</label>
               <div class="flex min-w-0 items-center gap-1.5">
                 <input
                   v-if="s.kind === 'color' && isHex(value(s))"
@@ -723,8 +755,24 @@ const tool =
                   :step="(s.step ?? 0.1) / 5"
                   :min="s.min"
                   :max="s.max"
+                  :loose="s.loose"
+                  :reset="inputOf(s) ? Number(s.default) : 0"
                   @update:model-value="picked && setParam(picked, s.name, $event)"
                 />
+                <div v-else-if="s.multiline" class="min-w-0 flex-1">
+                  <textarea
+                    :id="`slate-${s.name}`"
+                    class="block h-56 w-full resize-y overflow-auto rounded-[3px] border bg-sunken px-1.5 py-1 font-mono text-[11px] leading-[1.45] whitespace-pre outline-none focus:border-sodium"
+                    :class="codeProblem ? 'border-[#c05746]' : 'border-rule'"
+                    spellcheck="false"
+                    :value="typing && typing.id === picked?.id ? typing.text : String(value(s))"
+                    @input="picked && (typing = { id: picked.id, text: ($event.target as HTMLTextAreaElement).value })"
+                    @change="picked && setParam(picked, s.name, ($event.target as HTMLTextAreaElement).value)"
+                    @blur="typing = null"
+                    @keydown.ctrl.enter.prevent="($event.target as HTMLTextAreaElement).blur()"
+                  />
+                  <p v-if="codeProblem" class="mt-1 text-[11px] whitespace-pre-wrap text-[#e08a78]" role="alert">{{ codeProblem }}</p>
+                </div>
                 <input
                   v-else-if="s.kind === 'text' || s.kind === 'color'"
                   :id="`slate-${s.name}`"
@@ -761,10 +809,20 @@ const tool =
                   </button>
                   <input ref="file" type="file" accept="image/*,.tga,.tif,.tiff,.exr,.hdr" class="hidden" @change="onFile" />
                 </template>
+                <button
+                  v-if="inputOf(s) && value(s) !== s.default"
+                  type="button"
+                  class="grid size-5 shrink-0 place-items-center rounded-[3px] text-faint hover:bg-hover hover:text-ink"
+                  :title="`Reset ${s.label} to ${s.default}`"
+                  @click="picked && setParam(picked, s.name, s.default)"
+                >
+                  <RotateCcw class="size-3" aria-hidden="true" /><span class="sr-only">Reset {{ s.label }}</span>
+                </button>
                 <span
                   v-if="s.map && record.maps[s.name]"
-                  class="flex min-w-0 items-center gap-1 rounded-[3px] bg-[#26402f] px-1.5 py-0.5 text-[11px]"
-                  :title="`Wired: ${mapName(record.maps[s.name])}`"
+                  class="flex min-w-0 items-center gap-1 rounded-[3px] px-1.5 py-0.5 text-[11px]"
+                  :class="slotProblem(s.name) ? 'bg-[#4a2a24] text-[#e08a78]' : 'bg-[#26402f]'"
+                  :title="`Wired: ${mapName(record.maps[s.name])}${slotProblem(s.name) && `\n${slotProblem(s.name)}`}`"
                 >
                   <Waypoints class="size-3 shrink-0" aria-hidden="true" />
                   <span class="truncate">{{ mapName(record.maps[s.name]) }}</span>
@@ -779,6 +837,7 @@ const tool =
                 </span>
               </div>
             </div>
+            <CodeInputSetup v-if="group === 'Inputs' && record.type === 'code'" :map="record as MapRecord" :inputs="codeInputs(record.params)" @change="(path, value) => picked && setParam(picked, path, value)" />
           </section>
         </template>
       </aside>

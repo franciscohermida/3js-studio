@@ -86,7 +86,7 @@ export interface Tracer {
    * After moving the camera or editing the scene: the image starts again. With a scene edit, `detail` may say that no
    * geometry changed (only places, materials, lights or the environment), which a tracer that can update those without
    * building its acceleration structure again uses (three-gpu-pathtracer: a camera move or an animation's frame needn't
-   * rebuild the BVH). Left out, anything may have changed.
+   * rebuild the BVH). boa-ray shows such an edit as it comes, and lets others settle. Left out, anything may have changed.
    */
   changed(what: "camera" | "scene", detail?: { geometry: boolean }): void;
   /**

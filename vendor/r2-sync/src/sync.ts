@@ -82,7 +82,10 @@ export async function runSync(options: SyncOptions): Promise<SyncResult> {
 
   console.log(`\nDone. applied=${result.applied} deleted=${result.deleted} failed=${result.failed}`);
   if (options.statePath) {
-    await writeSyncState(options, plan.skippedKeys, result.transferred, result.removed, local, remote, direction);
+    await saveState(
+      options.statePath,
+      nextState(options.state, plan.skippedKeys, result.transferred, result.removed, local, remote, direction),
+    );
     console.log(`  sync state updated: ${options.statePath}`);
   }
 
@@ -90,30 +93,31 @@ export async function runSync(options: SyncOptions): Promise<SyncResult> {
 }
 
 /**
- * Record what this machine and the bucket now agree on.
+ * What this machine and the bucket now agree on, to be saved as the state.
  *
  * Only three things enter the state, and each is something that happened rather than something that
  * was planned: keys the diff found identical on both sides, keys that actually transferred, and keys
  * that actually went away. Everything else — held back as `behind`, left `diverged`, failed
  * mid-transfer — keeps whatever the state already said, because none of those reached agreement.
- * Entries for keys this run never looked at are carried through untouched: a run scoped to part of a
- * tree must not amount to forgetting the rest of it.
+ *
+ * A key that is on neither side any more is forgotten. Kept, it would say "deleted from the bucket
+ * since" about a file that later comes back here with the same bytes, and hold it back for good.
  *
  * The hash recorded is the side that is now authoritative — the local file after a push, the remote
  * object after a pull. Where the bucket offers no usable MD5 (a multipart upload), nothing is written
  * for that key: an unbackable claim about a large master is worse than no memory of it, because the
  * next run would trust it.
  */
-async function writeSyncState(
-  options: SyncOptions,
+export function nextState(
+  state: Map<string, string> | undefined,
   skippedKeys: string[],
   transferred: string[],
   removed: string[],
   local: Map<string, { hash?: string }>,
   remote: Map<string, { etag: string }>,
   direction: "push" | "pull",
-): Promise<void> {
-  const next = new Map(options.state ?? []);
+): Map<string, string> {
+  const next = new Map([...(state ?? [])].filter(([key]) => local.has(key) || remote.has(key)));
   const remoteHash = (key: string): string | undefined => {
     const r = remote.get(key);
     return r ? (etagMd5(r.etag) ?? undefined) : undefined;
@@ -132,5 +136,26 @@ async function writeSyncState(
   }
   for (const key of removed) next.delete(key);
 
-  await saveState(options.statePath as string, next);
+  return next;
+}
+
+/**
+ * What a finished run reports to whatever comes after it. Apps chain a script behind the push that
+ * writes the committed record from the local folder, so anything but 0 means "this folder is not what
+ * the bucket holds: don't record it", even when every transfer succeeded.
+ *
+ *   1  a transfer failed
+ *   3  a file changed on both sides, and nobody has chosen yet
+ *   5  a push held back a file that is here in an older version than the bucket's (or that the bucket
+ *      no longer has)
+ *
+ * A held-back file that is only missing here doesn't count: some apps keep part of their folder on
+ * purpose, and there is no old copy to record. Nor does one held back by a pull, which is this
+ * machine's own unpublished work.
+ */
+export function exitCode(result: SyncResult): number {
+  if (result.failed > 0) return 1;
+  if (result.plan.diverged.length > 0) return 3;
+  if (result.plan.direction === "push" && result.plan.behind.some((e) => e.localPath)) return 5;
+  return 0;
 }

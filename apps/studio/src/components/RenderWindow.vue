@@ -20,23 +20,28 @@ import {
   renderSize,
   sequence,
   startedAt,
-  startRender,
   tracerStats,
   status,
   stopRender,
   viewSize,
   usedRenderer,
   frameToPng,
+  renderFrame,
+  elsewhere,
   grainFrame,
   boaRayBackend,
+  shownDenoised,
   warnings,
   windowOpen,
 } from "../lib/render/render.ts";
 import { tracerKind } from "@3js-studio/renderers";
 import { useFloatingWindow } from "../lib/floatingWindow.ts";
 import { display, gradeImage, look } from "../lib/render/grade.ts";
+import { programIn, programJobs } from "../lib/program/program.ts";
+import { openQueue, queueText } from "../lib/program/queue.ts";
 import GradePanel from "./GradePanel.vue";
 import { denoised, denoiseInfo, denoiseQuality, showDenoised } from "../lib/render/denoise.ts";
+import { compilingText } from "../lib/render/codeMapsInRay.ts";
 import { changing, renderWaits } from "../lib/render/warm.ts";
 import { actions, keymap } from "../lib/studio.ts";
 import WindowResize from "./WindowResize.vue";
@@ -69,24 +74,20 @@ const exposure = computed({
 const showGrade = useLocalStorage("3js-studio:render-show-grade", false);
 const showWarnings = ref(false);
 
-/** The denoised image when it is wanted and fits the frame on screen (a coarse first look has none). */
-const shownDenoised = computed(() => {
-  const f = frame.value;
-  const d = denoised.value;
-  return usedRenderer.value === "boa-ray" &&
-    denoiseQuality.value !== "off" &&
-    showDenoised.value &&
-    f &&
-    d &&
-    d.width === f.width &&
-    d.height === f.height
-    ? d
-    : null;
-});
+/** The image on screen: the denoised one when it is wanted and there is one, else the frame. */
+const picture = computed(() => shownDenoised.value ? { ...shownDenoised.value, bitmap: null } : frame.value);
 
 /** The finish is on the GPU and comes back later: while one runs, frames that arrive are drawn once after it, the latest. */
 let drawing = false;
 let again = false;
+function put(bitmap: ImageBitmap) {
+  const c = canvas.value;
+  // One that is already on a canvas has no size left: it stays there.
+  if (!c || !bitmap.width) return;
+  if (c.width !== bitmap.width) c.width = bitmap.width;
+  if (c.height !== bitmap.height) c.height = bitmap.height;
+  c.getContext("bitmaprenderer")?.transferFromImageBitmap(bitmap);
+}
 async function draw() {
   if (drawing) {
     again = true;
@@ -96,20 +97,21 @@ async function draw() {
   try {
     do {
       again = false;
-      const f = frame.value;
-      const c = canvas.value;
-      if (!f || !c) return;
-      const d = shownDenoised.value;
-      const image = await gradeImage(f.width, f.height, d ? d.color : f.color, f.alpha, look.value, display.value, true, false, grainFrame());
-      if (c.width !== f.width) c.width = f.width;
-      if (c.height !== f.height) c.height = f.height;
-      c.getContext("2d")?.putImageData(image, 0, 0);
+      const f = picture.value;
+      if (!f || !canvas.value) return;
+      // ActiveShade's on the GPU come drawn.
+      if (f.bitmap) {
+        put(f.bitmap);
+        continue;
+      }
+      const image = await gradeImage(f.width, f.height, f.color, f.alpha, look.value, display.value, true, false, grainFrame());
+      put(await createImageBitmap(image));
     } while (again);
   } finally {
     drawing = false;
   }
 }
-watch([frame, canvas, shownDenoised, look, display], draw, { deep: true });
+watch([picture, canvas, look, display], draw, { deep: true });
 
 // Zoom and pan: 1 fits the image to the area; the wheel zooms about the cursor, a middle drag pans.
 const view = reactive({ zoom: 1, x: 0, y: 0 });
@@ -151,9 +153,25 @@ const elapsed = computed(() => {
   );
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 });
+/** What the denoiser did to the picture shown, after what it is. */
+const denoiseNote = computed(() => {
+  const f = frame.value;
+  if (!f || denoiseQuality.value === "off") return "";
+  if (denoiseInfo.error) return ` · denoiser: ${denoiseInfo.error}`;
+  const d = denoised.value;
+  // By boa-ray itself, which gives no time for it.
+  if (f.denoised && (f.bitmap || d?.color === f.clean)) return " · denoised";
+  if (d) return ` · denoised at ${d.passes} ${d.passes === 1 ? "pass" : "passes"} (${denoiseInfo.ms} ms, ${denoiseInfo.backend})`;
+  return denoiseInfo.busy ? " · loading the denoiser…" : "";
+});
 const statusText = computed(() => {
   const seq = sequence.value ? `Frame ${sequence.value.frame} (${sequence.value.at} of ${sequence.value.total}) · ` : "";
-  if (status.value === "preparing") return `${seq}${renderWaits.value ? "Preparing the renderer…" : "Preparing the scene…"}`;
+  if (elsewhere.value && status.value !== "error") {
+    const { text, more } = elsewhere.value;
+    const time = finishedAt.value - startedAt.value >= 1000 ? ` · ${elapsed.value}` : "";
+    return `${text}${time}${denoiseNote.value}.${more ? ` ${more}` : ""}`;
+  }
+  if (status.value === "preparing") return `${seq}${compilingText(now.value) || (renderWaits.value ? "Preparing the renderer…" : "Preparing the scene…")}`;
   if (status.value === "error") return problem.value;
   if (changing.value) return `${seq}Preparing the renderer for the change…`;
   const f = frame.value;
@@ -167,16 +185,17 @@ const statusText = computed(() => {
     status.value === "done"
       ? `Done: ${passes} in ${elapsed.value}${gpu}`
       : `${passes}${settled} · ${elapsed.value}`;
-  if (denoiseQuality.value === "off") return seq + main;
-  if (denoiseInfo.error) return `${seq}${main} · denoiser: ${denoiseInfo.error}`;
-  const d = denoised.value;
-  const note = d
-    ? `denoised at ${d.passes} ${d.passes === 1 ? "pass" : "passes"} (${denoiseInfo.ms} ms, ${denoiseInfo.backend})`
-    : denoiseInfo.busy
-      ? "loading the denoiser…"
-      : "";
-  return seq + (note ? `${main} · ${note}` : main);
+  return seq + main + denoiseNote.value;
 });
+/** What traced the picture, beside the window's title, and more of it under the cursor. */
+const tracedBy = computed(() => {
+  const label = tracerKind(usedRenderer.value)?.label ?? "boa-ray";
+  const by = usedRenderer.value === "boa-ray" ? boaRayBackend.value : null;
+  if (!by) return { label };
+  if (by.backend === "program") return { label: `${label} (local program)`, title: `On ${by.reason}` };
+  return by.backend === "gpu" ? { label: `${label} (GPU)` } : { label: `${label} (CPU)`, title: `On the CPU: ${by.reason}` };
+});
+const hasQueue = computed(() => programIn.value || programJobs.value.length > 0);
 const warningCount = computed(() => warnings.value.split("\n").filter(Boolean).length);
 
 /** The image as a sequence's frames are saved (frameToPng): without the Preview Exposure, with its alpha. */
@@ -195,7 +214,8 @@ function setSize(axis: "width" | "height", value: string) {
   if (n >= 16 && n <= 4096) outputSize.value = { ...outputSize.value, [axis]: n };
 }
 /** The size fields show what is rendered; they are typed only when that is the output size, not running. */
-const sizeLocked = computed(() => !!mode.value || renderSize.value.width !== outputSize.value.width || renderSize.value.height !== outputSize.value.height);
+const sizeShown = computed(() => (mode.value && elsewhere.value?.size) || renderSize.value);
+const sizeLocked = computed(() => !!mode.value || sizeShown.value.width !== outputSize.value.width || sizeShown.value.height !== outputSize.value.height);
 
 const key = (action: string) => chordFor(keymap, action);
 const button =
@@ -217,7 +237,7 @@ const lit = "bg-sodium/90 text-sunken hover:bg-sodium hover:text-sunken";
       class="flex h-8 shrink-0 cursor-move items-center gap-2 border-b border-rule bg-raised px-3 select-none"
     >
       <h2 class="text-[12px] font-semibold">Rendered Frame Window</h2>
-      <span class="text-[11px] text-faint" :title="usedRenderer === 'boa-ray' && boaRayBackend?.backend === 'cpu' ? `On the CPU: ${boaRayBackend.reason}` : undefined">{{ tracerKind(usedRenderer)?.label ?? "boa-ray" }}{{ usedRenderer === "boa-ray" && boaRayBackend ? (boaRayBackend.backend === "gpu" ? " (GPU)" : " (CPU)") : "" }}</span>
+      <span class="text-[11px] text-faint" :title="tracedBy.title">{{ tracedBy.label }}</span>
       <button
         type="button"
         class="ml-auto grid size-6 place-items-center rounded-[3px] text-muted hover:bg-hover hover:text-ink"
@@ -233,7 +253,7 @@ const lit = "bg-sodium/90 text-sunken hover:bg-sodium hover:text-sunken";
         type="button"
         :class="[button, mode === 'production' ? lit : '']"
         :title="`Render (${key('render.production')})`"
-        @click="startRender('production')"
+        @click="renderFrame()"
       >
         <Play class="size-4" aria-hidden="true" /><span class="sr-only">Render</span>
       </button>
@@ -254,7 +274,7 @@ const lit = "bg-sodium/90 text-sunken hover:bg-sodium hover:text-sunken";
         <span class="sr-only">Width</span>
         <input
           class="h-6 w-14 rounded-[3px] border border-rule bg-sunken px-1.5 text-right text-ink disabled:text-muted"
-          :value="renderSize.width"
+          :value="sizeShown.width"
           :disabled="sizeLocked"
           aria-label="Output width"
           @change="setSize('width', ($event.target as HTMLInputElement).value)"
@@ -262,7 +282,7 @@ const lit = "bg-sodium/90 text-sunken hover:bg-sodium hover:text-sunken";
         ×
         <input
           class="h-6 w-14 rounded-[3px] border border-rule bg-sunken px-1.5 text-right text-ink disabled:text-muted"
-          :value="renderSize.height"
+          :value="sizeShown.height"
           :disabled="sizeLocked"
           aria-label="Output height"
           @change="setSize('height', ($event.target as HTMLInputElement).value)"
@@ -373,7 +393,7 @@ const lit = "bg-sodium/90 text-sunken hover:bg-sodium hover:text-sunken";
             v-show="frame"
             ref="canvas"
             class="size-full object-contain"
-            :class="frame?.coarse || view.zoom > 2 ? '[image-rendering:pixelated]' : ''"
+            :class="(picture?.coarse && boaRayBackend?.backend === 'cpu') || view.zoom > 2 ? '[image-rendering:pixelated]' : ''"
           />
         </div>
         <p
@@ -387,13 +407,23 @@ const lit = "bg-sodium/90 text-sunken hover:bg-sodium hover:text-sunken";
     </div>
 
     <footer class="flex min-h-7 shrink-0 items-center gap-3 border-t border-rule px-3 text-[11px]">
-      <span class="truncate" :class="status === 'error' ? 'text-red-300' : 'text-muted'">{{
+      <span data-render-state class="truncate" :class="status === 'error' ? 'text-red-300' : 'text-muted'">{{
         statusText
       }}</span>
       <button
-        v-if="warningCount"
+        v-if="hasQueue"
         type="button"
         class="ml-auto shrink-0 text-faint hover:text-ink"
+        title="Opens the Render Queue"
+        @click="openQueue"
+      >
+        {{ queueText }}
+      </button>
+      <button
+        v-if="warningCount"
+        type="button"
+        class="shrink-0 text-faint hover:text-ink"
+        :class="hasQueue ? '' : 'ml-auto'"
         @click="showWarnings = !showWarnings"
       >
         {{ warningCount }} {{ warningCount === 1 ? "note" : "notes" }} from {{ tracerKind(usedRenderer)?.label ?? "boa-ray" }}
@@ -401,7 +431,7 @@ const lit = "bg-sodium/90 text-sunken hover:bg-sodium hover:text-sunken";
       <button
         type="button"
         class="shrink-0 text-faint tabular-nums hover:text-ink"
-        :class="warningCount ? '' : 'ml-auto'"
+        :class="warningCount || hasQueue ? '' : 'ml-auto'"
         title="Zoom (wheel; middle drag pans). Click to fit the image to the window."
         @click="fit"
       >

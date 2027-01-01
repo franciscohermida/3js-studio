@@ -3,18 +3,24 @@
 // an exported scene that a renderer outside the page reads, or a volume's header. Everything that reads a file goes
 // through here, so a second backend (the browser's folder, for the published studio) slots in behind it.
 //
+// In the installed studio the scene open may be a file from anywhere on the disk: what it names is looked for from that file first
+// (disk.ts), and in the project after.
+//
 // Each project has one backend, and nothing above here knows which:
-// - the local server (projectsPlugin.ts: the dev server, later a desktop build), which knows real paths, and reads and
+// - the local server (projectsPlugin.ts: the dev server), which knows real paths, and reads and
 //   writes only inside a project this machine has registered. A file linked outside the project is named by its full
 //   path: an export names it as it is, and its volume header is read by that path; its bytes aren't served (the local
 //   server reads under a project's root only);
+// - the local program (program/program.ts), where the person uses it: the same routes and rules, for the folders they gave it;
 // - the browser (browser.ts), in the published studio: a folder the person picked (Chrome, Edge) or a folder in the
 //   browser's private storage (Firefox, Safari). It knows no real path, so an export names a project's file by its path
 //   in the project, and a full path can't be read at all: a file from elsewhere is copied in (projectFiles.ts).
 import type { VdbHeader } from "@open-formats/vdb";
 
 import { assetOf } from "../materials/assets.ts";
+import { askProgram } from "../program/program.ts";
 import { browserBackend } from "./browser.ts";
+import { type DiskFile, diskFile, diskFileNow, diskKey, diskScene, readDisk } from "./disk.ts";
 import { framePath, insideProject, projectPathProblem, type Reference, referenceOf } from "./references.ts";
 import { type Project, tabProject } from "./state.ts";
 
@@ -54,37 +60,38 @@ async function errorOf(answer: Response): Promise<string> {
   return body?.error ?? `the local server answered ${answer.status}`;
 }
 
-/** The local server's backend for a project: its routes under /@project. */
-function serverBackend(project: Project): Backend {
+type Ask = (path: string, init?: RequestInit) => Promise<Response>;
+/** The backend of a project whose files are behind the routes under /@project: the local server's, or the local program's (`ask`). */
+function serverBackend(project: Project, ask: Ask = (path, init) => fetch(path, init)): Backend {
   const url = (params: Record<string, string>, route = "file") => `/@project/${route}?${query(project, params)}`;
   return {
     async list(dir, deep) {
-      const answer = await fetch(url({ dir, ...(deep && { deep: "1" }) }, "list"));
+      const answer = await ask(url({ dir, ...(deep && { deep: "1" }) }, "list"));
       if (!answer.ok) throw new Error(await errorOf(answer));
       return ((await answer.json()) as { entries: ProjectEntry[] }).entries;
     },
     async read(path, range) {
-      const answer = await fetch(url({ path }), range ? { headers: { range: `bytes=${range[0]}-${range[1] - 1}` } } : {});
+      const answer = await ask(url({ path }), range ? { headers: { range: `bytes=${range[0]}-${range[1] - 1}` } } : {});
       if (!answer.ok) throw new Error(`${path}: ${await errorOf(answer)}`);
       return new Uint8Array(await answer.arrayBuffer());
     },
     async blob(path) {
-      const answer = await fetch(url({ path }));
+      const answer = await ask(url({ path }));
       if (!answer.ok) throw new Error(`${path}: ${await errorOf(answer)}`);
       return answer.blob();
     },
     async write(path, data) {
       const body = typeof data === "string" ? new TextEncoder().encode(data) : data;
-      const answer = await fetch(url({ path }), { method: "PUT", body: body instanceof Blob ? body : body.slice().buffer });
+      const answer = await ask(url({ path }), { method: "PUT", body: body instanceof Blob ? body : body.slice().buffer });
       if (!answer.ok) throw new Error(`${path} wasn't written: ${await errorOf(answer)}`);
       return ((await answer.json()) as { realPath: string }).realPath;
     },
     async remove(path) {
-      const answer = await fetch(url({ path }), { method: "DELETE" });
+      const answer = await ask(url({ path }), { method: "DELETE" });
       if (!answer.ok) throw new Error(`${path} wasn't removed: ${await errorOf(answer)}`);
     },
     async header(path) {
-      const answer = await fetch(url({ path }, "header"));
+      const answer = await ask(url({ path }, "header"));
       const body = (await answer.json().catch(() => null)) as (VdbHeader & { error?: string }) | null;
       if (!answer.ok || !body || body.error) throw new Error(body?.error ?? `the local server answered ${answer.status}`);
       return body;
@@ -95,18 +102,21 @@ function serverBackend(project: Project): Backend {
 /** The backend of the tab's project (or the one given). */
 export function backendOf(project: Project | null = tabProject.value): Backend {
   if (!project) throw new Error("This tab has no project: make one (File > New Project) or open one.");
+  if (project.backend === "program") return serverBackend(project, askProgram);
   if (project.backend) return browserBackend(project);
   if (!local) throw new Error(NO_SERVER);
   return serverBackend(project);
 }
 
 /** Whether the tab's project is held by the browser (the published studio), which knows no real path. */
-export const inBrowser = (project: Project | null = tabProject.value) => !!project?.backend;
+export const inBrowser = (project: Project | null = tabProject.value) => project?.backend === "folder" || project?.backend === "private";
 
 /** A reference with its frame filled in (a sequence's `####`), and why it can't be read in this tab, if it can't. */
 export function resolve(text: string, frame?: number): { ref: Reference; problem?: string } | null {
   const ref = referenceOf(frame === undefined ? text : framePath(text.trim(), frame));
   if (!ref) return null;
+  // The scene's own folders come first, and those above them: a path may climb there
+  if (diskScene.value) return { ref };
   if (ref.kind === "project") {
     const climbs = projectPathProblem(ref.path);
     if (climbs) return { ref, problem: climbs };
@@ -115,13 +125,21 @@ export function resolve(text: string, frame?: number): { ref: Reference; problem
   return { ref };
 }
 
+/** Where a reference leads from the scene open from the disk; null with none open, for a file held in the scene, and where the tab's project is to be asked next. */
+async function onDisk(ref: Reference): Promise<DiskFile | null> {
+  const file = ref.kind === "embedded" ? null : await diskFile(ref.path);
+  return file?.path || !tabProject.value ? file : null;
+}
+
 /** Where a reference's file is on this computer, for a renderer outside the page: null for an embedded one, or with no project. */
 export function realPathOf(text: string, frame?: number): string | null {
   const at = resolve(text, frame);
   if (!at || at.problem) return null;
+  const disk = at.ref.kind === "embedded" ? undefined : diskFileNow(at.ref.path)?.path;
+  if (disk) return disk;
   if (at.ref.kind === "outside") return at.ref.path;
   // The browser knows no real path: a project's file by its path in the project, which a renderer run in its folder reads.
-  if (at.ref.kind === "project") return inBrowser() ? at.ref.path : `${tabProject.value!.root}/${at.ref.path}`;
+  if (at.ref.kind === "project") return inBrowser() ? at.ref.path : tabProject.value ? `${tabProject.value.root}/${at.ref.path}` : null;
   return null;
 }
 
@@ -130,7 +148,7 @@ const embeddedUrls = new Map<string, string>();
 export function urlOf(text: string, frame?: number): string | null {
   const at = resolve(text, frame);
   if (!at || at.problem) return null;
-  if (at.ref.kind === "project") return local && !inBrowser() ? `/@project/file?${query(tabProject.value!, { path: at.ref.path })}` : null;
+  if (at.ref.kind === "project") return local && tabProject.value && !tabProject.value.backend ? `/@project/file?${query(tabProject.value!, { path: at.ref.path })}` : null;
   if (at.ref.kind === "embedded") {
     const asset = assetOf(at.ref.key);
     if (!asset) return null;
@@ -152,6 +170,9 @@ export async function bytesOf(text: string, options: { frame?: number; range?: [
     if (!asset) throw new Error(`The scene holds no file ${at.ref.key.slice(0, 12)}….`);
     return range ? asset.bytes.slice(range[0], range[1]) : asset.bytes;
   }
+  const disk = await onDisk(at.ref);
+  if (disk?.path) return new Uint8Array(await (await readDisk(disk, range)).arrayBuffer());
+  if (disk) throw new Error(`${at.ref.path}: ${disk.missing}`);
   if (at.ref.kind === "outside") {
     const inProject = tabProject.value && !inBrowser() && insideProject(at.ref.path, tabProject.value.root);
     if (!inProject) throw new Error(local ? `${at.ref.path} is outside the project: the local server reads files inside a project only. Copy it into the project's assets/ and name it by its path there.` : `${at.ref.path}: ${NO_PATHS}.`);
@@ -175,7 +196,15 @@ export async function volumeHeaderOf(text: string): Promise<{ header: VdbHeader 
   if (!at) return { error: "no file is named" };
   if (at.problem) return { error: at.problem };
   if (at.ref.kind === "embedded") return { error: "a volume is read from a file on this computer, not one held in the scene" };
-  if (at.ref.kind === "project" && inBrowser()) {
+  const disk = await onDisk(at.ref);
+  if (disk && !disk.path) return { error: `no such file (${disk.missing})` };
+  if (disk)
+    try {
+      return { header: (await (await readDisk(disk, undefined, "header")).json()) as VdbHeader };
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) };
+    }
+  if (at.ref.kind === "project" && tabProject.value!.backend) {
     try {
       return { header: await backendOf().header(at.ref.path) };
     } catch (error) {
@@ -197,6 +226,7 @@ export async function volumeHeaderOf(text: string): Promise<{ header: VdbHeader 
 /** A key for what a reference reads now: the same text in another project is another file. */
 export const readKey = (text: string) => {
   const ref = referenceOf(text);
+  if (diskScene.value) return `${diskKey()}|${tabProject.value?.root ?? ""}|${text.trim()}`;
   return ref?.kind === "project" ? `${tabProject.value?.root ?? ""}|${ref.path}` : text.trim();
 };
 
@@ -230,8 +260,10 @@ export function whereIs(text: string): string | null {
   if (!ref) return null;
   const project = tabProject.value;
   if (ref.kind === "embedded") return "Held in the scene.";
-  if (ref.kind === "project") return project ? `In the project: ${project.backend ? ref.path : `${project.root}/${ref.path}`}` : null;
-  if (project?.backend) return `Outside the project: ${NO_PATHS}.`;
+  const disk = diskFileNow(ref.path)?.path;
+  if (disk) return `On this computer: ${disk}`;
+  if (ref.kind === "project") return project ? `In the project: ${inBrowser() ? ref.path : `${project.root}/${ref.path}`}` : null;
+  if (inBrowser()) return `Outside the project: ${NO_PATHS}.`;
   const inside = project && insideProject(ref.path, project.root);
   if (inside) return `A full path, inside this project: ${inside} would keep it with the project when it moves.`;
   return project ? "Outside the project: a full path, which doesn't move with the project." : "A full path on this computer.";
@@ -239,7 +271,9 @@ export function whereIs(text: string): string | null {
 
 /** Where a file field's file is and whether it is there; a sequence's frames found. */
 export interface FileStatus {
-  where: "project" | "outside" | "embedded";
+  where: "project" | "outside" | "embedded" | "disk";
+  /** Where on this computer it was found, for a scene open from the disk. */
+  path?: string;
   /** Whether it is there: null when it can't be told from here (a full path outside the project, not a volume). */
   found: boolean | null;
   /** A sequence's (a path with #) frames found in its folder. */
@@ -267,10 +301,13 @@ export async function fileStatus(text: string, frame?: number): Promise<FileStat
   const ref = referenceOf(text);
   if (!ref) return null;
   if (ref.kind === "embedded") return { where: "embedded", found: !!assetOf(ref.key) };
+  const disk = await onDisk(ref);
+  if (disk?.frames) return { where: "disk", found: true, path: disk.path, frames: { ...disk.frames, missing: disk.frames.last - disk.frames.first + 1 - disk.frames.count } };
+  if (disk) return { where: "disk", found: !!disk.path, path: disk.path, ...(!disk.path && { problem: `it wasn't found (${disk.missing}): File > Locate Files finds it` }) };
   if (ref.kind === "outside") {
-    if (!local) return { where: "outside", found: null, problem: NO_PATHS };
     const inside = tabProject.value && !inBrowser() && insideProject(ref.path, tabProject.value.root);
     if (inside) return fileStatus(inside, frame);
+    if (!local) return { where: "outside", found: null, problem: NO_PATHS };
     if (!/\.vdb$/i.test(ref.path)) return { where: "outside", found: null };
     const read = await volumeHeaderOf(framePath(ref.path, frame ?? 0));
     return { where: "outside", found: "header" in read ? true : /no such file/.test(read.error) ? false : null, ...("error" in read && !/no such file/.test(read.error) && { problem: read.error }) };

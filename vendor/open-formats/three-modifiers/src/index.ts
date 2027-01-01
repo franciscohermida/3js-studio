@@ -17,11 +17,13 @@
 import { BufferAttribute, BufferGeometry, type Matrix4 } from "three";
 
 import { modifierParameters } from "./modifier-parameters.ts";
-import init, { noiseVolume as wasmNoiseVolume, takePanic, ConformSurface, OperandGroup, ConformTargets, editSpline as editSplineJson, evaluate, PolyMesh, polyOperations as operationList, SdfField, SdfFields, sdfShapesFields, sdfSurfaceNets, sdfTrianglesField, shapeFromSettings, shapePoints as shapePointsJson, type Evaluated } from "../pkg/open_formats_geometry_wasm.js";
+import init, { noiseVolume as wasmNoiseVolume, takePanic, ConformSurface, OperandGroup, ConformTargets, editSpline as editSplineJson, evaluate, PolyMesh, polyOperations as operationList, SdfField, SdfFields, sdfCombineFields, sdfNarrowField, sdfShapesFields, sdfSolidField, sdfSurfaceNets, sdfTrianglesField, shapeFromSettings, shapePoints as shapePointsJson, type Evaluated } from "../pkg/open_formats_geometry_wasm.js";
 
 export { modifierParameters, primitiveParameters, shapeParameters, type ModifierSpec, type ParameterSpec } from "./parameters.ts";
 export { arrayAlongPath, framesAlongPath, type AlongPathOptions } from "./path.ts";
 export { simplify, simplifyArrays, type ArrayMesh, type SimplifiedArrays, type SimplifyOptions } from "./simplify.ts";
+export type { ExactSurface, MeshQuality, MeshSurfaces, QualityAgainst, QualityPlace } from "./quality.ts";
+import type { ExactSurface, MeshQuality, MeshSurfaces } from "./quality.ts";
 import { simplifyArrays } from "./simplify.ts";
 import { carry, type Carried } from "./carry.ts";
 
@@ -46,7 +48,7 @@ export type { Axis, BooleanOperand, ModContext, Modifier, PolyEditStep, PolyLeve
 /**
  * What a call into the engine died of: a WebAssembly trap ("unreachable") after a Rust panic, as the panic's own message and
  * place, named for `what` ("Chamfer: internal error (no entry found for key, chamfer.rs:755)"); any other error, its
- * message. 2026-12-13: a Chamfer's panic reached its panel as "unreachable".
+ * message.
  */
 function failure(error: unknown, what?: string): string {
   const panic = takePanic();
@@ -417,7 +419,8 @@ export interface PolyEditResult {
  * - bevel `{ type, height, outline }`, inset `{ type: "group" | "polygon", amount }`, outline `{ amount }` (polygon);
  * - connect: at vertex level, at edge level `{ segments, pinch, slide }` (pinch and slide in Max's whole-number units);
  * - move (vertex) `{ offsets: [dx, dy, dz, …] }`, one offset per listed vertex, in object space; the selection comes back as given;
- * - chamfer (edge) `{ type: "standard" | "quad", amount, segments, open }` (open: Standard only): `amount` is how far each new point goes along the edges beside the chamfered one, as in Max (a cube's edge chamfered 0.1 loses 0.1 from each face); one segment is Max's item for item, more go through the Chamfer modifier's code (its points, numbered our way); edges may meet; one on an open border is refused;
+ * - chamfer (edge, border) `{ type: "standard" | "quad", amount, segments, open }` (open: Standard only): `amount` is how far each new point goes along the edges beside the chamfered one, as in Max (a cube's edge chamfered 0.1 loses 0.1 from each face); one segment is Max's item for item, more go through the Chamfer modifier's code (its points, numbered our way); edges may meet. On open borders, the edges with one polygon, the strip runs along the border, `segments` pieces across, twice as many with Quad; chosen together with inner edges, they get one only with one Standard segment;
+ * - chamfer (vertex) `{ amount, depth, segments, open }`: the corner cut off `amount` along each edge there. `depth` 0 (the default) closes the cut with one flat polygon; up to 0.5 it is rounded, 0.5 with one segment being 3ds Max's default, and `segments` divides it further; `open` leaves it open. Cuts of neighbouring vertices meet in the middle of their edge, and one never passes its edge's other end;
  * - weld (vertex) `{ threshold }`, targetWeld (vertex) `{ target }` (the selection's first vertex onto it), collapse (any level), remove (vertex, as well as edge);
  * - insertVertex: at edge level `{ t }` along the selection's first edge from its first vertex, at polygon level `{ point: [x, y, z] }` or `{ weights }` per corner;
  * - makePlanar (any level) `{ axis?: "x" | "y" | "z" }`, tessellate (polygon) `{ by: "edge" | "face" }`;
@@ -472,6 +475,38 @@ export function primitiveBytes(primitive: Primitive): Uint8Array {
   } finally {
     mesh.free();
   }
+}
+
+/**
+ * How good a mesh is as a mesh, in numbers with where the worst places are: `MeshQuality`. Against `original`, when one
+ * is given (in the same space), how far it went from it and which of its sharp edges it kept. Geometry or mesh bytes,
+ * either; in three.js geometry two flat triangles side by side are taken as the quad they were made from, as
+ * `ModifierStack.fromGeometry` takes them. A result still on a stack is judged by `ModifierStack.quality`, on its real
+ * polygons.
+ */
+export function meshQuality(mesh: BufferGeometry | Uint8Array, original?: BufferGeometry | Uint8Array): MeshQuality {
+  const made: PolyMesh[] = [];
+  try {
+    const [own, first] = [mesh, original].map((m) => {
+      if (m) made.push(polyMesh(m));
+      return m ? made[made.length - 1] : undefined;
+    });
+    return qualityOf(own!, first);
+  } finally {
+    for (const m of made) m.free();
+  }
+}
+
+function polyMesh(mesh: BufferGeometry | Uint8Array): PolyMesh {
+  if (mesh instanceof Uint8Array) return PolyMesh.fromBytes(mesh);
+  const position = mesh.getAttribute("position");
+  if (!position) throw new Error("meshQuality: the geometry has no position attribute");
+  return PolyMesh.fromTriangles(Float32Array.from(position.array as ArrayLike<number>), new Float32Array(), mesh.index ? Uint32Array.from(mesh.index.array as ArrayLike<number>) : new Uint32Array());
+}
+
+function qualityOf(mesh: PolyMesh, original?: PolyMesh): MeshQuality {
+  const own = JSON.parse(mesh.quality()) as MeshQuality;
+  return original ? { ...own, against: JSON.parse(mesh.qualityAgainst(original)) } : own;
 }
 
 /** An FFD lattice with nothing moved: `size`³ points evenly over 0 to 1, x slowest, z fastest. */
@@ -530,12 +565,12 @@ export function loadModifiers(): Promise<unknown> {
 }
 
 /**
- * The engine's field kernels (crates/geometry/src/sdf.rs) for @open-formats/geo: `useKernels(fieldKernels())` after
- * `loadModifiers()`, and geo's `trianglesField`, `signByFlood`, `shapesFields` and `surfaceNets` run in WebAssembly, giving the same fields and
- * surfaces faster.
+ * The engine's field kernels (crates/geometry/src/sdf.rs, solid.rs) for @open-formats/geo: `useKernels(fieldKernels())` after
+ * `loadModifiers()`, and geo's `trianglesField`, `signByFlood`, `shapesFields`, `surfaceNets`, `solidField`, `combineFields`
+ * and `narrowField` run in WebAssembly, giving the same fields and surfaces faster.
  */
 export function fieldKernels() {
-  return { SdfField, SdfFields, sdfShapesFields, sdfSurfaceNets, sdfTrianglesField, simplifyArrays };
+  return { SdfField, SdfFields, sdfCombineFields, sdfNarrowField, sdfShapesFields, sdfSolidField, sdfSurfaceNets, sdfTrianglesField, simplifyArrays };
 }
 
 /**
@@ -911,7 +946,7 @@ export class ModifierStack {
   smoothing: number;
   /**
    * Cut a run of operands in one Boolean where they allow it: consecutive subtracts (or unions) whose boxes meet none of
-   * the others' (2026-12-20: 33 vents one after another 0.5 to 5 s, in one Boolean 84 to 167
+   * the others' (33 vents one after another 0.5 to 5 s, in one Boolean 84 to 167
    * ms). Off by default: an editor dragging one operand of a run would then redo the whole run, where alone it redoes
    * that operand and those after. `applyModifiers` turns it on. Within a run, a cut that misses or a piece added apart is
    * noted only when its box misses the base's.
@@ -1166,6 +1201,35 @@ export class ModifierStack {
     } finally {
       result.free();
     }
+  }
+
+  /**
+   * How good the mesh at a level is, on its own polygons (`meshQuality`), and against `original` when given: mesh bytes
+   * or geometry in this stack's space, or a level of this stack (`{ level: 2 }`, the base at -1), as before a Remesh.
+   */
+  quality(options: { upTo?: number; against?: BufferGeometry | Uint8Array | { level: number } } = {}): MeshQuality {
+    const mesh = this.#meshAt(options.upTo ?? this.#entries.length - 1);
+    const { against } = options;
+    if (!against) return qualityOf(mesh);
+    if ("level" in against) return qualityOf(mesh, against.level < 0 ? this.#base : this.#meshAt(against.level));
+    const original = polyMesh(against as BufferGeometry | Uint8Array);
+    try {
+      return qualityOf(mesh, original);
+    } finally {
+      original.free();
+    }
+  }
+
+  /**
+   * The exact surface each polygon at a level lies on, where the engine knows it: this hole is a cylinder of radius 4
+   * about that axis. Primitives, Extrude, Bevel and Lathe mark what they make; a Boolean carries both operands' marks, and
+   * the modifiers those of the polygons they keep. One that moves a polygon off its surface drops its mark (0), so a mark
+   * is never wrong. `triangles` goes with `geometry()`'s, for selecting or colouring by surface. In the stack's space.
+   */
+  surfaces(options: { upTo?: number } = {}): MeshSurfaces {
+    const mesh = this.#meshAt(options.upTo ?? this.#entries.length - 1);
+    const polygons = mesh.polygonSurfaces();
+    return { list: JSON.parse(mesh.surfaceList()) as ExactSurface[], polygons, triangles: mesh.trianglePolygons().map((f) => polygons[f]!) };
   }
 
   /**

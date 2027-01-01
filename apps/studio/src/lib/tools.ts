@@ -9,9 +9,14 @@ import { reactive, ref } from "vue";
 import { cloneAt, type CloneMode } from "./clone.ts";
 import { sceneView, viewports, world } from "./studio.ts";
 import { pickingTarget, pickPrompt } from "./picking.ts";
+import { handleSet } from "./ikHandles.ts";
+import { isInside, sayInside } from "./inside.ts";
 import { localUnder, selectedRoots, worldOf } from "./organise.ts";
-import { actions, model, partsOf, selected, selection } from "./studio.ts";
-import { applyOffset, centerMode, maxTransformOf, setAbsolute, type TransformKind } from "./transform.ts";
+import { actions, model, objectOf, partsOf, selected, selection } from "./studio.ts";
+import { applyOffset, centerMode, maxTransformOf, placeAt, rootsOf, setAbsolute, type TransformKind } from "./transform.ts";
+
+/** Where one stands in the world, one inside a placed scene too. */
+const standsAt = (id: string): THREE.Matrix4 => (isInside(id) && objectOf(id)?.matrixWorld.clone()) || worldOf(id);
 
 /** Max's world axes as directions in three's: X stays, Max's Y is three's −Z, Max's Z is three's Y. */
 const AXES = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 0, -1), new THREE.Vector3(0, 1, 0)];
@@ -51,6 +56,8 @@ interface Session {
   moved: THREE.Matrix4[] | null;
   /** Copies: for each copy, each root's world matrix, and how they are made (Mirror's copy, Array). */
   copies: { mode: CloneMode; places: THREE.Matrix4[][] } | null;
+  /** Align with an IK handle or something inside a placed scene: their preview is the edit itself, so that what they move is seen to, and Cancel undoes it. `written`: there is one to undo. */
+  live?: { written: boolean };
 }
 let session: Session | null = null;
 
@@ -58,11 +65,13 @@ const ghosts = new THREE.Group();
 ghosts.name = "tool preview ghosts";
 let ghostsAdded = false;
 
-function start(label: string): boolean {
+function start(label: string, ids = selectedRoots(), live = false): boolean {
   if (model.inProgress) return false;
-  const ids = selectedRoots();
-  if (!ids.length) return false;
-  session = { label, ids, starts: ids.map((id) => worldOf(id)), moved: null, copies: null };
+  if (!ids.length) {
+    if (selected.value.some(isInside)) sayInside(`${label} doesn't take what is inside a placed scene: do it in that scene (Open Scene).`);
+    return false;
+  }
+  session = { label, ids, starts: ids.map(standsAt), moved: null, copies: null, ...(live && { live: { written: false } }) };
   // Any other edit accepts the window first; undo cancels it; a new document closes it.
   model.session = { commit: () => closeTools(true), cancel: () => closeTools(false), dropped: () => closeTools(null) };
   return true;
@@ -71,10 +80,31 @@ function start(label: string): boolean {
 /** Takes the preview away: the roots drawn where the document has them, no ghosts. */
 function reset(s: Session) {
   ghosts.clear();
+  if (s.live?.written) {
+    model.history.undo();
+    s.live.written = false;
+  }
   if (s.moved) sceneView.redraw(s.ids.flatMap((id) => (model.doc.nodes[id] ? subtree(model.doc, id).map((n) => n.id) : [])));
   s.moved = null;
   s.copies = null;
   viewports.value?.requestRender();
+}
+
+/** The roots brought to their places as one edit, which the window being open doesn't take for somebody else's. */
+function writeMoves(s: Session, places: THREE.Matrix4[], kinds: TransformKind[]) {
+  const { session: mine } = model;
+  model.session = null;
+  let changes = 0;
+  const stop = model.onChange((c) => (changes += c.length));
+  try {
+    model.transact(s.label, () => s.ids.forEach((id, r) => kinds.forEach((kind) => placeAt(id, places[r]!, kind, { label: s.label }))));
+  } catch (error) {
+    sayInside(error instanceof Error ? error.message : String(error));
+  } finally {
+    stop();
+    model.session = mine;
+  }
+  s.live!.written = changes > 0;
 }
 
 /** The roots drawn at their new places (their drawing only; the document is written on OK). */
@@ -132,6 +162,7 @@ function finish(ok: boolean) {
   session = null;
   if (model.session) model.session = null;
   const { moved, copies } = s;
+  if (s.live && ok) return;
   reset(s);
   if (!ok || (!moved && !copies)) return;
   let made: Id[] = [];
@@ -267,8 +298,8 @@ function alignPreview() {
   const target = align.target;
   if (!s || !target) return;
   reset(s);
-  const onto = maxBox(target, worldOf(target));
-  const targetWorld = worldOf(target);
+  const targetWorld = standsAt(target);
+  const onto = maxBox(target, targetWorld);
   const tq = new THREE.Quaternion();
   const ts = new THREE.Vector3();
   targetWorld.decompose(new THREE.Vector3(), tq, ts);
@@ -299,17 +330,21 @@ function alignPreview() {
     for (let k = 0; k < 3; k++) if (align.scale[k]) sc.setComponent(threeAxis[k]!, ts.getComponent(threeAxis[k]!));
     return new THREE.Matrix4().compose(p.add(shift), q, sc);
   });
-  previewMoves(s, places);
+  if (!s.live) return previewMoves(s, places);
+  const kinds: TransformKind[] = [...(align.position.some(Boolean) ? ["position" as const] : []), ...(align.orientation.some(Boolean) ? ["rotation" as const] : []), ...(align.scale.some(Boolean) ? ["scale" as const] : [])];
+  writeMoves(s, places, kinds);
 }
 
 /** Alt+A: the next click picks the object to align to; then the Align window opens. */
 export function startAlign(): void {
-  if (align.open || !selectedRoots().length) return;
+  // What is inside a placed scene is brought to its place too, and a handle by its joints.
+  const ids = rootsOf(selected.value).filter((id) => objectOf(id));
+  if (align.open || !ids.length) return;
   pickPrompt.value = "Pick the object to align the selection to (right click or Esc to stop)";
   pickingTarget.value = (id) => {
     pickingTarget.value = null;
     pickPrompt.value = "";
-    if (!id || selectedRoots().includes(id) || !start("Align")) return;
+    if (!id || ids.includes(id) || !start("Align", ids, ids.some((own) => isInside(own) || handleSet(own)))) return;
     align.target = id;
     align.open = true;
     alignPreview();

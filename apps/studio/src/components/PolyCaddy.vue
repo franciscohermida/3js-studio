@@ -19,7 +19,7 @@ function set(s: OpSetting, value: unknown) {
   preview();
 }
 const level = computed(() => (isPolyLevel(subObject.value?.level) ? (subObject.value!.level as PolyLevel) : null));
-const step = (s: OpSetting) => (s.unit === "length" ? (viewports.value?.gridSpacing ?? 1) / 20 : s.kind === "integer" ? 0.1 : 0.1);
+const step = (s: OpSetting) => s.step ?? (s.unit === "length" ? (viewports.value?.gridSpacing ?? 1) / 20 : s.kind === "integer" ? 0.1 : 0.1);
 const suffix = (s: OpSetting) => (s.unit === "degrees" ? "°" : s.unit === "percent" ? "%" : "");
 </script>
 

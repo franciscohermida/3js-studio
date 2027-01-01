@@ -8,6 +8,7 @@ import type { OrbitCenter } from "@3js-studio/viewport";
 import { Box, Crosshair, Expand, Focus, Hand, Maximize2, Rotate3d, ScanLine, ZoomIn } from "@lucide/vue";
 import { computed, onBeforeUnmount, ref } from "vue";
 
+import { closeOnEscape } from "../lib/popups.ts";
 import { actions, keymap, viewports, viewportVersion } from "../lib/studio.ts";
 
 const mode = computed(() => {
@@ -55,6 +56,7 @@ const close = (event: PointerEvent) => {
 };
 window.addEventListener("pointerdown", close);
 onBeforeUnmount(() => window.removeEventListener("pointerdown", close));
+closeOnEscape(() => flyout.value, () => (flyout.value = false));
 
 const pressed = (id: string) => id === mode.value || (id === "maximize" && maximized.value);
 const title = (b: (typeof BUTTONS)[number]) => {
@@ -66,7 +68,7 @@ const title = (b: (typeof BUTTONS)[number]) => {
 <template>
   <div class="flex items-center gap-0.5" role="toolbar" aria-label="Viewport navigation">
     <template v-for="b in BUTTONS" :key="b.id">
-      <div v-if="b.id === 'orbit'" :ref="(el) => (flyoutRoot = el as HTMLElement | null)" class="relative" @keydown.esc="flyout = false">
+      <div v-if="b.id === 'orbit'" :ref="(el) => (flyoutRoot = el as HTMLElement | null)" class="relative">
         <button
           type="button"
           class="relative grid size-6 place-items-center rounded-[3px]"

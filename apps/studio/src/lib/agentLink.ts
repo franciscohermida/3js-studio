@@ -55,6 +55,10 @@ export function resumeAgent(): void {
   agent.value = { ...agent.value, stopped: false };
 }
 
+/** How often agents were put out of this tab's scene (Take back): a script of theirs begun before that isn't put in when it ends. */
+export let timesPutOut = 0;
+export const agentsPutOut = (): void => void timesPutOut++;
+
 /** Forgets the agent (the chip goes); a hello connects one again. A Stop stands until Resume: hiding the chip isn't one. */
 export function forgetAgent(): void {
   if (idle) clearTimeout(idle);

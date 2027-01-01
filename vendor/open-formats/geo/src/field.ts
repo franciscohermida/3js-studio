@@ -83,8 +83,8 @@ export class SparseField {
   /**
    * Lets its memory go now: a field kept in a kernel is freed there, blocks in JavaScript are dropped. A kernel's field
    * is also freed when JavaScript collects it (wasm-bindgen registers one), but collection follows JavaScript's own
-   * heap, not WebAssembly's, so a tab that cooks again and again can fill WebAssembly's memory first (an editor,
-   * 2026-11-16: "Array buffer allocation failed" after a dozen rebuilds). A cache that drops a geometry calls this on its
+   * heap, not WebAssembly's, so a tab that cooks again and again can fill WebAssembly's memory first (in an
+   * editor: "Array buffer allocation failed" after a dozen rebuilds). A cache that drops a geometry calls this on its
    * `volumes` when nothing else holds them: geometries derived from one share its fields, so free only what no
    * geometry still in use holds. Reading it afterwards throws; freeing twice does nothing.
    */
@@ -309,15 +309,28 @@ export function disc(c: V3, normal: V3, radius: number, thickness: number): Shap
 }
 
 /**
+ * Anything that says how far a point is from a surface, and which way is out: a `SparseField` is one, `meshSurface` makes
+ * one of triangles, and a formula can be one.
+ */
+export interface SignedDistance {
+  /** The distance, under 0 inside. */
+  sample(x: number, y: number, z: number): number;
+  /** The direction it grows fastest, unit length; zeros where nothing is known. */
+  gradient(x: number, y: number, z: number): V3;
+  /** The grid's spacing, when it is read off a grid. */
+  readonly voxel?: number;
+}
+
+/**
  * A point moved along a distance field's gradient until it stands `at` from the surface (a few Newton steps): how a
  * curve, a blob or a decal is laid at an exact height over what a field was made of, whatever path brought it near.
- * Good within the field's band.
+ * Good within the field's band. It stops within `tolerance` of the height: a fiftieth of a voxel, or 1e-6 without one.
  */
-export function settle(f: SparseField, p: V3, at: number, steps = 3): V3 {
+export function settle(f: SignedDistance, p: V3, at: number, steps = 3, tolerance = f.voxel ? f.voxel * 0.02 : 1e-6): V3 {
   let x = p[0], y = p[1], z = p[2];
   for (let s = 0; s < steps; s++) {
     const d = f.sample(x, y, z) - at;
-    if (Math.abs(d) < f.voxel * 0.02) break;
+    if (Math.abs(d) < tolerance) break;
     const g = f.gradient(x, y, z);
     x -= g[0] * d;
     y -= g[1] * d;

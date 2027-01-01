@@ -15,7 +15,7 @@ Status: untested (2026-12-08; the automatic unwrap landed the same day).
 - **Maps that need no UVs:** MaterialX's 3D noises (`mx_noise3d`, `mx_fractal3d`, `mx_worleynoise3d`) work by position
   ([materials](materials.md)).
 
-**Seen in runs:** a box UVW Map on every leather part, so that a grain texture could be added later, on a chair.
+**Seen in use:** a box UVW Map on every leather part, so that a grain texture could be added later, on a chair.
 
 **Open, to measure:** `studio.unwrap` against a box UVW Map against a 3D map with no UVs, for a grain on a curved
 computed part (a cushion): stretching, seams, and the cook time.

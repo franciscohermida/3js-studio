@@ -121,7 +121,7 @@ function followCamera(copy: PhysicalCamera, source: PerspectiveCamera) {
 
 /** As makeTracer, keeping its three.js renderer within reach: `renderer.toneMapping` applies to the image. */
 export function makeGpuPathTracer(canvas: HTMLCanvasElement, input: TraceInput, options: TraceOptions): Tracer & { renderer: WebGPURenderer } {
-  const renderer = new WebGPURenderer({ canvas, antialias: false, trackTimestamp: true });
+  const renderer = new WebGPURenderer({ canvas, antialias: false });
   // WebGPU only: no silent WebGL 2 fallback (as @3js-studio/viewport webgpuRenderer).
   (renderer as unknown as { _getFallback: unknown })._getFallback = null;
   renderer.toneMapping = NoToneMapping;

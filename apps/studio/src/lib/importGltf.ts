@@ -1,7 +1,7 @@
 // glTF (.glb) as a scene: each mesh a file object, drawn with the loader's own materials (textures, clearcoat,
 // transmission, sheen, iridescence and the rest, as three's GLTFLoader reads them) until one is assigned in Slate, as a
-// .max file's are; its cameras as Physical Cameras and its directional lights as Free Direct lights. First asked
-// 2026-11-19, to open research scenes converted from PBRT (github.com/ErfanMo77/gltf-research-scenes).
+// .max file's are; its cameras as Physical Cameras and its directional lights as Free Direct lights. First made
+// to open research scenes converted from PBRT (github.com/ErfanMo77/gltf-research-scenes).
 //
 // glTF is Y up in metres, as the document's world is: a node holds its mesh's world matrix, and the mesh's drawing is
 // turned into Max's object space (Z up) by the inverse of the turn every node's drawing gets back (R), so it lands
@@ -14,6 +14,8 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { gltfLightmapPlugin } from "@3js-studio/cook";
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
+
+import { onlyElsewhere } from "./sceneAddresses.ts";
 
 const R_INVERSE = new THREE.Matrix4().makeRotationX(-Math.PI / 2).invert();
 const WIRE = ["#8fb8d6", "#b0d68f", "#d6c48f", "#d68f8f", "#b88fd6", "#8fd6c4"];
@@ -30,7 +32,7 @@ export async function readGltf(source: string, bytes: Uint8Array): Promise<Impor
   // Meshopt-compressed files decode with three's own decoder; Draco and KTX2 need decoder files served, not set up
   // (GLTFLoader says which is missing).
   // A lightmap the studio baked (its own extension: glTF has none) comes back onto its materials.
-  const gltf = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).register((parser) => gltfLightmapPlugin(parser as never) as never).parseAsync(bytes.slice().buffer, "");
+  const gltf = await new GLTFLoader(onlyElsewhere(new THREE.LoadingManager())).setMeshoptDecoder(MeshoptDecoder).register((parser) => gltfLightmapPlugin(parser as never) as never).parseAsync(bytes.slice().buffer, "");
   const root = gltf.scene;
   root.updateMatrixWorld(true);
   const doc = emptyDocument();

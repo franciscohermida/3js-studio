@@ -62,6 +62,40 @@ none.
 A plugin's files import the studio's by relative path (`../../../apps/studio/src/lib/studio.ts`) and the packages the studio has
 (`vue`, `three`, `@3js-studio/scene`), resolved from the studio (`resolve.dedupe` in vite.config.ts, `paths` in apps/studio/tsconfig.json).
 
+## A plugin in another repo
+
+An app can keep a plugin of its own, for the studio on that machine: `apps/studio/hosts.local.json` lists its folder, beside the hosts
+([docs/hosts.md](../docs/hosts.md)), by full path.
+
+```json
+{ "plugins": ["/path/to/my-app/studio-plugin"] }
+```
+
+The folder has the same `plugin.json` and `studio/index.ts`. The dev server reads the list as it starts; a build carries none of them, so a
+scene opened at 3js.studio keeps such an object and draws nothing for it. The page may read files under the package the folder is in
+(its nearest `package.json`), and the plugin may start workers and import pictures from there.
+
+It imports nothing of the studio's. `activate(studio)` is handed what it may use, and `three` is the studio's own copy:
+
+| Handed | What |
+| --- | --- |
+| `registerObject({ type, label, settings })` | an object type, listed in `adds.objects`: its settings are the scene's (saved, undone, in Modify, set by scripts) |
+| `registerCreateEntry(category, label, types)` | where Create lists it |
+| `registerPageTools(tools)` | tools for agents, `run(args)` |
+| `onChange(type, changed)` | `changed(id, settings)` for each object: now, when its settings, its space or the scene's unit change, and with nothing once it is gone |
+| `spaceOf(id)` | where its drawing hangs (Z up, in the scene's unit), counted as the object's: picked, framed, rendered |
+| `edit({ type, id?, name?, position?, settings })` | makes one or changes one, one undo step; `onChange` has been called when it answers |
+| `objects(type)` | the scene's, with their settings |
+| `waitBeforeDrawing(wait)` | what a picture or a render waits for |
+| `setRenderMaterial(mesh, material)` | what a mesh renders with, where the views draw it with another |
+| `redraw()` | after hanging something anew: the views draw again, and an open render follows |
+| `say(id, words)` | a line under the object's settings in Modify |
+| `metresPerUnit()` | the scene's unit |
+
+The types are `HandedStudio` in [handed.ts](../apps/studio/src/lib/plugins/handed.ts); a plugin keeps the part it uses in a file of its own.
+Many copies of a mesh go in an `InstancedMesh`, which every renderer draws as copies. When its code changes the page says so, and the
+next load has it. An object inside a placed scene draws nothing yet, nor does one in a wireframe view.
+
 ## The plugins
 
 All three are experimental: they work and are used, and their settings may still change. They were first made for one short film of a

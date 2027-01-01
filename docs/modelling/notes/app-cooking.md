@@ -2,7 +2,8 @@
 
 Status: untested (2026-12-09).
 
-For an app's session: what an app's own build of the cooker (`@3js-studio/cook`) draws differently from the studio.
+For a model that an app of its own will load and draw with the cooker (`@3js-studio/cook`): what an app's build of the
+cooker may draw differently from the studio. Skip it when the model stays in the studio.
 
 **Seen with cook 0.2.23** (an app's own build, 2026-12-09; the studio was on 0.2.30). Each worked in the studio and failed in
 the app:
@@ -19,5 +20,11 @@ A shell that looks faceted in the app is short of sides: 8 sides with one TurboS
 finish shows as bands. Use 24 to 32 sides on a curved shell seen close.
 
 These are 0.2.23's; newer cookers fix them (an Editable Poly cooks from 0.2.25).
+
+**A graph that reads the scene** (World, Guide) cooks from the scene's own meshes and guides, unless the app gives its own world (`graphContext`). Look at the cook's `problems`: a graph
+that comes out empty names the node there.
+
+In Node, a graph with Simplify, or with fields (surfaces from points, volumes), needs the engine's kernels first: `await loadModifiers(); useKernels(fieldKernels())`
+(from `@open-formats/three-modifiers` and `@open-formats/geo`).
 
 **Open:** which of these 0.2.30 fixes.

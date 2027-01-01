@@ -16,11 +16,15 @@ export interface GraphParam {
   /** A length, in the scene's unit: its default is in metres and scaled when the node is made. */
   length?: boolean;
   choices?: string[];
+  /** What a `json` setting holds, in words, for whoever writes one without the editor. */
+  shape?: string;
 }
 
 /** What an operator may read beside its inputs and settings: the graph's own settings. */
 export interface GraphEnv {
   settings: Record<string, number>;
+  /** The scene's objects an operator lists (Volume from Objects), in its order: nine numbers a triangle, in the graph object's space. */
+  meshes?: Float32Array[];
 }
 
 export interface GraphOperator {
@@ -38,6 +42,8 @@ export interface GraphOperator {
    * reading an expression says so here, or a setting it reads won't re-cook it.
    */
   expressions?: readonly string[];
+  /** It can take seconds: an editor cooks a graph that holds one off its page (`graphIsSlow`). */
+  slow?: boolean | ((p: Params) => boolean);
   /** What it is in the tools each face of the core answers to, so a user of either finds it (docs/graphs.md, "Faces"). */
   houdini?: string;
   blender?: string;

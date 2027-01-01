@@ -12,8 +12,9 @@ import { type Id, type MapRecord, type MaterialRecord, type SceneDocument, wired
 import * as THREE from "three";
 import { MaterialXLoader } from "three/addons/loaders/MaterialXLoader.js";
 import registry from "three/addons/loaders/materialx/MaterialXNodeInterfaceRegistry.js";
-import { abs, attribute, cross, dot, float, Fn, normalize, positionWorld, sign, vec3 } from "three/tsl";
+import { abs, cross, dot, float, normalize, positionWorld, sign, vec3 } from "three/tsl";
 import type { MeshPhysicalNodeMaterial } from "three/webgpu";
+import { isBitmap, type placeRows } from "./mapPlace.ts";
 import type { MaterialSpec, SettingSpec } from "./specs.ts";
 
 interface NodeDef {
@@ -37,7 +38,7 @@ const CATEGORIES = [
   "ceil", "round", "exp", "ln", "magnitude", "dot", "fractal2d", "checkerboard", "ramplr", "ramptb", "rgbtohsv",
   "luminance", "contrast", "saturate", "place2d", "rotate2d", "constant", "time",
   // What the geometry carries (the cooker's per-vertex bakes: occlusion, edge, height, propHeight), and a height as a
-  // normal: three's loader has neither built (ours, `resolveNode`, below).
+  // normal (`bump` is ours, `resolveNode`, below).
   "geompropvalue", "bump",
 ] as const;
 
@@ -161,6 +162,16 @@ export function inputsOf(record: { type: string; params: Record<string, unknown>
   return def ? new Set(Object.keys(def.inputs)) : null;
 }
 
+/**
+ * Whether a MaterialX map reads the world: a space it names, or an input left to the geometry whose default is the
+ * world's. A normal map's or a bump's own frame doesn't count: what they draw is turned back to the surface.
+ */
+export function worldInputs(map: MapRecord): boolean {
+  if (!isMaterialXMap(map.type) || map.type === "mx_normalmap" || map.type === "mx_bump") return false;
+  const inputs = Object.entries(nodeDefOf(map)?.inputs ?? {});
+  return inputs.some(([name, input]) => (/space$/.test(name) ? String(map.params[name] || input.value || "").toLowerCase() === "world" : !map.maps[name] && /world$/.test(input.defaultgeomprop ?? "")));
+}
+
 // ---- the document
 
 const xml = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
@@ -196,10 +207,12 @@ function valueText(value: unknown, type: string): string | null {
 
 /**
  * A Max map (Bitmap, Checker, Noise, Gradient) as the image the views draw it from, for a document: the image as a URL,
- * and its tiling and offset as the views place it (u' = tiling × u + offset). Given by build.ts, which bakes those images;
- * null while a bitmap's image hasn't loaded.
+ * and where it lies as the views place it (`placeRows`: what u' and v' each take of u and v, and add). Given by build.ts, which
+ * bakes those images; null while a bitmap's image hasn't loaded. `broken`: a Bitmap with Break Up Tiling as the views' own node, for
+ * an input of a type; a document says it by an attribute of the studio's (`breakup`, the map's id), which another reader passes
+ * over, repeating the image.
  */
-export type MaxMapImage = (doc: SceneDocument, id: Id) => { url: string; tiling: [number, number]; offset: [number, number]; repeat: [boolean, boolean] } | null;
+export type MaxMapImage = (doc: SceneDocument, id: Id) => { url: string; rows: ReturnType<typeof placeRows>; repeat: [boolean, boolean]; broken?: (type: string) => AnyNode } | null;
 let maxMapImage: MaxMapImage | null = null;
 export const setMaxMapImages = (resolve: MaxMapImage) => void (maxMapImage = resolve);
 
@@ -207,25 +220,24 @@ export const setMaxMapImages = (resolve: MaxMapImage) => void (maxMapImage = res
  * The MaterialX document of an OpenPBR material and the maps it wires: MaterialX maps as their nodes, and a Max map
  * (Bitmap, Checker, Noise, Gradient) on a colour or a number as an `image` node of the very image the views bake, so
  * the views and both tracers draw one picture (2026-12-08: with one MaterialX map on a material, its Max maps were left
- * out of the document and drew as constants everywhere). The image's coordinates are scaled and offset by nodes before
- * it, not by `tiledimage`: three's loader adds its `uvoffset` where MaterialX and MuTracer subtract it. Other maps are
- * left out, drawn constant.
+ * out of the document and drew as constants everywhere). The image's coordinates are turned, scaled and offset by nodes before
+ * it, not by `tiledimage`, whose `uvoffset` MaterialX subtracts where the views add theirs. Other maps are left out,
+ * drawn constant.
  */
 /** A Bitmap's Map Channel as a texcoord index (0 for channel 1). */
 function channelIndex(doc: SceneDocument, id: Id): number {
   const map = doc.maps?.[id];
-  const channel = map && (map.type === "bitmap" || map.type === "vrayBitmap") ? Number(map.params.mapChannel ?? 1) : 1;
+  const channel = map && isBitmap(map) ? Number(map.params.mapChannel ?? 1) : 1;
   return Number.isFinite(channel) ? Math.min(3, Math.max(0, Math.round(channel) - 1)) : 0;
 }
 
 /**
- * Options for a document: `views`, for three's loader in the views (normals turned to object space); `tracers`, for the
+ * Options for a document: `tracers`, for the
  * path tracers that read the document themselves and lack a node: MuTracer 0.4.0 drops a material's whole graph for one
  * `geompropvalue` or `bump` (a test model traced white, 2026-12-13), boa-ray reads them as 0 (grime everywhere). For them a
  * `geompropvalue` is its default and a `bump` the surface's own normal: what a geometry without the attribute shows.
  */
 export interface MaterialXOptions {
-  views?: boolean;
   tracers?: boolean;
   /**
    * For a renderer whose world is Max's (Z up: boa-ray and V-Ray reading the .vrscene): world-space position, normal,
@@ -250,15 +262,21 @@ export function materialXDocument(doc: SceneDocument, record: MaterialRecord, na
     if (!image) return null;
     written.add(n);
     const pair = (v: [number, number]) => `${+v[0].toFixed(6)}, ${+v[1].toFixed(6)}`;
+    const [across, up] = image.rows;
+    // Turned (a Bitmap's W Angle), each of u' and v' takes from both: a dot product, not a scale. By the
+    // rule's own numbers: every reader does the same with those, where `rotate2d` leaves the way round to each.
+    const row = (name: string, [a, b]: readonly number[]) => `  <dotproduct name="${name}" type="float">\n    <input name="in1" type="vector2" nodename="${n}_uv" />\n    <input name="in2" type="vector2" value="${pair([a!, b!])}" />\n  </dotproduct>`;
     const address = (on: boolean) => (on ? "periodic" : "clamp");
     nodes.push(
       // Max's Map Channel as MaterialX's texcoord index (channel 1 is index 0, a bake's channel 2 is 1).
       `  <texcoord name="${n}_uv" type="vector2">${channelIndex(doc, id) ? `
     <input name="index" type="integer" value="${channelIndex(doc, id)}" />
   ` : ""}</texcoord>`,
-      `  <multiply name="${n}_tiled" type="vector2">\n    <input name="in1" type="vector2" nodename="${n}_uv" />\n    <input name="in2" type="vector2" value="${pair(image.tiling)}" />\n  </multiply>`,
-      `  <add name="${n}_placed" type="vector2">\n    <input name="in1" type="vector2" nodename="${n}_tiled" />\n    <input name="in2" type="vector2" value="${pair(image.offset)}" />\n  </add>`,
-      `  <image name="${n}" type="${type}">\n    <input name="file" type="filename" value="${xml(image.url)}"${type === "color3" ? ` colorspace="srgb_texture"` : ""} />\n    <input name="texcoord" type="vector2" nodename="${n}_placed" />\n    <input name="uaddressmode" type="string" value="${address(image.repeat[0])}" />\n    <input name="vaddressmode" type="string" value="${address(image.repeat[1])}" />\n  </image>`,
+      ...(across[1] || up[0]
+        ? [row(`${n}_across`, across), row(`${n}_up`, up), `  <combine2 name="${n}_tiled" type="vector2">\n    <input name="in1" type="float" nodename="${n}_across" />\n    <input name="in2" type="float" nodename="${n}_up" />\n  </combine2>`]
+        : [`  <multiply name="${n}_tiled" type="vector2">\n    <input name="in1" type="vector2" nodename="${n}_uv" />\n    <input name="in2" type="vector2" value="${pair([across[0], up[1]])}" />\n  </multiply>`]),
+      `  <add name="${n}_placed" type="vector2">\n    <input name="in1" type="vector2" nodename="${n}_tiled" />\n    <input name="in2" type="vector2" value="${pair([across[2], up[2]])}" />\n  </add>`,
+      `  <image name="${n}" type="${type}"${image.broken && !options.tracers ? ` breakup="${xml(id)}"` : ""}>\n    <input name="file" type="filename" value="${xml(image.url)}"${type === "color3" ? ` colorspace="srgb_texture"` : ""} />\n    <input name="texcoord" type="vector2" nodename="${n}_placed" />\n    <input name="uaddressmode" type="string" value="${address(image.repeat[0])}" />\n    <input name="vaddressmode" type="string" value="${address(image.repeat[1])}" />\n  </image>`,
     );
     return n;
   };
@@ -418,10 +436,8 @@ ${fallback ? `    ${fallback}
     const wire = record.maps[n];
     const bump = wire && NORMALS.has(n) ? heightAsNormal(wire) : null;
     let text = bump ? `<input name="${n}" type="vector3" nodename="${bump}" />` : input(n, i.type, wire, i.defaultgeomprop ? undefined : value);
-    // MaterialX's normals are in world space (Nworld, as MuTracer and MaterialX's own renderers read them); three's
-    // loader reads a wired normal in the object's space. For the views, turned from world to object first, so one
-    // graph draws the same in the views, the tracers and a game (a model's stippled normal, 2026-12-13). The document a
-    // tracer or a file gets says world, as MaterialX does.
+    // MaterialX's normals are in world space (Nworld), and three's loader, MuTracer and MaterialX's own renderers all
+    // read a wired one so: one graph draws the same in the views, the tracers and a game.
     // In Max's world, a normal the graph made in three's (X, Y, Z) is (X, −Z, Y). Not one that bends the
     // surface's own normal (a normal map, a bump): the renderer gives it that one, in its world already, and turned again
     // an upright wall's faced the ground.
@@ -446,12 +462,6 @@ ${fallback ? `    ${fallback}
       );
       text = `<input name="${n}" type="vector3" nodename="${p}" />`;
     }
-    if (text && options.views && NORMALS.has(n) && text.includes("nodename=")) {
-      const from = /nodename="([^"]+)"(?: output="([^"]+)")?/.exec(text)!;
-      const turned = `views_${n}`;
-      nodes.push(`  <transformnormal name="${turned}" type="vector3">\n    <input name="in" type="vector3" nodename="${from[1]}"${from[2] ? ` output="${from[2]}"` : ""} />\n    <input name="fromspace" type="string" value="world" />\n    <input name="tospace" type="string" value="object" />\n  </transformnormal>`);
-      text = `<input name="${n}" type="vector3" nodename="${turned}" />`;
-    }
     return text ? [`    ${text}`] : [];
   });
   return [
@@ -474,48 +484,74 @@ export function drawsThroughMaterialX(doc: SceneDocument, record: MaterialRecord
   return Object.values(record.maps).some((wire) => isMaterialXMap(doc.maps?.[wiredId(wire).id]?.type ?? ""));
 }
 
-const loader = new MaterialXLoader();
+/** What loads the files a MaterialX map names by address: an app says here which it asks for (three's `setURLModifier`). */
+export const materialXFiles = new THREE.LoadingManager();
+const loader = new MaterialXLoader(materialXFiles);
 
 /** The node material three's MaterialX loader makes of a material's document; what went wrong in `problems`. */
 export function materialXMaterial(doc: SceneDocument, record: MaterialRecord): { material: MeshPhysicalNodeMaterial | null; problems: string[]; text: string } {
   const text = materialXDocument(doc, record, "material");
+  const heights = new Map<string, AnyNode>();
   try {
-    const drawn = materialXDocument(doc, record, "material", { views: true });
-    const result = loader.parse(drawn, { materialName: "material", nodeResolver: resolveNode } as never) as unknown as { materials: Record<string, MeshPhysicalNodeMaterial>; errors?: { message: string }[]; warnings?: { message: string }[] };
+    const result = loader.parse(text, { materialName: "material", nodeResolver: (nodeX: MaterialXNode) => brokenUp(doc, nodeX) ?? resolveNode(nodeX, heights) } as never) as unknown as { materials: Record<string, MeshPhysicalNodeMaterial>; errors?: { message: string }[]; warnings?: { message: string }[] };
     const material = result.materials.material ?? Object.values(result.materials)[0] ?? null;
+    if (material) bumpHeights.set(material, heights);
     return { material, problems: [...(result.errors ?? []), ...(result.warnings ?? [])].map((e) => e.message), text };
   } catch (error) {
     return { material: null, problems: [error instanceof Error ? error.message : String(error)], text };
   }
 }
 
-// ---- what three's loader doesn't build
+// ---- what three's loader builds differently
 
-type MaterialXNode = { element: string; type: string; getNodeByName(name: string): unknown; getChildByName(name: string): { getValue(): string } | undefined };
+type MaterialXNode = { element: string; type: string; name: string; getAttribute(name: string): string | null; getNodeByName(name: string): unknown };
 // TSL's node types are generic over their kind; one loose type keeps these short.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyNode = any;
-const ATTRIBUTE_TYPES: Record<string, string> = { float: "float", integer: "float", boolean: "float", vector2: "vec2", vector3: "vec3", color3: "vec3", vector4: "vec4", color4: "vec4" };
+
+/** The height each `bump` of a made material takes, in the scene's unit times its scale, by the bump's name in the document. */
+const bumpHeights = new WeakMap<object, Map<string, AnyNode>>();
 
 /**
- * MaterialX nodes three's loader has no build for (r187), as its `nodeResolver` builds them:
- * - `geompropvalue`, a value the geometry carries by name: the attribute where the drawn geometry has it, else the
- *   node's default (the loader drew the node as 0, so the cooker's occlusion and edge read nothing).
- * - `bump`, a height as a normal in world space by the surface gradient (Mikkelsen's, from the height's and the
- *   position's screen derivatives): needs no UVs. three's takes the slopes against the UVs' and scales them by 1/16, so
- *   a procedural height drew nothing (2026-12-13). Its height in scene units, times `scale`.
+ * The height under a graph's normal, before it is one: a `bump`'s, with those of the bumps its `normal` input stacks it on added. Null
+ * where no bump is wired. `others`: maps on the way that make a normal some way the height can't be told from, by name.
  */
-function resolveNode(nodeX: MaterialXNode): AnyNode | null {
-  if (nodeX.element === "geompropvalue") {
-    const name = nodeX.getChildByName("geomprop")?.getValue() ?? "";
-    const fallback = nodeX.getNodeByName("default") as AnyNode;
-    const type = ATTRIBUTE_TYPES[nodeX.type] ?? "float";
-    if (!name) return fallback;
-    // Decided for each geometry the material is built for (three builds a node material per geometry's attributes).
-    return Fn((_: unknown, builder: { geometry?: THREE.BufferGeometry }) => (builder.geometry?.getAttribute(name) ? attribute(name, type) : fallback))();
+export function materialXHeight(material: object, doc: SceneDocument, wire: string | undefined): { height: AnyNode | null; others: string[] } {
+  const made = bumpHeights.get(material);
+  const others: string[] = [];
+  let height: AnyNode | null = null;
+  const seen = new Set<Id>();
+  for (let id = wire ? wiredId(wire).id : undefined; id && made && !seen.has(id); ) {
+    seen.add(id);
+    const map = doc.maps?.[id];
+    if (!map) break;
+    // A Max map straight in the normal has a bump of its own in the document (`heightAsNormal`).
+    const own = made.get(map.type === "mx_bump" ? nodeName(id) : `${nodeName(id)}_bump`);
+    if (own) height = height ? height.add(own) : own;
+    else if (!FLAT_NORMALS.has(map.type)) others.push(map.name);
+    id = map.type === "mx_bump" && map.maps.normal ? wiredId(map.maps.normal).id : undefined;
   }
+  return { height, others };
+}
+/** What a normal comes from with no height in it: a normal map, the surface's own. */
+const FLAT_NORMALS = new Set(["mx_normalmap", "mx_normal", "normalBump", "vrayNormalMap"]);
+
+/** A Bitmap with Break Up Tiling, in its patches, in place of its image repeated. */
+function brokenUp(doc: SceneDocument, nodeX: MaterialXNode): AnyNode | null {
+  const id = nodeX.element === "image" ? nodeX.getAttribute("breakup") : null;
+  return id ? (maxMapImage?.(doc, id)?.broken?.(nodeX.type) ?? null) : null;
+}
+
+/**
+ * MaterialX's `bump` (a height as a normal in world space) by the surface gradient (Mikkelsen's, from the height's and
+ * the position's screen derivatives), as three's loader's `nodeResolver` builds it: needs no UVs. three's own takes the
+ * slopes against the UVs' and scales them by 1/16, so a procedural height drew nothing (2026-12-13). Its height in scene
+ * units, times `scale`.
+ */
+function resolveNode(nodeX: MaterialXNode, heights: Map<string, AnyNode>): AnyNode | null {
   if (nodeX.element === "bump") {
     const height = float(nodeX.getNodeByName("height") as AnyNode).mul(float(nodeX.getNodeByName("scale") as AnyNode));
+    heights.set(nodeX.name, height);
     const normal = normalize(vec3(nodeX.getNodeByName("normal") as AnyNode));
     const sx = positionWorld.dFdx();
     const sy = positionWorld.dFdy();

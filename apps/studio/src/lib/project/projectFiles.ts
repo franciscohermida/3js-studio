@@ -8,6 +8,7 @@ import { fileNotice } from "../files.ts";
 import { actions } from "../studio.ts";
 import { forgetVolumeHeaders } from "../volumes/fileVolume.ts";
 import { storageRoom } from "./browser.ts";
+import { AUTOBACK } from "../autobackFiles.ts";
 import { backendOf, listProject, writeProjectFile } from "./resolver.ts";
 import { sizeText } from "./sequences.ts";
 import { tabProject } from "./state.ts";
@@ -97,7 +98,8 @@ export async function projectZip(): Promise<{ blob: Blob; name: string; files: n
   const project = tabProject.value;
   if (!project) throw new Error("This tab has no project.");
   const backend = backendOf(project);
-  const entries = await listProject("", true);
+  // Without autosave's copies: a net for this computer, and up to three of each scene.
+  const entries = (await listProject("", true)).filter((e) => !e.path.toLowerCase().startsWith(`${AUTOBACK}/`));
   const top = project.name.replace(/[\\/:*?"<>|]+/g, "-") || "project";
   const files = entries.filter((e) => e.kind === "file");
   const zipped = await Promise.all(entries.map(async (e) => ({ path: `${top}/${e.path}`, ...(e.kind === "file" && { blob: await backend.blob(e.path), modified: e.modified ? new Date(e.modified) : undefined }) })));

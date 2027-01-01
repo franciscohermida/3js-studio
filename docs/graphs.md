@@ -36,7 +36,7 @@ Polygonjs and ArtCraft.
 - **Instancing**: Copy to Points' Pack and Instance makes one packed primitive per point (open-formats' packed
   primitives, attributes.md); the views draw them as an InstancedMesh per placed geometry, in the object's space, with
   its material. The object's modifiers don't reach them, as Houdini's deformers move a packed primitive whole. The
-  cooker realises them (the game gets real geometry until a host asks for instances).
+  cooker writes them out as real geometry unless the app asks for `instances` (docs/hosts.md).
 - **Object Merge**: a node naming another graph object (by its name or id) takes that one's result, under its key, so
   it changes exactly when that one does; the views re-cook the readers when what they read changes, or when a node is
   made, deleted, renamed or given another object (a name may then mean another one). Taken in the other's object space.
@@ -47,12 +47,13 @@ Polygonjs and ArtCraft.
   time, or why it failed. Flags: Bypass (saved), Display (what the views show, each person's own, never saved) and
   Output (saved). The picked node's settings, what it is in Houdini and Blender, and its point attributes are on the
   right. Starting graphs: Rock, Pebble Bed, Moss Patches, Empty.
-- **The scene as input** (Houdini Engine's inputs): World (the triangles drawn around the object, in its space),
+- **The scene as input** (Houdini Engine's inputs; Volume from Objects reads it too, below): World (the triangles drawn around the object, in its space),
   Guide (a Point's place or a Line's knots, by name), Host Generator (a host app's generator package, cooked
   inside the graph against that world, its settings and guides as fields in the editor), and Object Merge. The
   evaluator is handed a `GraphContext` (the studio's `graphContextFor`; the game gives its own); each answer has a key
   of what it read (the meshes in reach and where they stand, the guide's points, the host's instance), so a reload or a
-  moved wall cooks it again and nothing else does. Graphs reading the scene are no world to each other, and cook again
+  moved wall cooks it again and nothing else does. Graphs reading the scene are no world to each other, nor is what is
+  made from one (conformed to it, cut by it, merging it: `outsideWorld`), and they cook again
   a moment after the scene settles, when their key changed. A named guide is read from the scene; a host generator
   naming none gets its package's sample guides.
 - **Attributes as colour** (Houdini's visualisers, Blender's Viewer): an attribute picked in the editor's info (or the
@@ -69,7 +70,14 @@ Polygonjs and ArtCraft.
   Randomness as VEX has it: `rand(x, seed)` (the same for the same numbers, so `rand(curvenum, 57)` is one value per
   curve), `noise(x, y, z, seed)` and `fbm(x, y, z, octaves, seed)` (the core's gradient noise). Expressions split by
   commas write a vector (`P.x - centre.x, P.y - centre.y, P.z - centre.z`), and an attribute named with a component
-  (`motion.w`, `motion[3]`) writes only that part (made with Size parts when new).
+  (`motion.w`, `motion[3]`) writes only that part (made with Size parts when new). `P` and `N` are the position and the
+  normal, written as they are read: three expressions, or one part (`P.z`); one number for the whole is refused. A
+  group keeps the name it is given, `N` too.
+  `length(P)` is a whole attribute's, `length(x, y, z)` of numbers.
+- **An empty graph says why** (`GraphResult.empty`): the node that left nothing on the way to the output, and what of it
+  ("Clip by Attribute: nothing is left of the 42 points it takes in", a socket nothing is wired into, a World whose box
+  holds nothing), or the node that failed. In the editor's header, `graph_stats`, a step's geometry report and the
+  cooker's `problems`. For want of a Guide that is optional it is `meant`: told where one asks, reported nowhere.
 - **Growth operators**, from open-formats: Skin from Triangles (a field over the world's triangles, flood, Surface
   Nets, crease), Geodesic Distance, Pick Points, Grow Network (with a prefix for a second one), Network Radius (the pipe
   model), Curves to Surface (capsules melted), Simplify (QEM, on the engine's kernels), Sweep, Bead Curves, Vein Curves,
@@ -133,6 +141,7 @@ Polygonjs and ArtCraft.
   gradient to a height off what the field was made of, normals from the field there. Skin from Triangles lays its skin
   three quarters of a voxel off what it wraps (3.8 cm at a 5 cm voxel), so growth over it floated off the walls and its
   voxel-stepped normals twisted sweeps into flaps; the skin is settled to 2 mm.
+- **Shading:** a graph with no normals is smooth across faces within 40 degrees, in the studio and in a game alike; to choose otherwise, end it with a Normal node (On vertex, Split Past: 0 for facets, 180 for smooth all over).
 - **Typed attributes** (cooker 0.2.11): Attribute Math's Type (keep, value, point, vector, normal, color) is Houdini's
   type info, and the game cook turns each attribute by it when it places a graph in three's axes and scales it to
   metres. A vector left as a value would reach the game in Max's axes.
@@ -145,6 +154,30 @@ Polygonjs and ArtCraft.
 - **Volume from Mesh, Volume Occlusion, Sample Volume** (0.2.16; Houdini's VDB from Polygons, an SDF occlusion
   wrangle, Volume Sample): a distance field round a mesh, how shut in each point is read from a field, and a field's
   value at each point, written as attributes for a material to shade by.
+- **Signed volumes** (Houdini's VDB from Polygons, VDB Combine and Convert VDB; Blender's Mesh to SDF Grid and SDF Grid
+  Boolean; geo's `solidField`, `combineSolids`): closed meshes as distances under nought inside, added, cut and crossed, and
+  made a mesh again.
+  - **Volume from Mesh's Signed**, off unless asked for, so a graph saved before it cooks to the same bits. An open mesh
+    stops the node with how many edges are open, where the first is and what mends it. A shell inside another is a hollow only
+    when it is turned inward.
+  - **Combine Volumes**: Add, Cut or Cross, with a Softness. What it hands on is held only as far as it is right (the shorter
+    reach of the two, less the softness), so a next softness past that is refused rather than blended wrongly; the message
+    says by how much to raise Band. Unlike voxel sizes are refused, and so is a volume with no inside.
+  - **Volume from Objects**: many pieces in one node, read from the scene by name, each with its operation and softness, in
+    order. A list of objects and not of inputs, because a wire holds no settings of its own here, World, Guide and Object Merge
+    name what they read too, a Boolean's operands are listed the same way, and the pieces keep their gizmos and stacks. It
+    works out how far each must be measured. Its Start takes a volume the graph made. An object made from the graph itself is
+    refused by name. A piece that is a graph gives its output, its packed copies made real, whatever node the views show; one
+    mirrored keeps its hollows. An instance of the graph object is the same solid in the instance's place. A clip or an input
+    that moves a piece needs a cook, as one that moves a Boolean's cutter does. World doesn't see the solid, as it sees no
+    graph that reads the scene.
+  - **Mesh from Volume**: the skin, closed and facing outward (Surface Nets), grown or shrunk by an Offset. The mesh alone: a
+    geometry holding a volume can't be moved or copied.
+  - A voxel that would take minutes is refused with one that wouldn't, by the grid points it spans and those its triangles reach.
+- **Graphs that take seconds cook in a worker alone** (an operator's `slow`, `graphIsSlow`; the studio's `cookedElsewhere`).
+  The page keeps the last drawing until the next lands; edits 80 ms apart cook once; an edit during a cook drops it, and stops
+  it once it has run for a second; a graph deleted stops its own at once. The editor, `graph_stats` and a step's report take what the worker said. Other graphs cook
+  on the page as they did.
 - **Project onto Surface** (0.2.22–0.2.23; geo's projectOntoSurface, Houdini's Ray): points cast along a direction onto a
   surface's real faces and set off them, a miss left alone, At Most Moved capping a landing (a concave corner's ray takes
   the other face). A 5 cm field holds no gap between a wall panel and the wall 2.4 cm behind it; a ray onto the faces does.
@@ -172,15 +205,17 @@ Polygonjs and ArtCraft.
   with one there), Attribute Promote, Attribute Rename (how a graph hands its words to what reads it: a material's), and
   Attribute Delete, from the core's operators; Switch, which cooks only the input it picks (design point 8).
 - **In the game** (packages/cook's AssetCooker): a graph object cooks with what the app's `CookHost.graphContext`
-  answers (the game's own room for World, Guides and Host Generators; left out, a graph reading the scene says it stands
-  in no world), and hands on every attribute it writes (a material reads them) without the editor's aids (lines drawn
+  answers (the game's own room for World, Guides and Host Generators); what it leaves out is read from the document,
+  as in the studio: World the nodes shown, with placed scenes and their pieces, and Guide its Points and Lines. The
+  points of a World come in another order than the studio's, so what is numbered by them (a Scatter on it) can fall
+  elsewhere. The runtime cooks a graph once: a wall moved or hidden by an input or a clip doesn't cook it again
+  (docs/runtime.md). It hands on every attribute it writes (a material reads them) without the editor's aids (lines drawn
   as tubes, loose points as dots); its modifiers run after it, as in the studio.
 - **With the stack**: the object's modifiers run on what the graph makes, as on a primitive's (a Bend on a rock); its
   Modify panel's base row opens the editor.
 
 Not yet: lists and fields as values on wires (only geometry flows), node groups, exposed settings in the Create and
-Modify panels, a graph as a modifier, time-dependence, a Pick button for Object Merge, a host's world query as a node, and a script API (`studio.graph`) beyond the page
-tools.
+Modify panels, a graph as a modifier, time-dependence, a Pick button for Object Merge, and a host's world query as a node.
 
 ## The layers
 

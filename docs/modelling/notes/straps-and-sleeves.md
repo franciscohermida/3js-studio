@@ -13,7 +13,7 @@ along a loop, or a Tube primitive flattened. Buckles are small extruded outlines
 - **Shell**, to give a surface thickness;
 - **Extrude**, for a buckle's outline.
 
-**Seen in runs:**
+**Seen in use:**
 - Computed rings for the sleeves, and computed flat loops and tabs for the straps, on a chair.
 - Another build made its sleeves as revolved profiles, after a Chamfer on a `tubeAlong` sleeve broke its mesh (112 open edges)
 - The reference had a strap round a leg, which one build missed: list the reference's straps.

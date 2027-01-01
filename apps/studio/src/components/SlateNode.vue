@@ -4,6 +4,7 @@
 import type { MapRecord, MaterialRecord } from "@3js-studio/scene";
 import { Handle, Position } from "@vue-flow/core";
 
+import { TriangleAlert } from "@lucide/vue";
 import type { SettingSpec } from "@3js-studio/materials";
 import { swatch } from "../lib/materials/swatch.ts";
 
@@ -17,6 +18,8 @@ const props = defineProps<{
     label: string;
     /** Its outputs: `out` alone, or a MaterialX node's several (separate3's outx, outy, outz). */
     outputs?: string[];
+    /** Why it isn't drawn as made: a Code Map's function with a mistake, an image not found (its own, or that of a map wired below). */
+    problem?: string;
   };
   selected: boolean;
 }>();
@@ -62,6 +65,7 @@ function takeWire(event: MouseEvent, slot: string) {
         aria-hidden="true"
       />
       <span class="min-w-0 flex-1 truncate text-[11px] font-semibold">{{ data.record.name }}</span>
+      <TriangleAlert v-if="data.problem" class="size-3.5 shrink-0 text-[#e08a78]" role="img" aria-label="Not drawn as made" :title="data.problem"><title>{{ data.problem }}</title></TriangleAlert>
       <Handle
         v-if="(data.outputs ?? ['out']).length === 1"
         id="out"
@@ -99,7 +103,7 @@ function takeWire(event: MouseEvent, slot: string) {
         />
         <span class="truncate" :class="data.record.maps[s.name] ? 'text-ink' : 'text-muted'">{{
           s.label
-        }}</span>
+        }}<span v-if="s.kept" class="text-faint" title="Its function doesn't take this now: the wire is kept, unread, until it does or is taken out"> (not in the code)</span></span>
       </div>
       <p v-if="!data.slots.length" class="px-3 py-1 text-[11px] text-faint">{{ data.label }}</p>
     </div>

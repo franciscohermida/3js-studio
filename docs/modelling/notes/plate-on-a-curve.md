@@ -26,5 +26,5 @@ not a plate).
 - **A flat plate on a curve floats:** 4.7 mm at the ends of a 60 mm plate on a 0.1 m radius.
 
 **Missing:**
-- A `measure` section through a curved plate comes back as a chord (filed), so check a plate's fit with a look from
+- A `measure` section through a curved plate comes back as a chord, so check a plate's fit with a look from
   low beside its end, or `measure` `gap` against the body (fast since 2026-12-08).

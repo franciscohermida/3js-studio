@@ -11,6 +11,7 @@ import { computed } from "vue";
 
 import { propertiesTab, propertyOf, setProperty, setState, stateOf, targets } from "../lib/objectProperties.ts";
 import { docVersion, model, sceneView, selected } from "../lib/studio.ts";
+import { isCopyWire } from "../lib/sceneView.ts";
 import { displayUnit, toDisplay } from "../lib/units.ts";
 import Spinner from "./Spinner.vue";
 import ToolWindow from "./ToolWindow.vue";
@@ -30,11 +31,11 @@ const info = live(() => {
   if (list.length !== 1) return null;
   const node = list[0]!;
   // The node's own meshes (not its children, a light's icon or the box a Display as Box picks by).
-  const meshes = sceneView.partsOf(node.id).filter((p): p is THREE.Mesh => p instanceof THREE.Mesh && !p.userData.helper);
+  const meshes = sceneView.partsOf(node.id).filter((p): p is THREE.Mesh => p instanceof THREE.Mesh && !p.userData.helper && !isCopyWire(p));
   const box = new THREE.Box3();
   for (const m of meshes) box.union(new THREE.Box3().setFromObject(m));
   const size = box.isEmpty() ? null : box.getSize(new THREE.Vector3());
-  const triangles = meshes.reduce((n, m) => n + (m.geometry.index ? m.geometry.index.count : (m.geometry.getAttribute("position")?.count ?? 0)) / 3, 0);
+  const triangles = meshes.reduce((n, m) => n + (m.geometry.index ? m.geometry.index.count : (m.geometry.getAttribute("position")?.count ?? 0)) / 3 * (m instanceof THREE.InstancedMesh ? m.count : 1), 0);
   return {
     name: node.name,
     layer: model.doc.layers[node.layer]?.name ?? "",

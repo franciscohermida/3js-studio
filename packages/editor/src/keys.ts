@@ -43,20 +43,46 @@ function typing(target: EventTarget | null): boolean {
 }
 const NOT_TYPED = new Set(["checkbox", "radio", "color", "range", "button", "submit", "reset", "file", "image"]);
 
+/** Whether Space belongs to what has the focus: it presses a button or ticks a box, or a control has used it already. */
+function pressedBySpace(event: KeyboardEvent): boolean {
+  return event.defaultPrevented || (event.target instanceof Element && event.target.matches("button, summary, input:not([type=range]), [role=button]"));
+}
+
 /**
  * Listens for the keymap's chords on `target` and calls `run` with the bound action. A chord whose
- * action ran has its browser default prevented (Ctrl+O, Ctrl+D, F3). Returns a function that stops
- * listening.
+ * action ran has its browser default prevented (Ctrl+O, Ctrl+D, F3). While `paused` says so (a dialog
+ * is open) none runs, and the browser doesn't act on them either: F5 is an axis here, not a reload.
+ * Returns a function that stops listening.
  */
-export function bindKeys(target: Window | HTMLElement, keymap: Keymap, run: (action: string) => boolean): () => void {
-  const bindings = keymap.keys.map((b) => ({ action: b.action, chord: parseChord(b.keys) }));
+export function bindKeys(target: Window | HTMLElement, keymap: Keymap, run: (action: string) => boolean, paused: () => boolean = () => false): () => void {
+  const bindings = keymap.keys.map((b) => ({ action: b.action, repeat: !!b.repeat, chord: parseChord(b.keys) }));
+  // A held key runs once a frame at most. Where an undo takes longer than the keyboard's repeat, the repeats that came meanwhile
+  // are dropped: kept, they went on undoing for seconds after the key was let go, with nothing drawn.
+  let drawn = true;
   const onKey = (event: Event) => {
     const e = event as KeyboardEvent;
-    if (e.repeat || typing(e.target)) return;
+    if (typing(e.target)) return;
     const key = keyOf(e);
+    if (key === "SPACE" && pressedBySpace(e)) return;
     const ctrl = e.ctrlKey || e.metaKey;
     const match = bindings.find((b) => b.chord.key === key && b.chord.ctrl === ctrl && b.chord.alt === e.altKey && b.chord.shift === e.shiftKey);
-    if (match && run(match.action)) e.preventDefault();
+    if (!match) return;
+    if (paused()) {
+      // Escape closes what is open, unless it is marked as used; Ctrl+C copies text picked in it; Space scrolls it.
+      if (key !== "ESCAPE" && key !== "SPACE" && !(ctrl && key === "C")) e.preventDefault();
+      return;
+    }
+    if (e.repeat && !match.repeat) {
+      // Held, Space would scroll the panel last clicked.
+      if (key === "SPACE") e.preventDefault();
+      return;
+    }
+    if (e.repeat && !drawn) return e.preventDefault();
+    if (!run(match.action)) return;
+    e.preventDefault();
+    if (!match.repeat) return;
+    drawn = false;
+    requestAnimationFrame(() => (drawn = true));
   };
   target.addEventListener("keydown", onKey);
   return () => target.removeEventListener("keydown", onKey);

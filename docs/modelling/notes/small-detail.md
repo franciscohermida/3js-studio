@@ -7,7 +7,7 @@ Status: untested (2026-12-08).
 - **NGon** and **Star** shapes;
 - **Extrude**, **Bevel**, **Array**, **Noise**.
 
-**Seen in runs:**
+**Seen in use:**
 - **Knurling, flutes, scallops:** a toothed outline, extruded. A fine knurl is many teeth under 1 mm deep.
 - **Engraved scales and ticks:** small dark boxes on the surface, each placed on a frame taken from the surface normal
   there.

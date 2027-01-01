@@ -1,44 +1,50 @@
 // The studio's materials: @3js-studio/materials (the catalogue, the maps as nodes, materials made from records), given
 // the studio's images: a Bitmap's asset (decoded here when the browser can't read it) or, for one from a .max file, its
 // path in the project folder.
-import { type MaterialImages, useMaterialImages } from "@3js-studio/materials";
+import { materialXFiles, type MaterialImages, useMaterialImages } from "@3js-studio/materials";
 import { decodeImage, NEEDS_DECODER } from "../images.ts";
-import { folderImage } from "../projectFolder.ts";
+import { diskBlob, diskKey, diskScene } from "../project/disk.ts";
+import { folderImage, folderRead } from "../projectFolder.ts";
+import { onlyElsewhere } from "../sceneAddresses.ts";
 import { ref, watch } from "vue";
-import { assetOf, assetVersion } from "./assets.ts";
+import { assetOf } from "./assets.ts";
 
-/** An image by a path under the open asset's host folder, or null (no asset open, an absolute path, not there). */
-async function hostImage(path: string): Promise<HTMLImageElement | null> {
+/** An image from its file's bytes; null where they aren't one. */
+const imageOf = (blob: Blob): Promise<HTMLImageElement | null> =>
+  new Promise((resolve) => {
+    const url = URL.createObjectURL(blob);
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => resolve(null);
+    image.src = url;
+  });
+
+/** An image by its path from the scene open from the disk, or from the open asset's host folder; null (neither open, not there). */
+async function hostImage(path: string): Promise<HTMLImageElement | Awaited<ReturnType<typeof decodeImage>>> {
+  if (diskScene.value) {
+    const file = await diskBlob(path);
+    return file && (NEEDS_DECODER.test(file.name) ? decodeImage(file.name, await file.arrayBuffer()) : imageOf(file));
+  }
   if (/^([a-z]:|\/|\\)/i.test(path)) return null;
   const [{ openAsset }, { hosts }] = await Promise.all([import("../assets.ts"), import("virtual:studio-hosts")]);
   const host = hosts.find((h) => h.name === openAsset.value?.host);
   if (!host) return null;
   const got = await fetch(`/@fs/${host.root.replace(/\/$/, "")}/${path}`);
   if (!got.ok || !(got.headers.get("content-type") ?? "").startsWith("image/")) return null;
-  const url = URL.createObjectURL(await got.blob());
-  return new Promise((resolve) => {
-    const image = new Image();
-    image.onload = () => resolve(image);
-    image.onerror = () => resolve(null);
-    image.src = url;
-  });
+  return imageOf(await got.blob());
 }
 
 /**
  * The host asset open now, which a bitmap's `path` is read under: part of each bitmap's key, so one made in a new scene
  * (no host yet, so nothing to read) is read again once the scene is a host's asset. It stayed unread for good before,
- * even after saving it as the host's asset and opening it again.
+ * even after saving it as the host's asset and opening it again. A project folder just read counts the same (studio.ts brings
+ * the materials up to date as either changes).
  */
-const openHost = ref("");
-/** Bumped when the open host changes, so the materials are made again and their bitmaps' keys read anew. */
-const hostChanges = ref(0);
+export const openHost = ref("");
 void import("../assets.ts").then(({ openAsset }) =>
   watch(
     () => openAsset.value?.host ?? "",
-    (host) => {
-      openHost.value = host;
-      hostChanges.value++;
-    },
+    (host) => void (openHost.value = host),
     { immediate: true },
   ),
 );
@@ -168,9 +174,8 @@ function decoded(image: HTMLImageElement): Promise<void> {
 
 const studioImages: MaterialImages = {
   // Whether the image is here yet counts: in a shared scene it may arrive after the map does.
-  keyOf: (map) => `${!!assetOf(String(map.params.asset ?? ""))}|${map.params.path ? openHost.value : ""}`,
+  keyOf: (map) => `${!!assetOf(String(map.params.asset ?? ""))}|${map.params.path ? `${openHost.value}|${folderRead.value}|${diskKey()}` : ""}`,
   mimeOf: (map) => assetOf(String(map.params.asset ?? ""))?.type,
-  version: () => assetVersion.value + hostChanges.value * 1e6,
   load(map, ready, failed, absent) {
     const asset = assetOf(String(map.params.asset ?? ""));
     if (asset && NEEDS_DECODER.test(asset.name)) {
@@ -201,5 +206,6 @@ const studioImages: MaterialImages = {
   },
 };
 useMaterialImages(studioImages);
+onlyElsewhere(materialXFiles);
 
-export { attributesRead, materialFor, materialState, needsNodes, onTextureFailed, onTextureReady, renderTwinOf, surfaceOf, syncMaterials } from "@3js-studio/materials";
+export { attributesRead, materialFor, materialState, missingImage, missingImages, missingImagesOf, needsNodes, onMissingImages, onTextureFailed, onTextureReady, renderTwinOf, surfaceOf, syncMaterials } from "@3js-studio/materials";

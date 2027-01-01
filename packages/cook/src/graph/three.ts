@@ -2,7 +2,7 @@
 // lines and loose points drawn as the editor's aids when asked. Part of packages/cook's procedural graphs (graph.ts
 // re-exports them; docs/graphs.md).
 import * as THREE from "three";
-import { instancesOf, Geometry, geometryFromMesh, icosphere, merge, threeFromGeometry, tube, type V3 } from "@open-formats/geo";
+import { withNormals, instancesOf, Geometry, geometryFromMesh, icosphere, merge, threeFromGeometry, tube, type V3 } from "@open-formats/geo";
 import { polygons, bounds } from "./util.ts";
 
 /**
@@ -13,10 +13,41 @@ import { polygons, bounds } from "./util.ts";
 export function graphInstances(g: Geometry | null): { geometry: THREE.BufferGeometry; matrices: Float32Array; count: number }[] {
   if (!g || !g.primitiveCount) return [];
   return instancesOf(g).map((group) => {
-    const geometry = graphThreeGeometry(group.geometry);
-    geometry.computeVertexNormals();
+    const geometry = graphThreeGeometry(group.geometry, undefined, ["normal"], { shade: true });
     return { geometry, matrices: group.matrices, count: group.matrices.length / 16 };
   });
+}
+
+/** Faces of a graph meeting at less than this (degrees) are shaded as one where it gives no normals of its own: in the views, from the cooker and under modifiers. */
+export const GRAPH_SMOOTHING = 40;
+
+/** A graph's geometry with a normal at every corner: its own where it gives one, else by angle (none given, or a part merged without any, filled with zeros). */
+function shadedGeometry(g: Geometry): Geometry {
+  const own = g.get("vertex", "normal") ?? g.get("point", "normal"), onPoints = !g.get("vertex", "normal");
+  const given = (v: number) => {
+    const k = (onPoints ? g.pointOf[v]! : v) * 3;
+    return own!.data[k]! ** 2 + own!.data[k + 1]! ** 2 + own!.data[k + 2]! ** 2 > 1e-8 ? k : -1;
+  };
+  if (own) {
+    let all = true;
+    for (let v = 0; all && v < g.vertexCount; v++) all = given(v) >= 0;
+    if (all) return g;
+  }
+  const out = withNormals(g, { domain: "vertex", by: "angle", angle: GRAPH_SMOOTHING });
+  if (!own) return out;
+  const n = out.write("vertex", "normal");
+  for (let v = 0; v < g.vertexCount; v++) {
+    const k = given(v);
+    if (k >= 0) for (let c = 0; c < 3; c++) n.data[v * 3 + c] = own.data[k + c]!;
+  }
+  return out;
+}
+
+/** Writes a graph's own normals over a surface's, corner for corner; one of no length (a part merged without any) keeps the surface's. */
+export function takeNormals(geometry: THREE.BufferGeometry, own: THREE.BufferAttribute | THREE.InterleavedBufferAttribute): void {
+  const normal = geometry.getAttribute("normal");
+  const n = new THREE.Vector3();
+  for (let i = 0; i < own.count; i++) if (n.fromBufferAttribute(own, i).lengthSq() > 1e-8) normal.setXYZ(i, ...n.normalize().toArray());
 }
 
 /** The colours a value runs through, low to high (dark blue, teal, green, yellow): readable on light and dark. */
@@ -89,8 +120,9 @@ export function withColourOf(g: Geometry, name: string): Geometry {
 /**
  * A graph's geometry as three.js geometry for the views and the modifier stack: its polygons, with points that belong
  * to no polygon drawn as small diamonds and polylines as thin tubes, as Houdini draws a node's points and curves.
+ * `shade`: a normal at every corner, by angle where the graph gives none.
  */
-export function graphThreeGeometry(g: Geometry | null, colourBy?: string, keep: readonly string[] = [], options: { aids?: boolean } = {}): THREE.BufferGeometry {
+export function graphThreeGeometry(g: Geometry | null, colourBy?: string, keep: readonly string[] = [], options: { aids?: boolean; shade?: boolean } = {}): THREE.BufferGeometry {
   const aids = options.aids ?? true;
   const keepAll = keep.includes("*");
   const out = new THREE.BufferGeometry();
@@ -131,7 +163,8 @@ export function graphThreeGeometry(g: Geometry | null, colourBy?: string, keep: 
     for (const d of ["point", "vertex"] as const) for (const name of [...y.attributes[d].keys()]) if (name !== "position" && name !== "uv" && !(colourBy && name === "color") && !keepAll && !keep.includes(name)) y.remove(d, name);
     return y;
   };
-  const whole = extra.length ? merge([plain(g), ...extra.map(plain)]) : plain(g);
+  const merged = extra.length ? merge([plain(g), ...extra.map(plain)]) : plain(g);
+  const whole = options.shade ? shadedGeometry(merged) : merged;
   const data = threeFromGeometry(whole);
   // Each three-part attribute's meaning (a point, vector or normal) kept on the geometry, so a space change can turn it
   // as its kind asks (three's applyMatrix4 turns only position, normal and tangent): `userData.meanings`.

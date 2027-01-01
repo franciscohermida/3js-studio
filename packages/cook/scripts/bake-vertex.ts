@@ -12,7 +12,7 @@ useKernels(fieldKernels());
 const [file, rays, distance] = process.argv.slice(2);
 if (!file) throw new Error("Give a scene file: vpx ./scripts/bake-vertex.ts <scene.json> [rays] [distance]");
 const doc = JSON.parse(readFileSync(file, "utf8")) as SceneDocument;
-const host: CookHost = { guidesOf: () => undefined, cookParts: () => null, graphContext: () => null as never };
+const host: CookHost = { guidesOf: () => undefined, cookParts: () => null, graphContext: () => null };
 let t = performance.now();
 const asset = cookAsset(doc, host);
 console.log(`cooked in ${Math.round(performance.now() - t)} ms: ${asset.meshes.length} meshes, ${asset.pieces.length} pieces, ${asset.instances.length} instance groups; problems: ${asset.problems.length}`);

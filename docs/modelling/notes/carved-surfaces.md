@@ -9,6 +9,6 @@ Status: untested (2026-12-08).
 - **FFD** and **Push**;
 - a small Editable Poly cage over the outline, subdivided by TurboSmooth (SKILL.md, rule 4).
 
-**Seen in runs:** a guitar's arched top built as a computed heightfield, before the cage route was the rule. What carries over: look at an organic outline square on from the top against the reference before building on it.
+**Seen in use:** a guitar's arched top built as a computed heightfield, before the cage route was the rule. What carries over: look at an organic outline square on from the top against the reference before building on it.
 
 **Open:** a TurboSmoothed cage against the computed heightfield, for the same top.

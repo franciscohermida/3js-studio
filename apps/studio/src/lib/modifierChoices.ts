@@ -28,8 +28,7 @@ function withDefaults(type: Modifier["type"]): Modifier {
   return made as Modifier;
 }
 
-/** The modifiers that take a shape: Max lists them only over one. */
-export const SHAPE_MODIFIERS = new Set<string>(["extrude", "lathe", "bevel", "sweep", "renderablespline", "splinechamfer", "normalizespline", "splinemirror", "editspline", "loft"]);
+export { SHAPE_MODIFIERS } from "@3js-studio/cook";
 
 export const modifierChoices: ModifierChoice[] = (Object.keys(modifierParameters) as Modifier["type"][])
   .flatMap((type) =>

@@ -4,7 +4,7 @@
 // no page, no fetch. A script gets the script API over a copy of the scene; every write is recorded and handed back,
 // with what only the page can do (select, time, Zoom Extents, unwrap), for the page to apply as one undo step. The page
 // checks all of it again (lib/sandbox.ts): this code runs beside the agent's script, which can change anything here.
-import { type Path, type SceneDocument, write } from "@3js-studio/scene";
+import { type Path, type SceneDocument, writeHeld } from "@3js-studio/scene";
 import { type Editable, ScriptError } from "@3js-studio/script";
 import { CheckedStudio, type TypeSpec } from "@3js-studio/script/checked";
 
@@ -26,6 +26,10 @@ class SandboxStudio extends CheckedStudio {
   constructor(model: Editable, types: TypeSpec[], defaultMaterial: string, time: number) {
     super(model, types, defaultMaterial);
     this.#time = time;
+  }
+  /** The page looks at the document once the script's writes are in it (runScriptSandboxed). */
+  protected override get checkedAtEnd(): boolean {
+    return true;
   }
   /** Selects objects by name or id, once the script's changes are in. */
   select(...names: string[]): void {
@@ -77,6 +81,8 @@ class SandboxStudio extends CheckedStudio {
   }
   /** Materials baked to textures once the objects are drawn, after the script (as the page's studio.bakeMaterial). */
   bakeMaterial(which: (string | { id: string; name: string })[], options: Record<string, unknown> = {}): null {
+    // Their answer is the point of them, and a step after the script gives none.
+    if (!Array.isArray(which) || options.tile || options.folder) throw new ScriptError("A tile, or images in a folder, need an agent connected to the studio itself (its bake_material tool): studio.bakeMaterial here takes the objects in an array and gives them the new material.");
     this.after.push({ op: "bakeMaterial", args: [which.map((w) => (typeof w === "string" ? this.need(w) : w).id), options] });
     return null;
   }
@@ -108,7 +114,7 @@ self.onmessage = async (event: MessageEvent<Run>) => {
   const model: Editable = {
     doc,
     set: (path, value) => {
-      write(doc, path, value as never);
+      writeHeld(doc, path, value);
       writes.push({ path, value });
     },
     transact: (_label, body) => body(),

@@ -4,9 +4,10 @@
 // `selectionSets`). Typing a new name and Enter makes a set of what is selected; choosing a name
 // selects it again. Edit Geometry's Named Selections Copy and Paste carry a level's set to another
 // object, by index, as Max does (so on a different mesh it picks different parts).
-import type { Id, SubObjectSet } from "@3js-studio/scene";
+import { type Id, INSIDE, type SubObjectSet } from "@3js-studio/scene";
 import { computed, shallowRef } from "vue";
 
+import { insideOf, isInside, openInside } from "./inside.ts";
 import { docVersion, model, selected, selection } from "./studio.ts";
 import { pickedPoints, setPolyPicked, subObject } from "./subobjects.ts";
 
@@ -47,7 +48,10 @@ export function useNamedSet(name: string): boolean {
   }
   const found = (model.doc.selectionSets ?? []).find((s) => s.name === name);
   if (found) {
-    selection.set(found.nodes.filter((id) => model.doc.nodes[id]));
+    const there = found.nodes.filter((id) => (isInside(id) ? insideOf(id) : model.doc.nodes[id]));
+    // One inside a placement is picked only while that is open.
+    for (const id of there) if (isInside(id)) openInside(id.slice(0, id.lastIndexOf(INSIDE)));
+    selection.set(there);
     return true;
   }
   if (!selected.value.length) return false;

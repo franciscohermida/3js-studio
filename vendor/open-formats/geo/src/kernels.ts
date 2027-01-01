@@ -12,6 +12,10 @@ export interface FieldKernels {
   sdfShapesFields(records: Float64Array, values: Float64Array, channels: number, voxel: number, band: number, smooth: number, clip: Float64Array): KernelFields;
   sdfSurfaceNets(field: KernelField, iso: number, normals: boolean, samples: KernelFields): KernelSurface;
   sdfTrianglesField(tris: Float64Array, voxel: number, band: number, clip: Float64Array): KernelField;
+  /** `solidField`, `combineFields` (0 add, 1 cut, 2 cross) and `narrowField` (three-modifiers 0.9.17 on; without them geo's TypeScript). */
+  sdfSolidField?(tris: Float64Array, voxel: number, band: number, clip: Float64Array): KernelSolid;
+  sdfCombineFields?(a: KernelField, b: KernelField, op: number, soft: number): KernelField;
+  sdfNarrowField?(field: KernelField, reach: number): KernelField;
   /** Mesh simplification (`simplifyGeometry`); without it that operator is unavailable. */
   simplifyArrays?: KernelSimplify;
 }
@@ -23,6 +27,14 @@ export interface KernelField {
   keys(): Int32Array;
   values(): Float32Array;
   signByFlood(iso: number, bounds: Float64Array, air: Float64Array): Uint32Array;
+  free(): void;
+}
+/** A closed mesh's field, or the edges that keep it from being closed. */
+export interface KernelSolid {
+  readonly open: number;
+  readonly against: number;
+  readonly at: Float64Array;
+  take(): KernelField | undefined;
   free(): void;
 }
 export interface KernelFields {
@@ -43,7 +55,7 @@ export interface KernelSurface {
 
 let installed: FieldKernels | null = null;
 
-/** Runs `trianglesField`, `signByFlood`, `shapesFields` and `surfaceNets` on these kernels from now on (null: TypeScript again). */
+/** Runs `trianglesField`, `signByFlood`, `shapesFields`, `surfaceNets` and `solid.ts` on these kernels from now on (null: TypeScript again). */
 export function useKernels(k: FieldKernels | null): void {
   installed = k;
 }

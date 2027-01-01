@@ -3,15 +3,17 @@
 // rollout (a button per object; the one held down is what the mouse makes in the views), then
 // Name and Color and the Parameters of the object just made, which can be changed until another
 // is made.
-import { maxPanels } from "@3js-studio/behaviour";
-import { fogSettingShown, objectSpec } from "@3js-studio/scene";
+import { maxPanels, panelShows } from "@3js-studio/behaviour";
+import { CABLE, fogSettingShown, objectSpec } from "@3js-studio/scene";
 import { Box, Camera, ChevronDown, Lightbulb, Orbit, PenTool, Settings2, Wind } from "@lucide/vue";
 import { computed, onBeforeUnmount, ref } from "vue";
 
 import { autoGrid, creating, startCreating, stopCreating } from "../lib/create.ts";
 import { createEntries, objectPanels, pluginOfType } from "../lib/plugins/plugins.ts";
+import { isInside } from "../lib/inside.ts";
 import { baseOf, updateBase } from "../lib/stacks.ts";
 import { docVersion, model, selectedItems, viewportVersion, viewports } from "../lib/studio.ts";
+import CablePanel from "./CablePanel.vue";
 import ParameterField from "./ParameterField.vue";
 
 const ICONS: Record<string, unknown> = { geometry: Box, shapes: PenTool, lights: Lightbulb, cameras: Camera, helpers: Settings2, spacewarps: Wind, systems: Orbit };
@@ -46,7 +48,8 @@ onBeforeUnmount(stopCreating);
 const item = computed(() => {
   void docVersion.value;
   const one = selectedItems.value.length === 1 ? selectedItems.value[0]! : null;
-  return one && !one.max ? one : null;
+  // What is picked inside a placed scene is named and coloured in that scene.
+  return one && !one.max && !isInside(one.id) ? one : null;
 });
 const base = computed(() => {
   void docVersion.value;
@@ -142,8 +145,11 @@ function recolor(event: Event) {
             :spec="p"
             :value="base.params[p.name] ?? p.default"
             :scale="scale"
+            :node="item.id"
+            :disabled="!panelShows(maxPanels.objects[base.spec.type]?.[p.name], (n) => base!.params[n] ?? base!.spec.parameters.find((s) => s.name === n)?.default)"
             @change="updateBase(item.id, p.name, $event as never)"
           />
+          <CablePanel v-if="base.spec.type === CABLE" :id="item.id" :key="item.id" />
         </div>
       </section>
     </template>

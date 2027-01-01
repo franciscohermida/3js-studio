@@ -1,16 +1,22 @@
-// Graphs that read the scene (World, Guide, Host Generator): what each reads of the studio's scene (`graphContextFor`:
-// the world's triangles in reach, a guide's points, a host's generator cooked), keyed by what is drawn so a graph cooks
-// again only when what it reads changed; and the readers drawn again a moment after the scene settles
-// (`scheduleReaders`). generators.ts calls it when what generators draw changes; graphs are no world to each other.
+// Graphs that read the scene (World, Guide, Host Generator, Volume from Objects): what each reads of the studio's scene
+// (`graphContextFor`: the world's triangles in reach, a guide's points, an object's mesh, a host's generator cooked), keyed
+// by what is drawn so a graph cooks again only when what it reads changed; and the readers drawn again a moment after the
+// scene settles (`scheduleReaders`). Also the graphs that can take seconds (signed volumes), which only a worker cooks
+// (`cookedElsewhere`). generators.ts calls it when what generators draw changes; graphs are no world to each other.
 import * as THREE from "three";
-import { type Id, type Value } from "@3js-studio/scene";
-import { evaluateGraph, type GraphContext, graphLookupIn, graphReadsScene, objectSpace } from "@3js-studio/cook";
-import { geometryFromThree } from "@open-formats/geo";
+import { type Change, type GraphRecord, type Id, type Value } from "@3js-studio/scene";
+import { evaluateGraph, type GraphContext, graphIsSlow, graphLookupIn, graphMerges, graphReadsScene, graphThreeGeometry, madeFrom, objectSpace, outsideWorld, trianglesOf } from "@3js-studio/cook";
+import { geometryFromThree, realize } from "@open-formats/geo";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+import { shallowReactive } from "vue";
 import { generatorTypes, type HostGuide, type HostGuideSpec, type V3 } from "./generatorTypes.ts";
 import { type GenInstance, readGuide, worldMeshes, worldQuery, type WorldQuery } from "./core/hosts.ts";
 import { editor } from "./studio.ts";
-import { loaded } from "./generators.ts";
+import { loaded, scenesLoading } from "./generators.ts";
+import { fromCooked, toCooked } from "./cookMessage.ts";
+import { type CookedGraph, cookInPool, dropFromPool, type PoolAnswer, type SceneAnswer, type SceneAsk } from "./cookPool.ts";
+import type { GraphReport } from "./graphReport.ts";
+import { pause, stillArriving } from "./settled.ts";
 
 
 /** The graph objects that read the scene, with their nodes. */
@@ -21,30 +27,319 @@ export function sceneReaders(): { object: Id; nodes: Id[] }[] {
     .map((o) => ({ object: o.id, nodes: Object.values(doc.nodes).filter((n) => n.object === o.id).map((n) => n.id) }));
 }
 
-let readersTimer = 0;
-/**
- * A new document: what the readers were last drawn with is forgotten. The same file opened again (after a reload had
- * restored it) cooked its graphs against a world not yet drawn, and when the world came the key matched the one kept
- * from before, so they were never drawn again: a room's cables stayed empty (2026-12-11).
- */
-export function forgetReaders(): void {
-  readerKeys.clear();
+/** One thing a graph asked of the scene as it cooked: the answer's key, and how to ask a later context for it again. */
+interface SceneRead {
+  key: string;
+  now(context: GraphContext): string;
 }
-/** What each reader's result was keyed by when last drawn: a pass that finds the same key draws nothing again. */
-const readerKeys = new Map<Id, string>();
-/** A moment after the scene settles, the readers whose result changed (a guide moved, the world changed) are drawn again. */
+/**
+ * What each reader asked of the scene when it was last drawn. Written by the cook that drew it, so a graph cooked before
+ * its world was (a file just opened) is seen to have read something else once the world is there.
+ */
+const reads = new Map<Id, SceneRead[]>();
+
+/** A context that notes everything asked of it. `reach` finds the same context from a later one (an Object Merge's own). */
+function noting(context: GraphContext, into: SceneRead[], reach: (from: GraphContext) => GraphContext | undefined = (c) => c): GraphContext {
+  const ask = <T>(answer: T, keyOf: (answer: T) => string, again: (c: GraphContext) => T): T => {
+    into.push({
+      key: keyOf(answer),
+      now: (from) => {
+        const c = reach(from);
+        return c ? keyOf(again(c)) : "";
+      },
+    });
+    return answer;
+  };
+  const keyed = (a: { key: string } | null | undefined) => a?.key ?? "none";
+  return {
+    lookup: (ref) => ask(context.lookup?.(ref) ?? null, (g) => JSON.stringify(g), (c) => c.lookup?.(ref) ?? null),
+    contextFor: (ref) => {
+      const other = context.contextFor?.(ref);
+      return other && noting(other, into, (from) => reach(from)?.contextFor?.(ref));
+    },
+    world: (box) => ask(context.world?.(box) ?? null, keyed, (c) => c.world?.(box) ?? null),
+    guide: (ref) => ask(context.guide?.(ref) ?? null, keyed, (c) => c.guide?.(ref) ?? null),
+    mesh: (ref) => ask(context.mesh?.(ref) ?? null, (a) => (a && "refused" in a ? a.refused : keyed(a)), (c) => c.mesh?.(ref) ?? null),
+    host: (...of) => ask(context.host?.(...of) ?? null, keyed, (c) => c.host?.(...of) ?? null),
+  };
+}
+
+/** `graphContextFor` for the cook that draws an object: what it reads is kept, for `scheduleReaders` to compare. */
+export function drawnContextFor(object: Id): GraphContext {
+  readerCooked(object);
+  const into: SceneRead[] = [];
+  reads.set(object, into);
+  return noting(graphContextFor(object), into);
+}
+
+let readersTimer = 0;
+/** The readers wait for what is still on its way to the views: placed scenes being read or cooked, and a file's objects as it opens. */
+let readersWait = false;
+const worldArriving = (): boolean => {
+  const { objects, preparing } = editor.sceneView.arriving();
+  return scenesLoading() > 0 || objects + preparing > 0;
+};
+/**
+ * After anything that may have ended the last read or cook of a placed scene (generators.ts): one let go, its edit undone,
+ * draws nothing, and the graphs would stay as they were. After each drawing of the views too: a file's last object may have
+ * landed with it, long after the graphs first cooked.
+ */
+export function scenesSettled(): void {
+  if (!readersWait || worldArriving()) return;
+  readersWait = false;
+  scheduleReaders();
+}
+/**
+ * A moment after the scene settles, the readers that would now read something else (a guide moved, the world changed) are
+ * drawn again. What they read is compared, never cooked: cooking to find out blocked the page for seconds on any edit,
+ * as one graph's distance fields can outgrow the cache by themselves.
+ */
 export function scheduleReaders() {
+  // A graph deleted, undone or gone with its scene takes its cook with it: nothing else would ask after it again.
+  for (const object of [...cooking.keys()]) if (!graphOf(object)) overtake(object, true);
   clearTimeout(readersTimer);
   readersTimer = window.setTimeout(() => {
-    for (const r of sceneReaders()) {
-      const base = editor.model.doc.objects[r.object]?.base;
-      if (base?.kind !== "graph") continue;
-      const result = evaluateGraph(base.graph, base.graph.output, undefined, graphContextFor(r.object));
-      if (readerKeys.get(r.object) === result.key) continue;
-      readerKeys.set(r.object, result.key);
-      editor.sceneView.refresh(r.object);
+    readersTimer = 0;
+    // What is still on its way is world they would read again: looked at once all is drawn (`scenesSettled`).
+    if (worldArriving()) return void (readersWait = true);
+    for (const kept of [reads, drawnReports, drawnWants]) for (const id of kept.keys()) if (!editor.model.doc.objects[id]) kept.delete(id);
+    for (const { object } of sceneReaders()) {
+      // Under way, it is up to date while what it has asked so far is; what it hasn't asked yet it will be told as it is then.
+      const read = cooking.get(object)?.reads ?? reads.get(object);
+      if (!read || changedSince(object, read)) cookReader(object);
     }
   }, 180);
+}
+
+/**
+ * The graphs a worker is cooking or is about to, each by its latest cook: what that is of (`want`, for one that holds a
+ * volume), and what it has read of the scene so far.
+ */
+const cooking = new Map<Id, { reads: SceneRead[]; want?: string }>();
+const someBeingCooked = (n: number) => `${n} ${n === 1 ? "graph that reads the scene or makes a volume is" : "graphs that read the scene or make a volume are"} still being cooked`;
+stillArriving(() => {
+  if (cooking.size) return someBeingCooked(cooking.size);
+  // About to look whether what they read changed.
+  return (readersTimer || readersWait) && sceneReaders().length ? "the graphs that read the scene are still to follow its last edit" : "";
+});
+
+/** What a worker made of a graph, for the evaluation that draws it (sceneView's `graphCooked`), which takes it once. */
+const cooked = new Map<Id, CookedGraph>();
+export function cookedGraph(object: Id): { geometry: THREE.BufferGeometry; instances: { geometry: THREE.BufferGeometry; matrices: Float32Array; count: number }[]; said: string[] } | null {
+  const made = cooked.get(object);
+  cooked.delete(object);
+  return made ? { geometry: fromCooked(made.surface), instances: made.instances.map((i) => ({ ...i, geometry: fromCooked(i.geometry) })), said: made.said } : null;
+}
+
+const graphOf = (object: Id): GraphRecord | undefined => {
+  const base = editor.model.doc.objects[object]?.base;
+  return base?.kind === "graph" ? base.graph : undefined;
+};
+/** The graphs a graph merges, and those they merge, by the names they are called by; a name that is no graph's is left out. */
+function mergesOf(graph: GraphRecord): Record<string, GraphRecord> {
+  const lookup = graphLookupIn(editor.model.doc);
+  const found: Record<string, GraphRecord> = {};
+  const all = [graph];
+  // An array takes what is added while it is walked.
+  for (const g of all)
+    for (const ref of graphMerges(g)) {
+      const other = found[ref] ? null : lookup(ref);
+      if (other) all.push((found[ref] = other));
+    }
+  return found;
+}
+/** Whether a worker can cook a graph: what it reads is the scene's world, guides and objects, and other graphs. A host's generator is code on this page. */
+const cooksOffPage = (graph: GraphRecord) => ![graph, ...Object.values(mergesOf(graph))].some((g) => Object.values(g.nodes).some((n) => n.op === "hostGenerator@1"));
+
+/** Whether a graph object can take seconds (it holds a signed volume), so that only a worker cooks it. */
+export function cooksElsewhere(object: Id): boolean {
+  const graph = graphOf(object);
+  return !!graph && graphIsSlow(graph, graphLookupIn(editor.model.doc)) && cooksOffPage(graph);
+}
+
+/** What the last cook of a graph in a worker had to say: the graph editor shows it for one that never cooks on the page. */
+export const drawnReports = shallowReactive(new Map<Id, GraphReport>());
+/** What each such graph's drawing is of: evaluated again for nothing new (its material's attributes, a merge gone over twice), it stays. */
+const drawnWants = new Map<Id, string>();
+
+/**
+ * Cooks a graph object in a worker, told what it asks of the scene by the same context a cook here has. `done` has its
+ * answer; nothing calls it once it isn't `wanted`.
+ */
+function cookInWorker(object: Id, graph: GraphRecord, reads: SceneRead[], cook: { of: string; at: Id; reportOnly?: boolean; wanted: () => boolean; done: (answer: PoolAnswer) => void; failed: () => void }): void {
+  const { colour, attributes } = editor.sceneView.graphLooks(object);
+  const sent = structuredClone({ graph, merges: mergesOf(graph) });
+  cookInPool({
+    of: cook.of,
+    held: (worker) => (worker.graphs.has(object) ? 1 : 0),
+    ask(worker) {
+      worker.graphs.add(object);
+      return { kind: "graph", ...sent, at: cook.at, colour, attributes, reportOnly: cook.reportOnly };
+    },
+    said(answer) {
+      if ("asks" in answer) {
+        // The scene as it is now. No longer wanted, it is told of none: soon done, and let go.
+        const context = cook.wanted() ? noting(graphContextFor(object), reads) : {};
+        const tell = (ask: SceneAsk): SceneAnswer => {
+          const from = ask.of === undefined ? context : (context.contextFor?.(ask.of) ?? {});
+          if (ask.kind === "guide") return from.guide?.(ask.ref) ?? null;
+          const read = ask.kind === "mesh" ? from.mesh?.(ask.ref) : from.world?.(ask.box);
+          return !read || "refused" in read ? (read ?? null) : { key: read.key, triangles: read.triangles() };
+        };
+        return { kind: "answers", answers: answer.asks.map(tell) };
+      }
+      if (cook.wanted()) cook.done(answer);
+    },
+    failed: () => void (cook.wanted() && cook.failed()),
+  });
+}
+
+/** Once it has run this long a cook that was overtaken is stopped, its worker with it; done before that, its worker keeps the steps it made. */
+const LET_FINISH_MS = 1000;
+/** Lets go of the cook an object waits for, and of what it would have drawn; `stop`: at once, for an object that is gone. */
+function overtake(object: Id, stop = false): void {
+  if (!cooking.delete(object)) return;
+  clearTimeout(starting.get(object));
+  starting.delete(object);
+  dropFromPool(`graph:${object}`, stop || LET_FINISH_MS);
+}
+/** Drawn otherwise than by a slow cook: what the last of those was of isn't what the views show any more, though an undo may ask for it again. */
+function drawnOtherwise(object: Id): void {
+  drawnWants.delete(object);
+  drawnReports.delete(object);
+}
+
+/**
+ * Cooks a graph in a worker and draws it: one that reads the scene after the scene changed (a room's 14 cables, each keeping
+ * off what it runs along, were 16 s of the page's time as it opened), and one that can take seconds always. An edit of the
+ * graph itself, or a newer cook, overtakes it.
+ */
+function cookReader(object: Id): void {
+  const graph = graphOf(object);
+  if (!graph) return overtake(object, true);
+  overtake(object);
+  if (!cooksOffPage(graph)) return editor.sceneView.refresh(object);
+  const slow = cooksElsewhere(object);
+  const cook = { reads: [] as SceneRead[], ...(slow && { want: wantOf(object, graph) }) };
+  cooking.set(object, cook);
+  /** Drawn again: from what a worker made of it, or evaluated here. */
+  const draw = (made?: CookedGraph) => {
+    cooking.delete(object);
+    if (!editor.model.doc.objects[object]) return;
+    if (made) cooked.set(object, made);
+    if (made && slow) {
+      drawnReports.set(object, made.report);
+      drawnWants.set(object, cook.want!);
+      // As an edit of its base: what is made from it (a Boolean, a Reference, an Object Merge) was made from what it was before.
+      editor.sceneView.update([{ path: `object:${object}/base`, before: undefined, after: undefined } as unknown as Change]);
+      // A graph that lists it as a piece hears of it as of any other object.
+      scheduleReaders();
+    } else {
+      if (made) drawnOtherwise(object);
+      editor.sceneView.refresh(object);
+    }
+    // What it read, for the next look (a cook here notes its own: `drawnContextFor`).
+    if (made) reads.set(object, cook.reads);
+  };
+  /** A slow one that a worker couldn't cook would hold the page, or end it: it is drawn as nothing, and says so. */
+  const lost = (why: string) => {
+    const empty = graphThreeGeometry(null);
+    const said = [`its cook stopped: ${why}`];
+    draw(slow ? { surface: toCooked(empty), instances: [], said, report: { problems: said, empty: null, stats: {}, colour: null } } : undefined);
+    empty.dispose();
+  };
+  cookInWorker(object, graph, cook.reads, {
+    of: `graph:${object}`,
+    at: editor.sceneView.graphLooks(object).at ?? graph.output!,
+    wanted: () => cooking.get(object) === cook,
+    done: (answer) => ("graph" in answer ? draw(answer.graph) : lost("error" in answer ? answer.error : "nothing came of it")),
+    failed: () => lost("the worker it ran in ended (out of memory, most often: a larger Voxel Size takes less)"),
+  });
+}
+
+/** What a slow graph's cook is of, but for the scene it reads: itself, those it merges, and how it is shown. */
+const wantOf = (object: Id, graph: GraphRecord) => JSON.stringify([graph, mergesOf(graph), editor.sceneView.graphLooks(object)]);
+/** Edits that come together (a spinner dragged) cook once. */
+const EDITS_SETTLE_MS = 80;
+const starting = new Map<Id, ReturnType<typeof setTimeout>>();
+/**
+ * sceneView's `graphElsewhere`: a graph that can take seconds isn't evaluated on the page. What was drawn of it stays until
+ * a worker has cooked it again; `drawn`: something was. Whether it is so.
+ */
+export function cookedElsewhere(object: Id, drawn: boolean): boolean {
+  if (!cooksElsewhere(object)) return false;
+  const want = wantOf(object, graphOf(object)!);
+  const under = cooking.get(object);
+  const same = under ? under.want === want : drawn && drawnWants.get(object) === want;
+  const read = under?.reads ?? reads.get(object);
+  if (same && (!read || !changedSince(object, read))) return true;
+  overtake(object);
+  const cook = { reads: [] as SceneRead[], want };
+  cooking.set(object, cook);
+  starting.set(object, setTimeout(() => {
+    starting.delete(object);
+    if (cooking.get(object) !== cook) return;
+    const graph = graphOf(object);
+    // What it reads is still on its way: cooked once that is there, with every reader (`scenesSettled`).
+    if (graph && graphReadsScene(graph) && worldArriving()) {
+      cooking.delete(object);
+      reads.delete(object);
+      readersWait = true;
+    } else cookReader(object);
+  }, EDITS_SETTLE_MS));
+  return true;
+}
+/** Whether a graph would now be told something else than it was. */
+function changedSince(object: Id, read: SceneRead[]): boolean {
+  const context = read.length ? graphContextFor(object) : {};
+  return read.some((r) => r.now(context) !== r.key);
+}
+
+/**
+ * What a graph that cooks in a worker has to say of a node, its chain cooked there (its steps are kept, so what was drawn
+ * costs nothing again); null when the graph went, or its worker did, or `given up`: its cook is let go then.
+ */
+export function reportFromWorker(object: Id, at: Id, givenUp?: AbortSignal): Promise<GraphReport | null> {
+  const graph = graphOf(object);
+  if (!graph) return Promise.resolve(null);
+  const of = `report:${object}:${at}:${++reportsAsked}`;
+  return new Promise((resolve) => {
+    givenUp?.addEventListener("abort", () => {
+      dropFromPool(of, LET_FINISH_MS);
+      resolve(null);
+    });
+    cookInWorker(object, graph, [], { of, at, reportOnly: true, wanted: () => !givenUp?.aborted, done: (answer) => resolve("report" in answer ? answer.report : null), failed: () => resolve(null) });
+  });
+}
+let reportsAsked = 0;
+
+/** Waits, at most about `limit` milliseconds, for the graphs that only a worker cooks to be drawn as the scene is now: whether they are. */
+export async function volumesDrawn(limit: number): Promise<boolean> {
+  const doc = editor.model.doc;
+  const slow = Object.keys(doc.objects).filter(cooksElsewhere);
+  if (!slow.length) return true;
+  const follows = slow.some((id) => graphReadsScene(graphOf(id)!));
+  const until = performance.now() + limit;
+  while (slow.some((id) => cooking.has(id)) || (follows && (readersTimer || readersWait))) {
+    if (performance.now() > until) return false;
+    await pause(40);
+  }
+  return true;
+}
+
+/** A graph is evaluated on the page: a worker's cook of it is overtaken. One that only a worker cooks is evaluated here for a copy of the scene (played controls), and stays. */
+function readerCooked(object: Id): void {
+  if (cooksElsewhere(object)) return;
+  overtake(object);
+  drawnOtherwise(object);
+}
+
+/** What a graph makes at its output, whatever node the views show of it, its copies made real and none of the editor's aids: as the cooker reads it. Null for one a worker cooks (it takes seconds, or reads the scene). */
+function graphEnd(object: Id): THREE.BufferGeometry | null {
+  const graph = graphOf(object);
+  if (!graph || graphReadsScene(graph) || cooksElsewhere(object)) return null;
+  const made = evaluateGraph(graph, graph.output, undefined, graphContextFor(object)).geometry;
+  return graphThreeGeometry(made && realize(made), undefined, [], { aids: false });
 }
 
 const roundTo = (c: number) => Math.round(c * 1e5) / 1e5 + 0;
@@ -83,8 +378,9 @@ export function graphContextFor(object: Id): GraphContext {
   let world: WorldQuery | null = null;
   let meshes: THREE.Mesh[] | null = null;
   // Graphs that read the scene are no world to each other (nor to themselves), as generators are only what the
-  // world-changing ones built: two in one room would each cook again for the other's new drawing, without end.
-  const readers = new Set(sceneReaders().flatMap((r) => r.nodes));
+  // world-changing ones built: two in one room would each cook again for the other's new drawing, without end. Nor is
+  // what is made from one (a decal conformed to it), drawn again each time it is.
+  const readers = outsideWorld(doc);
   // What generators and builders drew is world too (a host's room): every owner is let in, the readers taken out.
   const meshesOf = () => (meshes ??= worldMeshes(editor.sceneView.root, new Set(Object.keys(doc.nodes))).filter((m) => !readers.has(m.userData.studioId as Id) && !readers.has(m.userData.generatedBy as Id)));
   const worldOf = () => (world ??= worldQuery(meshesOf()));
@@ -127,7 +423,12 @@ export function graphContextFor(object: Id): GraphContext {
         const reach = new THREE.Box3(new THREE.Vector3(...box.min), new THREE.Vector3(...box.max)).applyMatrix4(toWorld);
         const tris = worldOf().triangles?.({ min: reach.min.toArray() as V3, max: reach.max.toArray() as V3 }) ?? new Float32Array();
         const out = new Float32Array(tris.length);
-        for (let k = 0; k < tris.length; k += 3) out.set(intoObject([tris[k]!, tris[k + 1]!, tris[k + 2]!]), k);
+        for (let k = 0; k < tris.length; k += 3) {
+          v.set(tris[k]!, tris[k + 1]!, tris[k + 2]!).applyMatrix4(toObject);
+          out[k] = v.x;
+          out[k + 1] = v.y;
+          out[k + 2] = v.z;
+        }
         return out;
       },
     }),
@@ -137,6 +438,14 @@ export function graphContextFor(object: Id): GraphContext {
       const points = (g.kind === "point" ? [g.at] : g.kind === "line" ? g.points : g.kind === "spline" ? g.knots.map((k) => k.point) : g.kind === "rect" ? [g.a, g.b] : [g.min, g.max]).map(intoObject);
       const closed = g.kind === "spline" && !!g.closed;
       return { points, closed, key: JSON.stringify(points.map((p) => p.map(roundTo))) + closed };
+    },
+    mesh: (ref) => {
+      const n = doc.nodes[ref] ?? Object.values(doc.nodes).find((x) => x.name === ref);
+      if (!n?.object) return null;
+      // It would be cooked again for each drawing of itself, without end.
+      if (madeFrom(doc, (o) => o.id === object).has(n.id)) return { refused: `${n.name} is made from this graph, so the graph can't be made from it` };
+      const made = editor.sceneView.surfaceOf(n.id, graphEnd);
+      return made && { key: `${made.key}|${made.matrix.elements.map(roundTo).join(",")}|${place}`, triangles: () => trianglesOf(made.surfaces(), toWorld).triangles };
     },
     host: (pkg, seed, settings, guides) => {
       const found = [...generatorTypes.value].find(([key, t]) => key === pkg || t.pkg.id === pkg);

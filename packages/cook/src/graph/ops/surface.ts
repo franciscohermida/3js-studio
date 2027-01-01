@@ -2,6 +2,7 @@
 // re-exports them; docs/graphs.md).
 import { renameAttribute, sweep, curvesToSurface, growNetworkOn, simplifyGeometry, surfaceFromTriangles, growVines, pointsToSurface, Geometry, geometryFromMesh, merge, tube, clip, dropSmallParts, type V3, SparseField, walkSurface, volumeOf, volumesOf, keepPrimitives, sphere, shapesField, projectOntoVolume, filmOnSurface, trianglesField, volumeOcclusion, sampleVolume, projectOntoSurface } from "@open-formats/geo";
 import { type GraphOperator } from "../types.ts";
+import { markUnsigned, signedVolume, voxelOf } from "./volumes.ts";
 
 /**
  * The geometry with `field` as its field, in place of the one it carried (what reads a geometry's field takes the
@@ -513,10 +514,14 @@ export const SURFACE: GraphOperator[] = [
     inputs: ["Mesh"],
     houdini: "VDB from Polygons (a distance VDB)",
     blender: "Mesh to Volume (as a distance)",
-    summary: "A distance field round a mesh's polygons (each point's distance from the nearest triangle, within a band of a few voxels), handed on as the geometry's volume field in place of any it carried, the mesh unchanged: what Volume Occlusion reads a surface's folds from, and Sample Volume reads distances from.",
+    summary: "A distance field round a mesh's polygons (each point's distance from the nearest triangle, within a band of a few voxels), handed on as the geometry's volume field in place of any it carried, the mesh unchanged: what Volume Occlusion reads a surface's folds from, and Sample Volume reads distances from. Signed, a closed mesh has an inside (its distances are under nought there), so that Combine Volumes can add, cut and cross it and Mesh from Volume give it a skin; an inner shell is a hollow only when its faces are turned inward.",
+    // Signed fills the inside too, a volume's work and not a surface's.
+    slow: (p) => p.signed === true,
     params: [
       { name: "voxel", label: "Voxel Size", kind: "number", default: 0.015, min: 0.002, step: 0.001, length: true },
-      { name: "band", label: "Band (voxels)", kind: "integer", default: 3, min: 1, max: 12 },
+      { name: "band", label: "Band (voxels)", kind: "integer", default: 3, min: 1, max: 64 },
+      // Off unless asked for: a graph saved before it was here cooks to the same numbers.
+      { name: "signed", label: "Signed (a closed mesh)", kind: "boolean", default: false },
     ],
     run: (inputs, p) => {
       const g = first(inputs);
@@ -529,8 +534,9 @@ export const SURFACE: GraphOperator[] = [
         for (let i = 1; i + 1 < pts.length; i++)
           for (const q of [pts[0]!, pts[i]!, pts[i + 1]!]) tris.push(P[q * 3]!, P[q * 3 + 1]!, P[q * 3 + 2]!);
       }
+      if (bool(p, "signed")) return withField(g, signedVolume(tris, voxelOf(p, 0.015), Math.max(1, int(p, "band", 3))));
       if (!tris.length) return withField(g, new SparseField(Math.max(0.002, num(p, "voxel", 0.015)), 1e3));
-      const field = trianglesField(tris, { voxel: Math.max(0.002, num(p, "voxel", 0.015)), band: Math.max(1, int(p, "band", 3)) });
+      const field = markUnsigned(trianglesField(tris, { voxel: Math.max(0.002, num(p, "voxel", 0.015)), band: Math.max(1, int(p, "band", 3)) }));
       // In place of any field the input carried: what reads the geometry's field takes the first.
       return withField(g, field);
     },

@@ -6,10 +6,10 @@
 // and nothing one script leaves behind reaches the next. The script gets the script API over a copy of the scene
 // (sandbox/runtime.ts); its writes come back and are applied here as one undo step, then what only the page can do
 // (select, time, Zoom Extents, unwrap, bakes, Create Shape), each checked here: the reply comes from beside the script. No menu actions.
-import { type BakeRecipe, documentProblem, type Path, peek, recipeProblem, type SceneDocument } from "@3js-studio/scene";
+import { type BakeRecipe, editProblem, limitProblems, MATERIAL_ELEMENTS, type MaterialElement, type Path, peek, recipeProblem, type SceneDocument } from "@3js-studio/scene";
 import runtime from "virtual:script-sandbox";
 
-import { agent } from "./agentLink.ts";
+import { agent, timesPutOut } from "./agentLink.ts";
 import { currentTime } from "./animation.ts";
 import { DEFAULT_MATERIAL } from "@3js-studio/materials";
 import { model } from "./studio.ts";
@@ -116,6 +116,7 @@ export async function runInSandbox(code: string): Promise<Extract<Reply, { ok: t
  * would leave the scene broken), then its after-steps; its value returned.
  */
 export async function runScriptSandboxed(code: string): Promise<unknown> {
+  const out = timesPutOut;
   const { value, writes, after, started } = await runInSandbox(code);
   // The reply comes from beside the agent's script, so it is checked here as any input would be.
   if (!Array.isArray(writes) || !Array.isArray(after) || writes.some((w) => !w || typeof w.path !== "string")) throw new Error("The script's sandbox answered with something that isn't a script's result.");
@@ -123,6 +124,7 @@ export async function runScriptSandboxed(code: string): Promise<unknown> {
   const steps = after.map(checkedStep);
   // Stop pressed while it ran: what it made isn't put in.
   if (agent.value.stopped) throw new Error("The user pressed Stop in 3js Studio to take over: the script's changes weren't applied. Wait until they press Resume.");
+  if (timesPutOut !== out) throw new Error("The person took back agents' access to this scene while the script ran: its changes weren't applied.");
   // Someone (a person, another agent) changed what the script wrote while it ran: its copy was stale there, and writing it
   // would undo their change. Refused whole, to be run again on the scene as it is now.
   const at = (doc: SceneDocument, path: string) => {
@@ -134,10 +136,11 @@ export async function runScriptSandboxed(code: string): Promise<unknown> {
   };
   const changed = [...new Set(writes.map((w) => w.path))].filter((path) => at(started, path) !== at(model.doc, path));
   if (changed.length) throw new Error(`While the script ran, someone changed what it writes (${changed.slice(0, 3).join(", ")}${changed.length > 3 ? ` and ${changed.length - 3} more` : ""}): nothing was applied. Run it again: it will see the scene as it is now.`);
+  const past = limitProblems(model.doc);
   if (writes.length)
     model.transact("Script", () => {
       for (const w of writes) model.set(w.path, w.value as never);
-      const problem = documentProblem(model.doc);
+      const problem = editProblem(model.doc, past);
       if (problem) throw new Error(`That would break the scene: ${problem}.`);
     });
   const studio = pageStudio();
@@ -151,8 +154,8 @@ export async function runScriptSandboxed(code: string): Promise<unknown> {
         const timer = setTimeout(r, 150);
         requestAnimationFrame(() => requestAnimationFrame(() => (clearTimeout(timer), r(null))));
       });
-      if (agent.value.stopped) break;
-      if (step.op === "bake") await studio.bake(step.ids, step.recipe);
+      if (agent.value.stopped || timesPutOut !== out) break;
+      if (step.op === "bake") await studio.bake(step.ids, step.recipe, { here: true });
       else if (step.op === "bakeLight") await studio.bakeLight(step.ids, step.options);
       else if (step.op === "bakeMaterial") await studio.bakeMaterial(step.ids, step.options);
       else if (step.op === "createShape") studio.createShape(step.id, step.options);
@@ -166,7 +169,7 @@ export async function runScriptSandboxed(code: string): Promise<unknown> {
 type Step = { op: "attach"; id: string; others: string[] } | { op: "createShape"; id: string; options: { modifier?: string; edges?: [number, number][]; smooth?: boolean; name?: string } } | { op: "select"; names: string[] } | { op: "time"; frame: number } | { op: "zoomExtents"; names?: string[] } | { op: "unwrap"; ids: string[]; set: boolean; options: UnwrapOptions } | BakeStep;
 type BakeStep =
   | { op: "bakeLight"; ids: string[]; options: { size?: number; samples?: number; light?: "bounce" | "all"; probesPerMetre?: number; bounces?: number } }
-  | { op: "bakeMaterial"; ids: string[]; options: { size?: number; elements?: ("baseColor" | "roughness" | "metalness" | "emission")[]; name?: string } }
+  | { op: "bakeMaterial"; ids: string[]; options: { size?: number; elements?: MaterialElement[]; channel?: number; bits?: 8 | 16; range?: [number, number]; name?: string } }
   | { op: "bake"; ids: string[]; recipe: string | BakeRecipe };
 type UnwrapOptions = { mode?: "normal" | "lightmap"; channel?: number; resolution?: number; padding?: number; texelsPerUnit?: number };
 
@@ -180,10 +183,11 @@ function checkedStep(step: { op?: unknown; args?: unknown }): Step {
   if (step?.op === "bakeMaterial") {
     const o = (args[1] ?? {}) as Record<string, unknown>;
     const ids = names(args[0]);
-    const known = ["baseColor", "roughness", "metalness", "emission"];
-    const elements = o.elements === undefined ? undefined : Array.isArray(o.elements) && o.elements.every((e) => known.includes(e as string)) ? (o.elements as ("baseColor" | "roughness" | "metalness" | "emission")[]) : null;
-    if (ids?.length && elements !== null && (o.size === undefined || (typeof o.size === "number" && o.size >= 16 && o.size <= 8192)) && (o.name === undefined || (typeof o.name === "string" && o.name.length <= 200)))
-      return { op: "bakeMaterial", ids, options: { ...(o.size !== undefined && { size: o.size as number }), ...(elements && { elements }), ...(o.name !== undefined && { name: o.name as string }) } };
+    const elements = o.elements === undefined ? undefined : Array.isArray(o.elements) && o.elements.length <= 100 && o.elements.every((e) => MATERIAL_ELEMENTS.includes(e as MaterialElement)) ? (o.elements as MaterialElement[]) : null;
+    const { channel, bits, range } = o;
+    const ranged = range === undefined || (Array.isArray(range) && range.length === 2 && range.every((v) => typeof v === "number" && Number.isFinite(v)));
+    if (ids?.length && elements !== null && ranged && (channel === undefined || [1, 2, 3, 4].includes(channel as number)) && (bits === undefined || bits === 8 || bits === 16) && (o.size === undefined || (typeof o.size === "number" && o.size >= 16 && o.size <= 8192)) && (o.name === undefined || (typeof o.name === "string" && o.name.length <= 200)))
+      return { op: "bakeMaterial", ids, options: { ...(o.size !== undefined && { size: o.size as number }), ...(elements && { elements }), ...(channel !== undefined && { channel: channel as number }), ...(bits !== undefined && { bits: bits as 8 | 16 }), ...(range !== undefined && { range: range as [number, number] }), ...(o.name !== undefined && { name: o.name as string }) } };
   }
   if (step?.op === "bake") {
     const ids = names(args[0]);
@@ -195,7 +199,7 @@ function checkedStep(step: { op?: unknown; args?: unknown }): Step {
     const o = (args[1] ?? {}) as Record<string, unknown>;
     const ids = names(args[0]);
     const num = (v: unknown, min: number, max: number) => v === undefined || (typeof v === "number" && Number.isFinite(v) && v >= min && v <= max);
-    if (ids?.length && num(o.size, 16, 8192) && num(o.samples, 1, 256) && num(o.probesPerMetre, 0.05, 64) && num(o.bounces, 0, 8) && (o.light === undefined || o.light === "bounce" || o.light === "all")) {
+    if (ids?.length && num(o.size, 16, 8192) && num(o.samples, 1, 1024) && num(o.probesPerMetre, 0.05, 64) && num(o.bounces, 0, 8) && (o.light === undefined || o.light === "bounce" || o.light === "all")) {
       const options: Extract<BakeStep, { op: "bakeLight" }>["options"] = {};
       for (const key of ["size", "samples", "light", "probesPerMetre", "bounces"] as const) if (o[key] !== undefined) (options as Record<string, unknown>)[key] = o[key];
       return { op: "bakeLight", ids, options };

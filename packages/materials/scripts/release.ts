@@ -14,6 +14,8 @@ const read = (command: string) => execSync(command, { cwd: root }).toString().tr
 const own = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { name: string; version: string; description: string; license: string; peerDependencies: Record<string, string> };
 rmSync(join(release, "dist"), { recursive: true, force: true });
 run("vp pack");
+// The notices of the code from other projects that goes in the bundle, its own and the scene package's: their licences ask for them in every copy.
+writeFileSync(join(release, "dist/THIRD-PARTY-NOTICES.md"), ["materials", "scene"].map((name) => readFileSync(join(root, "..", name, "THIRD-PARTY-NOTICES.md"), "utf8")).join("\n"));
 writeFileSync(
   join(release, "package.json"),
   `${JSON.stringify(

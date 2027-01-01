@@ -4,25 +4,20 @@
 // views and nothing else. `sync()` says whether anything changed, which is how edits and moved objects
 // reach the tracer.
 import { shiningOf, sunAndSky } from "@3js-studio/renderers/sky";
-import { type Params, renderFlagsOf } from "@3js-studio/scene";
+import { type Params, renderedAs } from "@3js-studio/scene";
 import * as THREE from "three";
 
 import { domeTexture, domeTextureNow } from "../images.ts";
 
 import type { FogVolume } from "../lightView.ts";
 import { fogGeometry } from "./fogGeometry.ts";
-import { content, model, nodeIdOf, sceneView } from "../studio.ts";
+import { content, model, nodeIdOf, renderFlagsAt, sceneView } from "../studio.ts";
 import { plainMaterialOf, renderMaterialOf } from "./renderMaterial.ts";
 import { drawn } from "./vrscene.ts";
 
 /** Whether a node renders: its own Renderable (Object Properties) and its layers', as in Max. */
 export function renders(id: string | undefined): boolean {
-  const doc = model.doc;
-  const node = id ? doc.nodes[id] : undefined;
-  if (!node) return true;
-  if (!renderFlagsOf(node).renderable) return false;
-  for (let layer = doc.layers[node.layer]; layer; layer = layer.parent ? doc.layers[layer.parent] : undefined) if (layer.renderable === false) return false;
-  return true;
+  return renderedAs(model.doc, id ?? "").renderable;
 }
 
 // The sky of a scene with no lights of its own, as Max's default lighting stands in: a soft studio
@@ -84,8 +79,9 @@ export class TraceScene {
     }
     const bounds = new THREE.Box3();
     for (const copy of this.#meshes.values()) {
-      if (!copy.geometry.boundingBox) copy.geometry.computeBoundingBox();
-      bounds.union(copy.geometry.boundingBox!.clone().applyMatrix4(copy.matrix));
+      const of = copy instanceof THREE.InstancedMesh ? copy : copy.geometry;
+      if (!of.boundingBox) of.computeBoundingBox();
+      bounds.union(of.boundingBox!.clone().applyMatrix4(copy.matrix));
     }
     if (bounds.isEmpty()) return false;
     const centre = bounds.getCenter(new THREE.Vector3());
@@ -133,6 +129,14 @@ export class TraceScene {
   }
   #meshes = new Map<THREE.Mesh, THREE.Mesh>();
   #lights = new Map<THREE.Light, THREE.Light>();
+  readonly #places = new WeakMap<THREE.BufferAttribute, number>();
+  #placesMade = 0;
+  /** Tells one list of places from another, which have no id of their own. */
+  #placesId(of: THREE.BufferAttribute): number {
+    let id = this.#places.get(of);
+    if (!id) this.#places.set(of, (id = ++this.#placesMade));
+    return id;
+  }
   /** Each copy's geometry as last seen, its attributes' versions too: an edit in place counts as a new geometry. */
   #shapes = new Map<THREE.Mesh, string>();
   /** Whether the last sync saw geometry come, go or change (not only places, materials, lights or the environment). */
@@ -210,18 +214,27 @@ export class TraceScene {
       } else if (o instanceof THREE.Light) {
         // Turned off, or on a hidden node: a preview light stays out.
         if (o.visible && drawnChain(o) && renders(nodeIdOf(o) ?? undefined)) lights.add(o);
-      } else if (o instanceof THREE.Mesh && !o.userData.helper && drawn(o) && renders(nodeIdOf(o) ?? undefined) && o.geometry.getAttribute("position")?.count) meshes.add(o);
+      } else if (o instanceof THREE.Mesh && !o.userData.helper && drawn(o) && renderFlagsAt(o).renderable && o.geometry.getAttribute("position")?.count) meshes.add(o);
     });
     for (const source of meshes) {
       let copy = this.#meshes.get(source);
       if (!copy) {
-        copy = new THREE.Mesh();
+        copy = source instanceof THREE.InstancedMesh ? new THREE.InstancedMesh(source.geometry, undefined, 0) : new THREE.Mesh();
         copy.matrixAutoUpdate = false;
         this.#meshes.set(source, copy);
         this.scene.add(copy);
         changed = true;
       }
-      const shape = shapeOf(source.geometry);
+      // A mesh of many copies: their places are read with the geometry, by both tracers.
+      let shape = shapeOf(source.geometry);
+      if (source instanceof THREE.InstancedMesh && copy instanceof THREE.InstancedMesh) {
+        shape += `/${this.#placesId(source.instanceMatrix)}/${source.instanceMatrix.version}/${source.count}`;
+        if (this.#shapes.get(copy) !== shape) {
+          copy.instanceMatrix = source.instanceMatrix;
+          copy.count = source.count;
+          copy.boundingBox = null;
+        }
+      }
       if (this.#shapes.get(copy) !== shape) {
         this.#shapes.set(copy, shape);
         this.geometryChanged = true;
@@ -239,10 +252,8 @@ export class TraceScene {
         changed = true;
       }
       // Object Properties' ray visibility, for the tracers that follow it (three-gpu-pathtracer: Cast Shadows).
-      const id = nodeIdOf(source);
-      const node = id ? model.doc.nodes[id] : undefined;
-      const flags = node ? renderFlagsOf(node) : undefined;
-      const render = { castShadows: flags?.castShadows !== false, visibleToCamera: flags?.visibleToCamera !== false, visibleToReflections: flags?.visibleToReflections !== false };
+      const { castShadows, visibleToCamera, visibleToReflections } = renderFlagsAt(source);
+      const render = { castShadows, visibleToCamera, visibleToReflections };
       const was = copy.userData.render as typeof render | undefined;
       if (!was || was.castShadows !== render.castShadows || was.visibleToCamera !== render.visibleToCamera || was.visibleToReflections !== render.visibleToReflections) {
         copy.userData.render = render;
@@ -278,7 +289,7 @@ export class TraceScene {
       }
     changed = this.#syncFogs(fogs) || changed;
     // A dome is the environment; the stand-ins are for a scene with no lights at all.
-    const shining = sceneView.lights().filter((l) => l.params.enabled !== false && renders(l.id));
+    const shining = sceneView.lights().filter((l) => l.params.enabled !== false && renders(l.node));
     const hasLight = shining.length > 0;
     const dome = shining.find((l) => l.type === "domeLight");
     // A Sun with Sky on is the environment where there is no Dome: the same image the views and boa-ray get.

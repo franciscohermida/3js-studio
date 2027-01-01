@@ -1,6 +1,7 @@
 // One boa-ray renderer in a Web Worker, driven by BoaRayRenderer (./renderer.ts). Messages are handled in
 // the order they arrive, so an edit sent between two bands applies to every band after it; each band
 // names the image it belongs to, and the page drops bands of an image it has moved past.
+import type { BoaRayProblem } from "./gpu";
 import init, { Renderer } from "./wasm/boa_ray_wasm.js";
 
 /** The bitmaps a scene names: `names[i]` is a file name, `sizes[i]` its length, `blob` all of them. */
@@ -17,7 +18,7 @@ export type ToWorker =
   | { type: "rows"; image: number; y0: number; y1: number; seed: number; samples: number; maxDepth: number };
 
 export type FromWorker =
-  | { type: "done"; id: number; width: number; height: number; warnings: string; kernel: number[]; rebuilt: boolean }
+  | { type: "done"; id: number; width: number; height: number; warnings: string; problems: BoaRayProblem[]; kernel: number[]; rebuilt: boolean }
   | { type: "rows"; image: number; y0: number; y1: number; data: Float32Array }
   /** One part of the light cache, or null when the scene asks for none */
   | { type: "cachePart"; id: number; data: Uint8Array | null }
@@ -30,7 +31,7 @@ const post = (m: FromWorker, transfer: Transferable[] = []) => (self as unknown 
 
 function done(id: number, rebuilt: boolean) {
   const r = renderer!;
-  post({ type: "done", id, width: r.width(), height: r.height(), warnings: r.warnings(), kernel: [...r.filter_kernel()], rebuilt });
+  post({ type: "done", id, width: r.width(), height: r.height(), warnings: r.warnings(), problems: JSON.parse(r.problems()), kernel: [...r.filter_kernel()], rebuilt });
 }
 
 self.onmessage = async (e: MessageEvent<ToWorker>) => {

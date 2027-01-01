@@ -25,6 +25,8 @@ export interface GizmoControls {
   showYZ: boolean;
   showXZ: boolean;
   showXYZE: boolean;
+  /** How far a rotation about one ring has gone in the drag, in radians, whole turns counted. */
+  readonly rotationAngle: number;
   rotationSnap: number | null;
   scaleSnap: number | null;
   attach(object: Object3D): unknown;
@@ -149,18 +151,18 @@ export class Gizmo {
   }
 
   /**
-   * Starts a move from a press anywhere, not on a handle, as Max's Move from a press on what it moves: along `axis` (a
-   * handle's name: the axis constraint, XY by default), or in the view's plane where that plane is seen edge on (XY in
-   * the Front view with World axes).
+   * Starts a drag from a press anywhere, not on a handle, as Max's Move from a press on what it moves: by `axis` (a
+   * handle's name in the mode in use: the axis constraint). A move goes in the view's plane where its own is seen edge on
+   * (XY in the Front view with World axes).
    */
-  grab(x: number, y: number, axis = "XY"): void {
+  grab(x: number, y: number, axis: string): void {
     const object = this.controls.object;
-    if (!object || this.controls.mode !== "translate") return;
-    const normal = PLANE_NORMAL[axis];
+    if (!object) return;
+    const normal = this.controls.mode === "translate" ? PLANE_NORMAL[axis] : undefined;
     const facing = normal ? normal.clone().applyQuaternion(object.getWorldQuaternion(new Quaternion())).dot(this.controls.camera.getWorldDirection(new Vector3())) : 1;
     this.controls.axis = Math.abs(facing) < 0.25 ? "XYZ" : axis;
     this.#helper.updateMatrixWorld(true);
-    this.down(x, y);
+    this.#pointer.pointerDown(at(x, y, 0), true);
   }
 
   down(x: number, y: number): void {
@@ -175,7 +177,7 @@ export class Gizmo {
     this.#pointer.pointerUp(at(x, y, 0));
   }
 
-  get #pointer(): { pointerHover(e: PointerEvent): void; pointerDown(e: PointerEvent): void; pointerMove(e: PointerEvent): void; pointerUp(e: PointerEvent): void } {
+  get #pointer(): { pointerHover(e: PointerEvent): void; pointerDown(e: PointerEvent, anywhere?: boolean): void; pointerMove(e: PointerEvent): void; pointerUp(e: PointerEvent): void } {
     return (this.#max ?? this.#three)!;
   }
 

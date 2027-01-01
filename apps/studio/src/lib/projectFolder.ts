@@ -8,11 +8,13 @@
 // The views draw at most LARGEST pixels a side, as Max's viewport texture limit does: a scene's 8K
 // maps would otherwise take gigabytes of graphics memory. Renders read the file itself (originalOf).
 import type { MaterialInfo } from "@open-formats/max";
+import { placeTexture } from "@3js-studio/materials";
 import { type MapFile, MapFinder } from "@open-formats/three";
 import * as THREE from "three";
 import { computed, ref, shallowRef } from "vue";
 
 import { decodeImage, NEEDS_DECODER } from "./images.ts";
+import { alsoNamed, diskBlob, diskKey } from "./project/disk.ts";
 
 const LARGEST = 2048;
 const IMAGE = /\.(png|jpe?g|webp|gif|avif|bmp|tiff?|tga|exr|hdr|psd|dds)$/i;
@@ -54,6 +56,8 @@ const picker = (globalThis as { showDirectoryPicker?: (options: { id: string } &
 export const canPickFolder = !!picker;
 /** The folder's name, once it has been read. */
 export const folderName = ref("");
+/** Grows each time a folder has been read: what named a file it holds looks again. */
+export const folderRead = ref(0);
 /** A folder from an earlier visit: the browser asks again, and only on a click. */
 const remembered = shallowRef<Folder | null>(null);
 export const folderToReconnect = computed(() => remembered.value?.name ?? "");
@@ -64,7 +68,7 @@ export const mapsUnreadable = shallowRef<string[]>([]);
 
 let finder = new MapFinder();
 const materials = new Set<Surface>();
-const images = new Map<Blob, Promise<THREE.Texture | null>>();
+const images = new Map<Blob | string, Promise<THREE.Texture | null>>();
 const made = new Set<THREE.Texture>();
 const originals = new WeakMap<object, Blob>();
 let onChanged: () => void = () => {};
@@ -112,11 +116,8 @@ function placed(image: THREE.Texture, map: ColorMap, colors = true): THREE.Textu
   const texture = image.clone();
   texture.colorSpace = colors ? THREE.SRGBColorSpace : THREE.NoColorSpace;
   texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
-  // As open-formats' physicalMaterial places a map it is given at load.
-  texture.center.set(0.5, 0.5);
-  texture.repeat.set(map.tiling[0], map.tiling[1]);
-  texture.offset.set(-map.offset[0] * map.tiling[0], -map.offset[1] * map.tiling[1]);
-  texture.rotation = map.angle;
+  // The reader gives the angle in radians.
+  placeTexture(texture, { offset: map.offset, tiling: map.tiling, angle: THREE.MathUtils.radToDeg(map.angle) });
   if (map.channel > 1) texture.channel = map.channel - 1;
   texture.needsUpdate = true;
   made.add(texture);
@@ -160,14 +161,18 @@ let linking: Promise<void> = Promise.resolve();
 async function linkAll() {
   const missing = new Set<string>();
   const unreadable = new Set<string>();
-  const imageFor = async (map: ColorMap) => {
+  const imageFor = async (map: ColorMap, by: string) => {
     const found = finder.find(map);
-    if (!found) {
+    // Else beside the scene, where that is open from the disk.
+    if (!found) alsoNamed(map.path!, by);
+    const key = found?.file ?? `${diskKey()}|${map.path}`;
+    const file = found?.file ?? (images.has(key) ? null : await diskBlob(map.path!).catch(() => null));
+    if (!file && !images.has(key)) {
       missing.add(fileNameOf(map.path!));
       return null;
     }
-    let image = images.get(found.file);
-    if (!image) images.set(found.file, (image = decode(found.file)));
+    let image = images.get(key);
+    if (!image) images.set(key, (image = decode(file!)));
     const texture = await image;
     if (!texture) unreadable.add(fileNameOf(map.path!));
     return texture;
@@ -175,7 +180,7 @@ async function linkAll() {
   for (const material of [...materials]) {
     const map = mapOf(material);
     if (map?.path && !material.map) {
-      const texture = await imageFor(map);
+      const texture = await imageFor(map, material.name);
       // A new scene may have been opened while this one decoded.
       if (!materials.has(material)) continue;
       if (texture) {
@@ -190,7 +195,7 @@ async function linkAll() {
     for (const [input, other] of otherMapsOf(material)) {
       const [slot, colors] = OPENPBR_MAPS[input]!;
       if (slots[slot]) continue;
-      const texture = await imageFor(other);
+      const texture = await imageFor(other, material.name);
       if (!materials.has(material)) break;
       if (!texture) continue;
       slots[slot] = placed(asInput(texture, input), other, colors);
@@ -209,7 +214,8 @@ async function linkAll() {
   mapsUnreadable.value = [...unreadable];
 }
 
-const link = () => (linking = linking.then(linkAll, linkAll));
+/** Looks for the maps again: a folder was read, or the scene's files were looked for anew. */
+export const link = (): Promise<void> => (linking = linking.then(linkAll, linkAll));
 
 /** Takes up the materials of what a file brought in, and looks for their maps. */
 export function linkMaps(root: THREE.Object3D): Promise<void> {
@@ -265,6 +271,7 @@ async function read(folder: Folder) {
     await collect(folder, "", files);
     finder = new MapFinder(files);
     folderName.value = folder.name;
+    folderRead.value++;
     remembered.value = null;
     await link();
   } finally {

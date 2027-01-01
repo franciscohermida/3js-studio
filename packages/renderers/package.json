@@ -15,7 +15,7 @@
     "./sky": "./src/sky.ts"
   },
   "scripts": {
-    "type-check": "tsrs --noEmit",
+    "type-check": "tsrs --noEmit && tsrs --noEmit -p tsconfig.apps.json",
     "release": "vpx ./scripts/release.ts"
   },
   "peerDependencies": {
@@ -24,7 +24,7 @@
     "@meimu/mutracer": "0.4.0",
     "@pmndrs/upscaler": "0.3.0",
     "oidn-webgpu": "0.7.1",
-    "three": ">=0.187.0",
+    "three": ">=0.188.0",
     "three-gpu-pathtracer": "0.0.31",
     "three-mesh-bvh": ">=0.10.1"
   },

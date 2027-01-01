@@ -17,7 +17,7 @@
     "three-mesh-bvh": "catalog:"
   },
   "peerDependencies": {
-    "three": ">=0.186.0"
+    "three": ">=0.188.0"
   },
   "devDependencies": {
     "@types/three": "catalog:",

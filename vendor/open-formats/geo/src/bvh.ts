@@ -1,14 +1,82 @@
 // Rays against triangles: a bounding volume hierarchy built by binned surface-area splits (Wald, 2007: twelve bins
 // along a node's widest axis, the split that costs least by area), and the queries it answers: does a ray hit anything
 // before a distance (line of sight), and where does it first hit. What `visibleFrom` asks of the world's triangles, and
-// what a World node or a placement on meshes needs.
+// what a World node or a placement on meshes needs. And the nearest point of the triangles to a point, with the side it
+// is on, which `meshSurface` makes a distance of, to walk on or settle to with no field.
 
+import type { SignedDistance } from "./field.ts";
 import { Geometry, keptOf } from "./geometry.ts";
 import { triangleSoup } from "./growth.ts";
-import type { V3 } from "./vec.ts";
+import { snap } from "./snapped.ts";
+import { type V3, cross, dot, norm, sub } from "./vec.ts";
 
 const LEAF = 4;
 const BINS = 12;
+
+/** The nearest point of some triangles to a point. */
+export interface NearestPoint {
+  point: V3;
+  distance: number;
+  /** The triangle it is on (its input number). */
+  triangle: number;
+  /**
+   * Which way is out there: the face's normal, and on an edge or a corner the mean of the faces round it, each weighed by
+   * its angle, so that a point is outside a closed mesh exactly when it lies on this side (Bærentzen and Aanæs, 2005).
+   */
+  normal: V3;
+  /** The point lies out past the rim of an open mesh, where neither side is right. */
+  past: boolean;
+}
+
+/** What `nearest` needs of the mesh's joins: its corners made one, and the normals and rims at its edges and corners. */
+interface Joins {
+  /** Three a triangle, by its place in the leaves; −1 for a triangle with no area. */
+  corners: Int32Array;
+  count: number;
+  /** Angle-weighted, three numbers a corner. */
+  corner: Float64Array;
+  edge: Map<number, V3>;
+  /** At an edge with one face, the way out of that face across it; at a corner, those of its open edges. */
+  edgeRim: Map<number, V3>;
+  cornerRim: Map<number, V3[]>;
+}
+
+/** Where `onTriangle` landed, and on what: 0 the face, 1 to 3 the edges ab, bc and ca, 4 to 6 the corners. */
+const near = { x: 0, y: 0, z: 0, on: 0 };
+
+/** The point of the triangle at `o` nearest `p` (Ericson, Real-Time Collision Detection 5.1.5), into `near`; its squared distance. */
+function onTriangle(T: Float32Array, o: number, p: V3): number {
+  const ax = T[o]!, ay = T[o + 1]!, az = T[o + 2]!;
+  const abx = T[o + 3]! - ax, aby = T[o + 4]! - ay, abz = T[o + 5]! - az;
+  const acx = T[o + 6]! - ax, acy = T[o + 7]! - ay, acz = T[o + 8]! - az;
+  const px = p[0] - ax, py = p[1] - ay, pz = p[2] - az;
+  const at = (v: number, w: number, on: number) => {
+    near.x = ax + abx * v + acx * w;
+    near.y = ay + aby * v + acy * w;
+    near.z = az + abz * v + acz * w;
+    near.on = on;
+    return (p[0] - near.x) ** 2 + (p[1] - near.y) ** 2 + (p[2] - near.z) ** 2;
+  };
+  const d1 = abx * px + aby * py + abz * pz, d2 = acx * px + acy * py + acz * pz;
+  if (d1 <= 0 && d2 <= 0) return at(0, 0, 4);
+  const bx = px - abx, by = py - aby, bz = pz - abz;
+  const d3 = abx * bx + aby * by + abz * bz, d4 = acx * bx + acy * by + acz * bz;
+  if (d3 >= 0 && d4 <= d3) return at(1, 0, 5);
+  const vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) return at(d1 / (d1 - d3), 0, 1);
+  const cx = px - acx, cy = py - acy, cz = pz - acz;
+  const d5 = abx * cx + aby * cy + abz * cz, d6 = acx * cx + acy * cy + acz * cz;
+  if (d6 >= 0 && d5 <= d6) return at(0, 1, 6);
+  const vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) return at(0, d2 / (d2 - d6), 3);
+  const va = d3 * d6 - d5 * d4;
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
+    const t = (d4 - d3) / (d4 - d3 + (d5 - d6));
+    return at(1 - t, t, 2);
+  }
+  const den = 1 / (va + vb + vc);
+  return at(vb * den, vc * den, 0);
+}
 
 export class TriangleBVH {
   /** The triangles, nine numbers each, in the order the leaves hold them. */
@@ -21,6 +89,8 @@ export class TriangleBVH {
   private first: Uint32Array;
   private count: Uint32Array;
   private nodes = 0;
+  /** Made at the first `nearest`. */
+  #joins: Joins | undefined;
 
   /** From a triangle soup (nine numbers a triangle) or a geometry's polygons. */
   constructor(input: ArrayLike<number> | Geometry) {
@@ -127,6 +197,106 @@ export class TriangleBVH {
     return this.order.length;
   }
 
+  /** The length of the diagonal of the box round it all. */
+  get diagonal(): number {
+    return this.nodes ? Math.hypot(this.box[3]! - this.box[0]!, this.box[4]! - this.box[1]!, this.box[5]! - this.box[2]!) : 0;
+  }
+
+  /** The nearest point of the triangles to `p` no further than `maxDistance`, and which side of them `p` is on; or null. */
+  nearest(p: V3, maxDistance = Infinity): NearestPoint | null {
+    if (!this.nodes) return null;
+    const joins = (this.#joins ??= this.#join());
+    const B = this.box;
+    const away = (node: number) => {
+      let d = 0;
+      for (let k = 0; k < 3; k++) {
+        const out = Math.max(B[node * 6 + k]! - p[k]!, 0, p[k]! - B[node * 6 + 3 + k]!);
+        d += out * out;
+      }
+      return d;
+    };
+    let best = maxDistance * maxDistance;
+    let leaf = -1, on = 0;
+    const point: V3 = [0, 0, 0];
+    const stack = [0], far = [away(0)];
+    while (stack.length) {
+      const node = stack.pop()!;
+      if (far.pop()! > best) continue;
+      const count = this.count[node]!, first = this.first[node]!;
+      if (count === 0) {
+        // The nearer child last, so it is looked in first.
+        const l = away(node + 1), r = away(first);
+        if (l < r) stack.push(first, node + 1), far.push(r, l);
+        else stack.push(node + 1, first), far.push(l, r);
+        continue;
+      }
+      for (let i = first; i < first + count; i++) {
+        if (joins.corners[i * 3]! < 0) continue;
+        const d = onTriangle(this.tris, i * 9, p);
+        if (!(leaf < 0 ? d <= best : d < best)) continue;
+        best = d;
+        leaf = i;
+        on = near.on;
+        (point[0] = near.x), (point[1] = near.y), (point[2] = near.z);
+      }
+    }
+    if (leaf < 0) return null;
+    const distance = Math.sqrt(best);
+    const c = (n: number) => joins.corners[leaf * 3 + (n % 3)]!;
+    let normal: V3 | undefined;
+    let rims: V3[] | undefined;
+    if (on >= 4) {
+      const v = c(on - 4);
+      normal = [joins.corner[v * 3]!, joins.corner[v * 3 + 1]!, joins.corner[v * 3 + 2]!];
+      rims = joins.cornerRim.get(v);
+    } else if (on) {
+      const key = Math.min(c(on - 1), c(on)) * joins.count + Math.max(c(on - 1), c(on));
+      normal = joins.edge.get(key);
+      const rim = joins.edgeRim.get(key);
+      if (rim) rims = [rim];
+    }
+    // Faces back to back leave nothing to go by.
+    if (!normal || dot(normal, normal) < 1e-12) normal = this.#normal(leaf);
+    const v = sub(p, point);
+    return { point, distance, triangle: this.order[leaf]!, normal: norm(normal), past: !!rims?.some((rim) => dot(rim, v) > distance * 1e-3) };
+  }
+
+  #join(): Joins {
+    const n = this.order.length;
+    const corners = new Int32Array(n * 3).fill(-1);
+    const s = snap(this.tris);
+    const count = s ? s.grid.length / 3 : 0;
+    const corner = new Float64Array(count * 3);
+    const edge = new Map<number, V3>(), edgeRim = new Map<number, V3>(), cornerRim = new Map<number, V3[]>();
+    const uses = new Map<number, number>();
+    s?.from.forEach((t, i) => {
+      const id = [s.tris[i * 3]!, s.tris[i * 3 + 1]!, s.tris[i * 3 + 2]!];
+      corners.set(id, t * 3);
+      const face = this.#normal(t);
+      const at = [0, 1, 2].map((c): V3 => [this.tris[t * 9 + c * 3]!, this.tris[t * 9 + c * 3 + 1]!, this.tris[t * 9 + c * 3 + 2]!]);
+      for (let e = 0; e < 3; e++) {
+        const a = at[e]!, b = at[(e + 1) % 3]!, c = at[(e + 2) % 3]!;
+        const ab = norm(sub(b, a));
+        const angle = Math.acos(Math.max(-1, Math.min(1, dot(ab, norm(sub(c, a))))));
+        for (let k = 0; k < 3; k++) corner[id[e]! * 3 + k]! += face[k]! * angle;
+        const key = Math.min(id[e]!, id[(e + 1) % 3]!) * count + Math.max(id[e]!, id[(e + 1) % 3]!);
+        const sum = edge.get(key);
+        if (sum) for (let k = 0; k < 3; k++) sum[k]! += face[k]!;
+        else edge.set(key, [...face]);
+        uses.set(key, (uses.get(key) ?? 0) + 1);
+        if (uses.get(key) === 1) edgeRim.set(key, norm(cross(ab, face)));
+        else edgeRim.delete(key);
+      }
+    });
+    for (const [key, rim] of edgeRim)
+      for (const v of [Math.floor(key / count), key % count]) {
+        const own = cornerRim.get(v);
+        if (own) own.push(rim);
+        else cornerRim.set(v, [rim]);
+      }
+    return { corners, count, corner, edge, edgeRim, cornerRim };
+  }
+
   /**
    * The nearest hit along a ray (unit `dir`) no further than `maxDistance`: its distance, its triangle (its input
    * number) and that triangle's unit normal as it is wound, or null.
@@ -221,6 +391,45 @@ export function bvhOf(g: Geometry): TriangleBVH {
   return keptOf(g, "bvh", () => new TriangleBVH(g), { positions: true });
 }
 
+/**
+ * Triangles as a signed distance, to walk on (`walkSurface`, `stepOnSurface`) or settle to with no field: exact at any
+ * scale, edges and all, for the cost of a search at each point asked. The mesh should be one clean skin: where solids
+ * overlap their buried faces count too (make a `solidField` of those), and beside an open sheet the side is its faces'.
+ * Further than `reach` (default the mesh's diagonal), or out past an open sheet's rim, it reads `reach` and no gradient.
+ */
+export function meshSurface(mesh: Geometry | TriangleBVH, options: { reach?: number } = {}): SignedDistance {
+  const bvh = mesh instanceof TriangleBVH ? mesh : bvhOf(mesh);
+  const size = bvh.diagonal;
+  const reach = options.reach ?? size;
+  // A distance and its gradient are asked for one after the other.
+  let last: V3 = [NaN, NaN, NaN];
+  let found: NearestPoint | null = null;
+  const at = (x: number, y: number, z: number) => {
+    if (x !== last[0] || y !== last[1] || z !== last[2]) {
+      last = [x, y, z];
+      found = bvh.nearest(last, reach);
+      if (found?.past) found = null;
+    }
+    return found;
+  };
+  const side = (h: NearestPoint, x: number, y: number, z: number) =>
+    (x - h.point[0]) * h.normal[0] + (y - h.point[1]) * h.normal[1] + (z - h.point[2]) * h.normal[2] < 0 ? -1 : 1;
+  return {
+    sample(x, y, z) {
+      const h = at(x, y, z);
+      return h ? h.distance * side(h, x, y, z) : reach;
+    },
+    gradient(x, y, z) {
+      const h = at(x, y, z);
+      if (!h) return [0, 0, 0];
+      // On the skin itself the way to it is only rounding.
+      if (h.distance <= size * 1e-6) return [...h.normal];
+      const k = side(h, x, y, z) / h.distance;
+      return [(x - h.point[0]) * k, (y - h.point[1]) * k, (z - h.point[2]) * k];
+    },
+  };
+}
+
 export interface VisibleFromOptions {
   /** Where it is seen from (a camera, say). */
   from: V3;
@@ -292,7 +501,7 @@ export interface ProjectOntoSurfaceOptions {
   /**
    * No point moves further than this (before the offset): the ray is cast only from this far out to this far in, so
    * a face further off is not seen, and the first face within it is taken. A guard for a concave corner, where a
-   * normal leaning across it sends the ray onto the other face first (a room, 2026-11-16: 99.9 % landed,
+   * normal leaning across it sends the ray onto the other face first (in a room 99.9 % landed,
    * median move 0, the largest 6 cm, at such a corner): the point then lands on its own wall when that is within
    * reach, and stays put when nothing is. The ray takes the first face from outside, not the one nearest the point,
    * since that is how a panel in front of a wall is found; this limits how far out it looks. Default none.

@@ -8,10 +8,11 @@
 // On an Editable Poly the result replaces the base's mesh; on an Edit Poly modifier the operation is
 // recorded as one more step (`ops`), which the stack replays over whatever is below it.
 //
-// Running one: a click applies it with the settings last used (Max's button); the settings button
-// beside it opens the caddy, which previews each change in the views and commits on OK.
+// Running one: a click applies it with the settings last used (Max's button), or for Extrude, Bevel, Chamfer, Inset and
+// Outline turns its drag mode on (drags.ts), as Max's do; the settings button beside it opens the caddy, which previews
+// each change in the views and commits on OK.
 import { editPoly, type PolyEditStep } from "@open-formats/three-modifiers";
-import { newId, type PolyMesh } from "@3js-studio/scene";
+import { type Change, newId, type PolyMesh } from "@3js-studio/scene";
 import { nextName } from "../organise.ts";
 import { cancelPicking } from "../picking.ts";
 import { available, canRun, levelsOf, readOperations } from "./engine.ts";
@@ -21,7 +22,7 @@ export { available, canRun, levelsOf, readOperations };
 import { reactive, ref } from "vue";
 
 import { actions, model } from "../studio.ts";
-import { endLive, type LiveEdit, startLive, updateLive } from "../liveEdit.ts";
+import { endLive, liveEdit, type LiveEdit, startLive, updateLive } from "../liveEdit.ts";
 import { pickedPoints, polyContext, polyRowContext, setPolyDrag, setPolyPicked } from "../subobjects.ts";
 import type { PolyLevel } from "./editPoly.ts";
 import { fromBytes, toBytes } from "@3js-studio/poly";
@@ -34,11 +35,13 @@ export interface OpSetting {
   default: number | string | boolean;
   /** The levels it applies at, when not all of the operation's (Extrude's Width: edges and vertices). */
   levels?: PolyLevel[];
-  /** Shown and sent only while another setting has this value (Chamfer's Open: Standard only). */
+  /** Shown and sent only while another setting has this value (Chamfer's Open: Standard only); at a level without that setting, always. */
   onlyWith?: { name: string; value: unknown };
   unit?: "length" | "degrees" | "percent";
   min?: number;
   max?: number;
+  /** How far its spinner goes for a pixel, when not as the others. */
+  step?: number;
   choices?: { id: string; label: string }[];
 }
 
@@ -53,6 +56,8 @@ export interface PolyOp {
   hint?: string;
   /** A button that starts a mode of clicks in the views (modes.ts) rather than running at once. */
   mode?: ClickModeKind | "attach";
+  /** A button that turns a drag mode on (drags.ts): a drag on a part sets the amounts. */
+  drag?: true;
 }
 
 const length = (name: string, label: string, value: number, min?: number): OpSetting => ({ name, label, kind: "number", unit: "length", default: value, min });
@@ -68,6 +73,8 @@ export const POLY_OPS: PolyOp[] = [
     op: "extrude",
     label: "Extrude",
     levels: ["vertex", "edge", "border", "polygon"],
+    drag: true,
+    hint: "Drag up or down on a part (at Vertex, Edge and Border, sideways for the width); right click or Esc to stop",
     settings: [
       { name: "type", label: "Extrusion Type", kind: "choice", levels: ["polygon"], default: "group", choices: [{ id: "group", label: "Group" }, { id: "local", label: "Local Normal" }, { id: "polygon", label: "By Polygon" }] },
       length("height", "Height", 10),
@@ -75,7 +82,7 @@ export const POLY_OPS: PolyOp[] = [
     ],
   },
   { op: "weld", label: "Weld", levels: ["vertex", "edge"], settings: [length("threshold", "Weld Threshold", 0.1, 0)] },
-  { op: "chamfer", label: "Chamfer", levels: ["vertex", "edge", "border"], settings: [{ name: "type", label: "Chamfer Type", kind: "choice", default: "quad", choices: [{ id: "quad", label: "Quad Chamfer" }, { id: "standard", label: "Standard Chamfer" }] }, length("amount", "Edge Chamfer Amount", 1, 0), segments, { name: "open", label: "Open Chamfer", kind: "boolean", default: false, onlyWith: { name: "type", value: "standard" } }] },
+  { op: "chamfer", label: "Chamfer", levels: ["vertex", "edge", "border"], drag: true, hint: "Drag up on a part; right click or Esc to stop", settings: [{ name: "type", label: "Chamfer Type", kind: "choice", levels: ["edge", "border"], default: "quad", choices: [{ id: "quad", label: "Quad Chamfer" }, { id: "standard", label: "Standard Chamfer" }] }, length("amount", "Chamfer Amount", 1, 0), segments, { name: "depth", label: "Depth", kind: "number", levels: ["vertex"], default: 0.5, min: 0, max: 0.5, step: 0.01 }, { name: "open", label: "Open Chamfer", kind: "boolean", default: false, onlyWith: { name: "type", value: "standard" } }] },
   { op: "targetWeld", label: "Target Weld", levels: ["vertex", "edge"], mode: "targetWeld", hint: "Click a vertex, then the one to weld it to (Max's Ctrl+Shift+W closes the browser window, so no key)" },
   { op: "bridge", label: "Bridge", levels: ["edge", "border", "polygon"], hint: "Two polygons, the borders of the picked edges, or two open edges (picked in order; the strip starts on the second)", settings: [segments, { name: "threshold", label: "Smooth", kind: "number", unit: "degrees", default: 45, min: 0, max: 180 }] },
   { op: "connect", label: "Connect", levels: ["vertex", "edge", "border"], settings: [
@@ -85,18 +92,20 @@ export const POLY_OPS: PolyOp[] = [
     ] },
   { op: "cap", label: "Cap", levels: ["border"] },
   { op: "autoSmooth", label: "Auto Smooth", levels: ["polygon", "element"], hint: "Smoothing groups by the angle between polygons", settings: [{ name: "threshold", label: "Threshold", kind: "number", unit: "degrees", default: 45 }] },
-  { op: "outline", label: "Outline", levels: ["polygon"], settings: [length("amount", "Outline Amount", 1)] },
+  { op: "outline", label: "Outline", levels: ["polygon"], drag: true, hint: "Drag up or down on a polygon; right click or Esc to stop", settings: [length("amount", "Outline Amount", 1)] },
   {
     op: "bevel",
     label: "Bevel",
     levels: ["polygon"],
+    drag: true,
+    hint: "Drag up or down on a polygon for the height, let go, move for the outline and click; right click or Esc to stop",
     settings: [
       { name: "type", label: "Bevel Type", kind: "choice", default: "group", choices: [{ id: "group", label: "Group" }, { id: "local", label: "Local Normal" }, { id: "polygon", label: "By Polygon" }] },
       length("height", "Height", 10),
       length("outline", "Outline", -1),
     ],
   },
-  { op: "inset", label: "Inset", levels: ["polygon"], settings: [{ name: "type", label: "Inset Type", kind: "choice", default: "group", choices: [{ id: "group", label: "Group" }, { id: "polygon", label: "By Polygon" }] }, length("amount", "Amount", 1, 0)] },
+  { op: "inset", label: "Inset", levels: ["polygon"], drag: true, hint: "Drag up on a polygon; right click or Esc to stop", settings: [{ name: "type", label: "Inset Type", kind: "choice", default: "group", choices: [{ id: "group", label: "Group" }, { id: "polygon", label: "By Polygon" }] }, length("amount", "Amount", 1, 0)] },
   { op: "flip", label: "Flip", levels: ["polygon", "element"] },
   { op: "hinge", label: "Hinge From Edge", levels: ["polygon"], settings: [{ name: "angle", label: "Angle", kind: "number", unit: "degrees", default: 30 }, segments, { name: "hinge", label: "Hinge", kind: "edge", default: -1 }] },
   { op: "delete", label: "Delete", levels: ["vertex", "edge", "border", "polygon", "element"], hint: "Delete" },
@@ -116,8 +125,13 @@ export const POLY_OPS: PolyOp[] = [
 export const lastSettings = reactive<Record<string, Record<string, unknown>>>(Object.fromEntries(POLY_OPS.filter((o) => o.settings).map((o) => [o.op, Object.fromEntries(o.settings!.map((s) => [s.name, s.default]))])));
 
 /** The settings an operation shows at a level. */
-export const settingsAt = (op: PolyOp, level: PolyLevel | null, values: Record<string, unknown> = {}) =>
-  (op.settings ?? []).filter((s) => (!s.levels || (level && s.levels.includes(level))) && (!s.onlyWith || (values[s.onlyWith.name] ?? op.settings!.find((o) => o.name === s.onlyWith!.name)?.default) === s.onlyWith.value));
+export function settingsAt(op: PolyOp, level: PolyLevel | null, values: Record<string, unknown> = {}): OpSetting[] {
+  const here = (op.settings ?? []).filter((s) => !s.levels || (level && s.levels.includes(level)));
+  return here.filter(({ onlyWith }) => {
+    const other = onlyWith && here.find((o) => o.name === onlyWith.name);
+    return !other || (values[other.name] ?? other.default) === onlyWith.value;
+  });
+}
 
 /** The operation whose caddy is open, its settings, and what the mesh was before the preview. */
 export const caddy = ref<{ op: PolyOp; settings: Record<string, unknown> } | null>(null);
@@ -169,10 +183,22 @@ function before(op?: string): Before | null {
   return r ? { object: r.object, modifier: r.modifier, steps: structuredClone(r.steps), mesh: r.mesh, level: "polygon", selection: r.mesh.polygons.map((_, k) => k), objectLevel: true } : null;
 }
 
+/** Where an operation about to run starts: an edit still live is kept first, so this starts from what it leaves. Null when it can't run. */
+function starting(op: string): Before | null {
+  const at = () => {
+    const from = before(op);
+    return from && canRun(op, from.level) ? from : null;
+  };
+  const from = at();
+  if (!from || !liveEdit.value) return from;
+  endLive(true);
+  return at();
+}
+
 /** Runs an engine operation by name on what is picked, one undo step (or inside the one open); false when it couldn't. */
 export function runOperation(op: string, label: string, settings: Record<string, unknown> = {}): boolean {
-  const from = before(op);
-  if (!from || !canRun(op, from.level)) return false;
+  const from = starting(op);
+  if (!from) return false;
   const result = compute(op, label, settings, from);
   if (!result) return false;
   model.transact(label, () => {
@@ -205,34 +231,31 @@ function sentAt(op: PolyOp, level: PolyLevel | null, all: Record<string, unknown
  */
 export interface ModeHooks {
   start(mode: ClickModeKind | "attach"): void;
+  drag(op: PolyOp): void;
   end(): void;
 }
 let modes: ModeHooks | null = null;
 export const setModeHooks = (hooks: ModeHooks) => (modes = hooks);
 
-/** Runs an operation's button on what is picked with its last settings; a mode's button starts the mode instead. */
+/** Runs an operation's button on what is picked with its last settings; a mode's button starts (or ends) the mode instead. */
 export function applyOp(op: PolyOp, event?: { ctrlKey: boolean; metaKey: boolean }): void {
   // Ctrl with Remove at Edge or Border is Max's Clean Remove.
   if (op.op === "remove" && (event?.ctrlKey || event?.metaKey)) return void runOperation("remove", "Clean Remove", { clean: true });
   if (op.mode) return modes?.start(op.mode);
+  if (op.drag) return modes?.drag(op);
   // Hinge needs its edge: the caddy, where it is picked.
   if (op.op === "hinge" && ((lastSettings.hinge?.hinge as number | undefined) ?? -1) < 0) return openCaddy(op);
   const settings = sentAt(op, polyContext()?.level ?? null, lastSettings[op.op] ?? {});
   if (runOperation(op.op, op.label, settings)) lastOp = { op, settings: { ...(lastSettings[op.op] ?? {}) } };
 }
 
-/** Opens the caddy: the operation previews in the views as its settings change, until OK, Apply or Cancel (liveEdit.ts). */
-export function openCaddy(op: PolyOp): void {
-  const start = before(op.op);
-  if (!start || !canRun(op.op, start.level) || model.inProgress) return;
-  const from = { ...start, mesh: structuredClone(start.mesh) };
-  const settings = { ...(lastSettings[op.op] ?? {}) };
-  caddy.value = { op, settings };
-  const edit: LiveEdit<Record<string, unknown>, Result> = {
+/** An operation from where it starts, as a live edit (liveEdit.ts): the caddy's and the drag modes'. */
+function liveOp(op: PolyOp, from: Before, ended: LiveEdit<Record<string, unknown>, Result>["ended"]): LiveEdit<Record<string, unknown>, Result> {
+  return {
     label: op.label,
     object: from.object,
     run: (values) => compute(op.op, op.label, sentAt(op, from.level, values), from),
-    // A setting the engine refuses shows the mesh as it was before the caddy opened.
+    // A setting the engine refuses shows the mesh as it was before it began.
     preview: (result) => (from.modifier === "base" ? { object: from.object, modifier: "base", mesh: (result ?? from).mesh } : { object: from.object, modifier: from.modifier, steps: result ? [...from.steps, result.step] : from.steps }),
     write: (result) => {
       put(from, result);
@@ -241,16 +264,65 @@ export function openCaddy(op: PolyOp): void {
     shown: (result) => {
       if (!from.objectLevel) setPolyPicked((result ?? from).level, (result ?? from).selection);
     },
-    ended: (kept) => {
-      caddy.value = null;
-      if (kept === false && !from.objectLevel) setPolyPicked(from.level, from.selection);
-      if (!kept) return;
-      // A picked edge (Hinge's) names an edge of this mesh only: it isn't kept for the next run.
-      const used = Object.fromEntries(Object.entries(settings).map(([name, value]) => [name, op.settings?.find((s) => s.name === name)?.kind === "edge" ? -1 : value]));
-      lastSettings[op.op] = used;
-      lastOp = { op, settings: { ...used } };
-    },
+    ended,
   };
+}
+
+/** What an operation was run with, for its next run and Repeat Last. */
+function remember(op: PolyOp, settings: Record<string, unknown>) {
+  // A picked edge (Hinge's) names an edge of this mesh only: it isn't kept for the next run.
+  const used = Object.fromEntries(Object.entries(settings).map(([name, value]) => [name, op.settings?.find((s) => s.name === name)?.kind === "edge" ? -1 : value]));
+  lastSettings[op.op] = used;
+  lastOp = { op, settings: { ...used } };
+}
+
+/** The paths of what an operation works on: the object's base and, for an Edit Poly, the modifiers up to its own. */
+function worksOn(from: Before): string[] {
+  const object = `object:${from.object}`;
+  if (from.modifier === "base") return [`${object}/base`];
+  const stack = model.doc.objects[from.object]?.modifiers ?? [];
+  return [`${object}/base`, `${object}/modifiers`, ...stack.slice(0, stack.indexOf(from.modifier) + 1).map((m) => `modifier:${m}`)];
+}
+/** Whether a change is to one of those, or replaces what holds one; what someone else picks on the same mesh changes nothing of it. */
+function touches(works: string[], from: Before, { path }: Change): boolean {
+  const under = (inner: string, outer: string) => inner === outer || inner.startsWith(`${outer}/`);
+  const picks = from.modifier === "base" ? `object:${from.object}/base/mesh/selection` : `modifier:${from.modifier}/params/selection`;
+  return !under(path, picks) && works.some((w) => under(path, w) || under(w, path));
+}
+
+/**
+ * Starts an operation live on `picks` for a drag (drags.ts), with the settings last used but for `amounts`. Answers the
+ * settings, to change and give to updateLive; null when it can't run. `ended` hears whether it was kept.
+ */
+export function startOpLive(op: PolyOp, picks: number[], amounts: Record<string, number>, ended?: (kept: boolean) => void): Record<string, unknown> | null {
+  const start = starting(op.op);
+  if (!start) return null;
+  const settings = { ...(lastSettings[op.op] ?? {}), ...amounts };
+  const works = worksOn(start);
+  let taken = false;
+  const overtaken = (changes: readonly Change[]) => (taken = changes.some((c) => touches(works, start, c)));
+  const edit = liveOp(op, { ...start, mesh: structuredClone(start.mesh), selection: picks }, (kept, result) => {
+    ended?.(!!kept && !!result);
+    if (kept && result) return remember(op, settings);
+    if (kept === null) return;
+    if (taken) lastNote.value = `${op.label} was taken back: someone else changed this object.`;
+    setPolyPicked(start.level, start.selection, false);
+  });
+  return startLive({ ...edit, overtaken }, settings) ? settings : null;
+}
+
+/** Opens the caddy: the operation previews in the views as its settings change, until OK, Apply or Cancel (liveEdit.ts). */
+export function openCaddy(op: PolyOp): void {
+  const start = model.inProgress ? null : starting(op.op);
+  if (!start) return;
+  const from = { ...start, mesh: structuredClone(start.mesh) };
+  const settings = { ...(lastSettings[op.op] ?? {}) };
+  caddy.value = { op, settings };
+  const edit = liveOp(op, from, (kept) => {
+    caddy.value = null;
+    if (kept === false && !from.objectLevel) setPolyPicked(from.level, from.selection);
+    if (kept) remember(op, settings);
+  });
   startLive(edit, settings);
 }
 

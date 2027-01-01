@@ -6,10 +6,13 @@
 // renderer and the tab has WebGPU; let go when another scene opens.
 import type { BoaRayRenderer } from "@boxofapps/ray-wasm";
 import { prepareBoaRay } from "@3js-studio/renderers/boa-ray";
-import { ref } from "vue";
+import { changesOnlyNotes } from "@3js-studio/scene";
+import { ref, watch } from "vue";
 
+import { programRenders } from "../program/program.ts";
 import { materialsSettled } from "../settled.ts";
 import { model, viewports } from "../studio.ts";
+import { codeMapsCompiled, heardFromRay, LATE_NOTE, SMALL, usesCodeMaps } from "./codeMapsInRay.ts";
 import { boaRayInput, productionRenderer, withVolumeFiles } from "./render.ts";
 import type { Vrscene } from "./vrscene.ts";
 import { SceneSender } from "./vrsceneEdit.ts";
@@ -19,7 +22,7 @@ export const warmState = ref<{ phase: "idle" | "waiting" | "preparing" | "ready"
 /** A render waits for the renderer being prepared: the frame window says it is preparing the renderer. */
 export const renderWaits = ref(false);
 
-/** An edit boa-ray is still taking after a moment: one that needs another kernel, compiled apart, no passes meanwhile. */
+/** An edit boa-ray is still taking after a moment: one that needs another kernel, compiled apart, the scene before it going on meanwhile. */
 export const changing = ref(false);
 let pendingEdits = 0;
 /** Follows a renderer's update: `changing` while it takes longer than half a second, for the frame window to say why it waits. */
@@ -33,9 +36,6 @@ export async function edited<T>(update: Promise<T>): Promise<T> {
     if (--pendingEdits === 0) changing.value = false;
   }
 }
-
-/** The size a kept renderer traces its passes at between renders: small, so keeping it up to date costs little. */
-const SMALL = { width: 64, height: 80 };
 
 interface Kept {
   made: BoaRayRenderer;
@@ -57,6 +57,7 @@ let updated = 0;
 /** Why a renderer may not be kept now, or "" when it may. */
 function notNow(): string {
   if (productionRenderer.value !== "boa-ray") return "the renderer isn't boa-ray";
+  if (programRenders.value) return "the local program renders";
   if (typeof navigator === "undefined" || !navigator.gpu) return "this tab has no WebGPU";
   return "";
 }
@@ -79,10 +80,12 @@ async function sync(): Promise<void> {
   }
   // A render has it: the edits go to it when it comes back. Let go for the tab being hidden or memory: not until that passes.
   if (lent || away) return;
+  if (shading) return void state(kept ? "ready" : "off", kept ? {} : { reason: SHADING });
   if (!Object.keys(model.doc.nodes).length) return letGo();
   // Its images first: a map still on its placeholder would be written without, and the renderer prepared without its maps.
   await materialsSettled(30_000);
   if (lent || away) return;
+  if (shading) return void state(kept ? "ready" : "off", kept ? {} : { reason: SHADING });
   const input = await boaRayInput(SMALL);
   if (!input.written.nodes.length) return letGo();
   if (lent) return;
@@ -90,10 +93,12 @@ async function sync(): Promise<void> {
     const written = await withVolumeFiles(input.written, kept.sender);
     const { edit, accepted } = kept.sender.edit(written);
     kept.made.guides = input.guides;
+    aheadOfCodeMaps(kept);
     if (!edit.plugins.trim() && !edit.removed.length && !edit.files.length) return void state("ready");
     // An edit that needs another kernel waits here while boa-ray compiles it apart from the views.
     state("preparing");
     await edited(kept.made.update(edit)).then(accepted);
+    if (kept) heardFromRay(kept.made.scene.problems, input.written);
     updated++;
     return void state("ready");
   }
@@ -108,6 +113,8 @@ async function sync(): Promise<void> {
   if (p.state === "ready") {
     made++;
     kept = { made: p.renderer, sender, maxDepth: input.maxDepth };
+    heardFromRay(p.renderer.scene.problems, input.written);
+    aheadOfCodeMaps(kept);
     return void state("ready", { ms: p.ms });
   }
   if (p.state === "refused" && /memory/i.test(p.reason ?? "")) return memoryShort("boa-ray ran out of memory preparing the scene");
@@ -115,10 +122,20 @@ async function sync(): Promise<void> {
   state(p.state === "refused" ? "refused" : "idle", { ms: p.ms, reason: p.reason });
 }
 
+/**
+ * What a scene's first code map needs of boa-ray, compiled as soon as the scene has one, wired or not: it takes half a minute, which
+ * a person writing the function then doesn't wait. Nothing to do where the scene draws one already; never asked of a scene without.
+ */
+function aheadOfCodeMaps(k: Kept) {
+  if (usesCodeMaps()) void k.made.prepareCodeMaps().catch(() => undefined);
+}
+
 /** One at a time, after edits have settled for a moment, so a run of edits makes one change. */
 function soon(ms = 2000) {
   window.clearTimeout(timer);
-  if (warmState.value.phase !== "preparing") state("waiting");
+  if (shading) return;
+  // With a render it is that render's until it comes back.
+  if (!lent && warmState.value.phase !== "preparing") state("waiting");
   timer = window.setTimeout(() => {
     busy = busy.then(sync).catch((error: unknown) => void state("idle", { reason: error instanceof Error ? error.message : String(error) }));
   }, ms);
@@ -126,27 +143,44 @@ function soon(ms = 2000) {
 
 /**
  * The kept renderer for a render, if there is one that fits (the same depth of bounces): brought up to the scene the render wrote,
- * at its size and to its passes. Waits for one being prepared, saying so in the frame window. Null: the render makes its own.
+ * at its size and to its passes, once its code maps are compiled (`note`: they weren't). Waits for one being prepared, saying so in
+ * the frame window. Null: the render makes its own, or is no longer `wanted`.
  */
-export async function takeWarm(written: Vrscene, size: { width: number; height: number }, passes: number, maxDepth: number, guides: boolean): Promise<{ made: BoaRayRenderer; sender: SceneSender } | null> {
+export async function takeWarm(written: Vrscene, size: { width: number; height: number }, passes: number, maxDepth: number, guides: boolean, wanted: () => boolean): Promise<{ made: BoaRayRenderer; sender: SceneSender; note: string } | null> {
   window.clearTimeout(timer);
   renderWaits.value = warmState.value.phase === "preparing";
+  // One render at a time takes it: one started as another is stopped waits for that one to let go.
+  const taken = busy.then(() => take(written, size, passes, maxDepth, guides, wanted));
+  busy = taken.then(() => undefined, () => undefined);
   try {
-    await busy;
+    return await taken;
   } finally {
     renderWaits.value = false;
   }
+}
+
+async function take(written: Vrscene, size: { width: number; height: number }, passes: number, maxDepth: number, guides: boolean, wanted: () => boolean): Promise<{ made: BoaRayRenderer; sender: SceneSender; note: string } | null> {
+  renderWaits.value = false;
   const k = kept;
-  if (!k || k.maxDepth !== maxDepth) return null;
+  if (!k || k.maxDepth !== maxDepth || !wanted()) return null;
   kept = null;
   lent = k;
   state("rendering");
   const { edit, accepted } = k.sender.edit(await withVolumeFiles(written, k.sender));
   if (edit.plugins.trim() || edit.removed.length || edit.files.length) await edited(k.made.update(edit)).then(accepted);
   k.made.guides = guides;
+  const compiled = await codeMapsCompiled(k.made, size, wanted);
+  if (compiled === "left") {
+    // Stopped: kept again as it is, still at its small size.
+    lent = null;
+    kept = k;
+    state("ready");
+    soon(500);
+    return null;
+  }
   await k.made.setResolution(size.width, size.height);
   k.made.setPasses(passes);
-  return { made: k.made, sender: k.sender };
+  return { made: k.made, sender: k.sender, note: compiled === "late" ? LATE_NOTE : "" };
 }
 
 /** A render done with the renderer it took: kept again (stopped), unless it failed. Answers whether it was the kept one. */
@@ -165,6 +199,33 @@ export function giveBack(made: BoaRayRenderer, ok: boolean): boolean {
   // Back to the small size and one pass between renders, and any edits made meanwhile.
   busy = busy.then(() => made.setResolution(SMALL.width, SMALL.height).then(() => made.setPasses(1))).catch(() => undefined);
   soon(500);
+  return true;
+}
+
+const SHADING = "ActiveShade has the GPU";
+/** boa-ray traces a view: two of it made at once take twice the memory and twice the wait. */
+let shading = false;
+/** ActiveShade begins with boa-ray: nothing is prepared beside it, and edits wait for its end; what is ready stays for a Render. */
+export function shadeBegins(): void {
+  shading = true;
+  window.clearTimeout(timer);
+  if (warmState.value.phase === "waiting") state(kept ? "ready" : "off", kept ? {} : { reason: SHADING });
+}
+export function shadeEnds(): void {
+  if (!shading) return;
+  shading = false;
+  soon();
+}
+/** The GPU has no memory left for a renderer someone waits for: the one kept, or being prepared, is let go. Whether there was one. */
+export async function makeRoom(): Promise<boolean> {
+  const preparing = !!abort;
+  abort?.abort();
+  if (preparing) await busy;
+  if (lent || (!kept && !preparing)) return false;
+  letGo();
+  state("off", { reason: "let go: the GPU's memory was needed" });
+  // Its worker has ended; the card has the memory back a moment later.
+  await new Promise((done) => setTimeout(done, 500));
   return true;
 }
 
@@ -212,6 +273,8 @@ export function startWarming(): void {
       soon(500);
     }
   });
+  // The local program renders from now on, or no longer.
+  watch(programRenders, () => soon(500));
   // The views' device refusing for memory, once three has made it.
   const watched = new WeakSet<GPUDevice>();
   const watchDevice = () => {
@@ -244,7 +307,7 @@ export function startWarming(): void {
       return soon(500);
     }
     // Notes and the time change nothing a renderer holds.
-    if (changes.length && changes.every((c) => c.path.startsWith("note:") || c.path.startsWith("scene/animation"))) return;
+    if (changesOnlyNotes(model.doc, changes) || (changes.length && changes.every((c) => c.path.startsWith("scene/animation")))) return;
     soon();
   });
   soon(500);

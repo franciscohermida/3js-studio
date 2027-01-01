@@ -129,7 +129,7 @@ export const TOOLS: ToolDef[] = [
   {
     name: "mist_run",
     description:
-      "Runs a Mist Simulator in the tab, on the page's GPU, writing its frames into the tab's project (assets/mist/<its name>/steam.####.vdb, density and the air's speed): it goes on from the checkpoint the last run left while the scene that made it holds (over: true begins again, clearing the range's frames). The Footsteps demo's box (256 × 256 × 64 cells, 40 million droplets) takes about 3 GB of the GPU and about 25 s for the air's 12 s of warm-up and the droplets' lead, then about 2 s a frame written. One run at a time. waitSeconds: answers when it ends, or after that many seconds (it goes on); without, at once, and mist_progress follows it.",
+      "Runs a Mist Simulator in the tab, on the page's GPU, writing its frames into the tab's project (assets/mist/<its name>/steam.####.vdb, density and the air's speed): it goes on from the checkpoint the last run left while the scene that made it holds (over: true begins again, clearing every frame made before). The Footsteps demo's box (256 × 256 × 64 cells, 40 million droplets) takes about 3 GB of the GPU and about 25 s for the air's 12 s of warm-up and the droplets' lead, then about 2 s a frame written. One run at a time. waitSeconds: answers when it ends, or after that many seconds (it goes on); without, at once, and mist_progress follows it.",
     inputSchema: { type: "object", properties: { object: OBJECT, over: { type: "boolean" }, waitSeconds: { type: "number", description: "Wait for the run to end, at most this long." } }, required: ["object"] },
     writes: true,
     run: async (_s, a) => {

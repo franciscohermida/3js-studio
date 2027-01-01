@@ -10,8 +10,9 @@ import type { SceneDocument, Value } from "./document.ts";
 
 export type Path = string;
 
-const TABLES = { node: "nodes", object: "objects", modifier: "modifiers", layer: "layers", material: "materials", map: "maps", note: "notes" } as const;
-export type RecordKind = keyof typeof TABLES;
+/** Each kind of record, by the name its paths start with, and the document's table that holds it. The one list: sharing reads it too. */
+export const RECORD_TABLES = { node: "nodes", object: "objects", modifier: "modifiers", layer: "layers", material: "materials", map: "maps", note: "notes" } as const;
+export type RecordKind = keyof typeof RECORD_TABLES;
 
 export interface Change {
   path: Path;
@@ -37,7 +38,7 @@ function split(doc: SceneDocument, path: Path): { parent: Record<string, unknown
   } else {
     const colon = head.indexOf(":");
     const kind = head.slice(0, colon) as RecordKind;
-    const table = TABLES[kind];
+    const table = RECORD_TABLES[kind];
     if (colon < 0 || !table) throw new Error(`Bad path: "${path}"`);
     // Materials, maps and notes came later: a document without them gets the table when one is written.
     parent = (doc[table] ??= {}) as Record<string, unknown>;
@@ -75,14 +76,29 @@ export function peek(doc: SceneDocument, path: Path): unknown {
   }
 }
 
+/** What a placement changed of one object of the scene it places. */
+const CHANGED_INSIDE = /^object:([^/]+)\/base\/changes\/[^/]+$/;
+/** The placed scene's base such a path is in. Their record is there only while it holds one, so whoever undoes the first takes no one else's away with it. */
+function changedInside(doc: SceneDocument, path: Path): { changes?: object } | null {
+  const id = CHANGED_INSIDE.exec(path)?.[1];
+  const base = id !== undefined && Object.hasOwn(doc.objects, id) ? doc.objects[id]!.base : undefined;
+  return base?.kind === "scene" ? base : null;
+}
+
 /** Sets a path, or removes it with undefined, and returns the change, ready to undo. */
 export function write(doc: SceneDocument, path: Path, value: Value | object | undefined): Change {
+  const placed = changedInside(doc, path);
+  if (placed && !placed.changes) {
+    if (value === undefined) return { path, before: undefined, after: undefined };
+    placed.changes = {};
+  }
   const { parent, key } = split(doc, path);
   const target = parent as Record<string, unknown>;
   const before = copy(target[key]);
   if (value === undefined) {
     if (Array.isArray(parent)) throw new Error(`Can't remove an array element by path: "${path}"`);
     delete target[key];
+    if (placed && !Object.keys(target).length) delete placed.changes;
   } else target[key] = copy(value);
   return { path, before, after: copy(value) };
 }
@@ -98,5 +114,5 @@ export function recordOf(path: Path): { kind: RecordKind; id: string } | null {
   const colon = head.indexOf(":");
   if (colon < 0) return null;
   const kind = head.slice(0, colon) as RecordKind;
-  return kind in TABLES ? { kind, id: head.slice(colon + 1) } : null;
+  return kind in RECORD_TABLES ? { kind, id: head.slice(colon + 1) } : null;
 }

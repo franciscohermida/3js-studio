@@ -14,6 +14,7 @@ const props = withDefaults(
     min?: number;
     max?: number;
     label: string;
+    disabled?: boolean;
   }>(),
   { step: 0.1, min: -Infinity, max: Infinity },
 );
@@ -29,6 +30,7 @@ const k = computed(() => toDisplay.value);
     :max="max * k"
     :suffix="displayUnit"
     :label="label"
+    :disabled="disabled"
     @update:model-value="emit('update:modelValue', $event / k)"
     @start="emit('start')"
     @end="emit('end')"

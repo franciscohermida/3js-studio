@@ -4,7 +4,7 @@
 import { MAX_TO_THREE, objectSpace } from "@3js-studio/cook";
 import { fromBytes } from "@3js-studio/poly";
 import * as THREE from "three";
-import { inSceneUnits, metresPerUnit, type ModifierRecord, type SceneObject, newId, objectSpec, peek, type PrimitiveParameter, type PrimitiveSpec, type SceneDocument, type Value } from "@3js-studio/scene";
+import { initialValues, inSceneUnits, metresPerUnit, type ModifierRecord, type SceneObject, newId, objectSpec, peek, type PrimitiveParameter, type PrimitiveSpec, type SceneDocument, type Value } from "@3js-studio/scene";
 import { sweepSectionSize } from "@3js-studio/script";
 import { type Modifier, modifierParameters, polyEdges } from "@open-formats/three-modifiers";
 import { computed, shallowRef } from "vue";
@@ -57,7 +57,7 @@ export function rowsOf(id: string): StackRow[] | null {
   const base = object.base;
   rows.push({
     key: "base",
-    label: object.imported?.label ?? (base.kind === "primitive" || base.kind === "light" || base.kind === "camera" || base.kind === "shape" || base.kind === "helper" ? (objectSpec(base.type)?.label ?? base.type) + (base.kind === "light" ? " Light" : base.kind === "camera" ? " Camera" : "") : base.kind === "generator" ? (generatorType(base.type)?.pkg.name ?? (builderTypes.value.has(base.type) ? `${base.type} (builder)` : `${base.type} (not loaded)`)) : base.kind === "output" ? `Output: ${base.key}` : base.kind === "scene" ? `Scene: ${base.file.replace(/\.scene\.json$/, "")}` : base.kind === "reference" ? "Reference" : base.kind === "graph" ? "Geometry Graph" : base.kind === "poly" ? "Editable Poly" : base.kind === "spline" ? (base.label ?? "Editable Spline") : "Editable Mesh"),
+    label: object.imported?.label ?? (base.kind === "primitive" || base.kind === "light" || base.kind === "camera" || base.kind === "shape" || base.kind === "helper" ? (objectSpec(base.type)?.label ?? base.type) + (base.kind === "light" ? " Light" : base.kind === "camera" ? " Camera" : "") : base.kind === "generator" ? (generatorType(base.type)?.pkg.name ?? (builderTypes.value.has(base.type) ? `${base.type} (builder)` : `${base.type} (not loaded)`)) : base.kind === "output" ? `Output: ${base.key}` : base.kind === "scene" ? "Scene" : base.kind === "reference" ? "Reference" : base.kind === "graph" ? "Geometry Graph" : base.kind === "poly" ? "Editable Poly" : base.kind === "spline" ? (base.label ?? "Editable Spline") : "Editable Mesh"),
     base: true,
     live: null,
     inBase: false,
@@ -283,20 +283,28 @@ export function updateBase(id: string, name: string, value: Value): void {
 }
 
 /** A placed scene's lengths in this scene's unit: what one of its units is in this one's. */
-const placedScale = (inner: SceneDocument) => metresPerUnit(inner) / metresPerUnit(model.doc);
+export const placedScale = (inner: SceneDocument) => metresPerUnit(inner) / metresPerUnit(model.doc);
 
 /**
  * A placed scene's exposed settings as the panel draws a base's: each key once, labelled as the scene says, ranged as
  * the setting it writes (a primitive's, a generator's, a modifier's; a seed a whole number), at the value this
- * placement gives or else the scene's own. Lengths in this scene's unit.
+ * placement gives or else the scene's own. Lengths in this scene's unit. The inputs it publishes come first, each as
+ * its own record says it is, with its sentence as the hint.
  */
-function placedSettings(file: string, values: Record<string, Value> | undefined): { spec: PrimitiveSpec; params: Record<string, Value> } | null {
+export function placedSettings(file: string, values: Record<string, Value> | undefined): { spec: PrimitiveSpec; params: Record<string, Value> } | null {
   void placedVersion.value;
   const inner = placedScenes.docOf(file);
-  if (!inner?.asset?.exposed.length) return null;
+  if (!inner?.asset) return null;
   const k = placedScale(inner);
   const parameters: PrimitiveParameter[] = [];
   const params: Record<string, Value> = {};
+  const published = inner.asset.interface;
+  const start = published ? initialValues(published) : {};
+  for (const i of published?.inputs ?? []) {
+    if (i.type === "trigger") continue;
+    parameters.push({ name: i.key, label: i.label ?? i.key, kind: i.step && Number.isInteger(i.step) ? "integer" : i.type, default: start[i.key]!, ...(i.min !== undefined && { min: i.min }), ...(i.max !== undefined && { max: i.max }), ...(i.options && { choices: i.options }), ...(i.doc && { hint: i.doc }) });
+    params[i.key] = values?.[i.key] ?? start[i.key]!;
+  }
   for (const e of inner.asset.exposed) {
     if (parameters.some((p) => p.name === e.key)) continue;
     let own: unknown;

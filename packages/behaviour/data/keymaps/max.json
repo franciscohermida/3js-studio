@@ -6,6 +6,7 @@
     { "action": "render.bake", "keys": "0" },
     { "action": "view.safeFrame", "keys": "Shift+F" },
     { "action": "pivot.affectPivotOnly", "keys": "Insert" },
+    { "action": "display.hideHelpers", "keys": "Shift+H" },
     { "action": "view.background", "keys": "Alt+B" },
     { "action": "anim.play", "keys": "/" },
     { "action": "anim.autoKey", "keys": "N" },
@@ -32,11 +33,13 @@
     },
     {
       "action": "edit.undo",
-      "keys": "Ctrl+Z"
+      "keys": "Ctrl+Z",
+      "repeat": true
     },
     {
       "action": "edit.redo",
-      "keys": "Ctrl+Y"
+      "keys": "Ctrl+Y",
+      "repeat": true
     },
     {
       "action": "edit.delete",
@@ -301,6 +304,10 @@
     {
       "action": "transform.typeIn",
       "keys": "F12"
+    },
+    {
+      "action": "selection.lock",
+      "keys": "Space"
     },
     {
       "action": "selection.lock",

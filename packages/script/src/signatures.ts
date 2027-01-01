@@ -64,7 +64,7 @@ export function apiSignatures(options: SignatureOptions = {}): string {
     out.push(`  ${line(type, params)}`);
   }
   const specs = modifierParameters as Record<string, ModifierSpec | undefined>;
-  out.push("Modifiers: node.addModifier(type, { ...settings }), by purpose.");
+  out.push("Modifiers: node.addModifier(type, { ...settings }), by purpose; node.modify(type or id, { ...settings }); node.enableModifier(type or id, false) turns one off, true on again.");
   const listed = new Set<string>();
   for (const [group, entries] of Object.entries(MODIFIER_GROUPS)) {
     const types = Object.keys(entries).filter((t) => specs[t]);

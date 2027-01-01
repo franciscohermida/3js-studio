@@ -11,6 +11,7 @@ import { Settings2 } from "@lucide/vue";
 import { computed, ref } from "vue";
 
 import { copiedSet, copyNamedSet, namedSets, pasteNamedSet } from "../lib/namedSets.ts";
+import { dragAmounts, opDrag } from "../lib/poly/drags.ts";
 import { clickMode, placeSlicePlane, sliceNow } from "../lib/poly/modes.ts";
 import { affectRegion } from "@3js-studio/poly";
 import { paintMode, paintSettings, setSoftLocked, shadedFaces, softEditStage, softLocked } from "../lib/poly/softEdit.ts";
@@ -68,7 +69,7 @@ function enter(id: (typeof POLY_LEVEL_LIST)[number]["id"], event: MouseEvent) {
 /** Edit Geometry: at a level when the engine runs it there; with no level, only what Max runs on the whole object. */
 const geometryReady = (op: string) => (level.value ? canRun(op, level.value) : OBJECT_LEVEL_OPS.has(op) && canRun(op, "polygon"));
 /** A mode's button stays pressed while its mode is on. */
-const modeOn = (op: PolyOp) => !!op.mode && op.mode !== "attach" && clickMode.value?.kind === op.mode;
+const modeOn = (op: PolyOp) => (op.drag ? opDrag.value?.op.op === op.op : !!op.mode && op.mode !== "attach" && clickMode.value?.kind === op.mode);
 const key = (op: PolyOp) => chordFor(keymap, `poly.${op.op}`);
 const opTitle = (op: PolyOp) => {
   const k = key(op);
@@ -231,7 +232,7 @@ const setToCopy = ref("");
           <button
             type="button"
             class="min-w-0 flex-1 truncate border border-rule bg-raised px-1.5 hover:bg-hover disabled:text-faint disabled:hover:bg-raised"
-            :class="[op.settings ? 'rounded-l-[3px]' : 'rounded-[3px]', modeOn(op) ? 'border-sodium bg-sodium/90 text-sunken hover:bg-sodium' : '']" :aria-pressed="op.mode ? modeOn(op) : undefined"
+            :class="[op.settings ? 'rounded-l-[3px]' : 'rounded-[3px]', modeOn(op) ? 'border-sodium bg-sodium/90 text-sunken hover:bg-sodium' : '']" :aria-pressed="op.mode || op.drag ? modeOn(op) : undefined"
             :disabled="!canRun(op.op, level)"
             :title="opTitle(op)"
             @click="applyOp(op, $event)"
@@ -250,6 +251,9 @@ const setToCopy = ref("");
           </button>
         </div>
       </div>
+      <dl v-if="dragAmounts.length" class="mt-1.5 grid grid-cols-[minmax(0,1fr)_auto] gap-x-2 text-muted" title="The drag's amounts; the settings button opens on them">
+        <template v-for="a in dragAmounts" :key="a.name"><dt class="truncate">{{ a.label }}</dt><dd class="text-ink tabular-nums">{{ a.value }}</dd></template>
+      </dl>
       <div v-if="level === 'edge'" class="mt-1.5 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1">
         <button type="button" class="h-6 rounded-[3px] border border-rule bg-raised px-1.5 hover:bg-hover disabled:text-faint disabled:hover:bg-raised" :disabled="!pickedPoints.size" title="A spline object along the picked edges (Max's Create Shape From Selection): one spline per chain, loops closed" @click="edgeShape">Create Shape</button>
         <label class="flex items-center gap-1 text-muted" title="Max's Smooth knots; off, Linear. On uneven edges (a Boolean's seam) Smooth overshoots into small loops: keep it Linear and add Normalize Spline before a Sweep"><input v-model="shapeSmooth" type="checkbox" class="size-3 accent-sodium" />Smooth</label>
@@ -275,7 +279,7 @@ const setToCopy = ref("");
           <button
             type="button"
             class="min-w-0 flex-1 truncate border border-rule bg-raised px-1.5 hover:bg-hover disabled:text-faint disabled:hover:bg-raised"
-            :class="[op.settings ? 'rounded-l-[3px]' : 'rounded-[3px]', modeOn(op) ? 'border-sodium bg-sodium/90 text-sunken hover:bg-sodium' : '']" :aria-pressed="op.mode ? modeOn(op) : undefined"
+            :class="[op.settings ? 'rounded-l-[3px]' : 'rounded-[3px]', modeOn(op) ? 'border-sodium bg-sodium/90 text-sunken hover:bg-sodium' : '']" :aria-pressed="op.mode || op.drag ? modeOn(op) : undefined"
             :disabled="!geometryReady(op.op)"
             :title="opTitle(op)"
             @click="applyOp(op, $event)"

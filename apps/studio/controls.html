@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <title>A scene's controls, driven by a game · 3js Studio</title>
+    <meta name="robots" content="noindex" />
+    <style>
+      :root { color-scheme: dark; font: 13px/1.45 system-ui, sans-serif; color: #e9e4da; --line: #ffffff1f; --accent: #ffb566; }
+      html, body { margin: 0; height: 100%; background: #15161a; overflow: hidden; }
+      canvas { display: block; }
+      #panels { position: fixed; inset: auto 0 0 0; display: flex; gap: 10px; padding: 12px; align-items: flex-end; justify-content: center; pointer-events: none; }
+      #panels:has(> :only-child) { inset: 0 0 0 auto; align-items: center; padding: 20px; }
+      #panels:has(> .folded:only-child) { align-items: flex-start; }
+      .panel { pointer-events: auto; width: 292px; box-sizing: border-box; background: #1b1c21e0; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; }
+      .panel h2 { margin: 0; font-size: 13px; font-weight: 600; }
+      .panel h2 button { font: inherit; width: 100%; padding: 0; border: 0; background: none; text-align: left; }
+      .panel h2 button::before { content: "▾"; display: inline-block; width: 16px; color: #b9b3a7; }
+      .folded h2 button::before { content: "▸"; }
+      .panel.folded { width: auto; padding: 5px 12px; }
+      .folded > :not(h2) { display: none; }
+      .row { display: flex; align-items: center; gap: 8px; }
+      .events { flex-wrap: wrap; }
+      .row > label { flex: 0 0 92px; color: #b9b3a7; }
+      .row input[type="range"] { flex: 1; min-width: 0; accent-color: var(--accent); }
+      .row output { flex: 0 0 48px; text-align: right; font-variant-numeric: tabular-nums; }
+      .states { display: flex; gap: 4px; flex-wrap: wrap; }
+      .state { padding: 1px 8px; border-radius: 99px; border: 1px solid var(--line); color: #8f8a80; }
+      .state.now { color: #17130c; background: var(--accent); border-color: var(--accent); }
+      .state.now.moving { background: none; color: var(--accent); }
+      button, select { font: inherit; color: inherit; background: #ffffff12; border: 1px solid var(--line); border-radius: 5px; padding: 3px 9px; cursor: pointer; }
+      button:hover { background: #ffffff22; }
+      button.lit, button[aria-pressed="true"] { background: var(--accent); color: #17130c; }
+      button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      kbd { font: inherit; opacity: 0.6; margin-left: 5px; }
+      #log { position: fixed; left: 16px; top: 14px; margin: 0; font: 12px/1.6 ui-monospace, monospace; color: #cfc8ba; white-space: pre; pointer-events: none; }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <pre id="log"></pre>
+    <div id="panels"></div>
+    <script type="module" src="/src/controls-lab/main.ts"></script>
+  </body>
+</html>

@@ -4,14 +4,14 @@
 // Border or an Element is picked whole), region selection at a level, what each level draws
 // (vertices as dots, the picked parts in red, soft selection's colours), and the vertices a pick
 // moves. subobjects.ts routes clicks and the gizmo to it.
-import type { Id, PolyMesh } from "@3js-studio/scene";
+import { type Id, marksOf, meshSum, type PolyMesh, type SurfaceMarks } from "@3js-studio/scene";
 import { LAYER, makeDots, type RegionSelect, type ToolHit } from "@3js-studio/viewport";
 import * as THREE from "three";
 
-import { polyEdges } from "@open-formats/three-modifiers";
+import { editPoly, ModifierStack, polyEdges } from "@open-formats/three-modifiers";
 
 import { actions, model, sceneView, selected } from "../studio.ts";
-import { borderOf, convertSelection, elementOf, fromBytes, type PolyLevel, topology, type Topology, wholeOf } from "@3js-studio/poly";
+import { borderOf, convertSelection, elementOf, fromBytes, type PolyLevel, toBytes, topology, type Topology, wholeOf } from "@3js-studio/poly";
 
 export type { PolyLevel };
 
@@ -274,6 +274,36 @@ export function overlayFor(mesh: PolyMesh, level: PolyLevel, picked: Set<number>
     o.renderOrder = 155;
   }
   return out;
+}
+
+/**
+ * The exact surfaces a mesh's polygons lie on once its vertices are at `positions`: the engine's Move from where they were,
+ * which drops the marks that are no longer true and takes a flat face moved whole to its new plane. Undefined when it had none.
+ */
+export function marksAfterMove(before: PolyMesh, positions: number[]): SurfaceMarks | undefined {
+  if (!marksOf(before)) return undefined;
+  const selection: number[] = [];
+  const offsets: number[] = [];
+  for (let i = 0; i < positions.length / 3; i++) {
+    const d = [0, 1, 2].map((k) => positions[3 * i + k]! - before.positions[3 * i + k]!);
+    if (d.some((x) => x !== 0)) (selection.push(i), offsets.push(...d));
+  }
+  const after = fromBytes(editPoly(toBytes(before), JSON.stringify({ op: "move", level: "vertex", selection, offsets })).mesh).surfaces;
+  return after && { ...after, of: meshSum({ positions, polygons: before.polygons }) };
+}
+
+/** The exact surfaces of a mesh (its bytes) placed by `matrix`, for `placed`, that same mesh with its points already there. */
+export function marksPlaced(bytes: Uint8Array, matrix: THREE.Matrix4, placed: PolyMesh): SurfaceMarks | undefined {
+  const e = matrix.elements;
+  const row = (k: number): [number, number, number] => [e[k]!, e[k + 1]!, e[k + 2]!];
+  const stack = ModifierStack.fromMesh(bytes);
+  try {
+    stack.push({ type: "xform", matrix: [row(0), row(4), row(8), row(12)] });
+    const marks = fromBytes(stack.toBytes()).surfaces;
+    return marks && { ...marks, of: meshSum(placed) };
+  } finally {
+    stack.dispose();
+  }
 }
 
 /** Convert To Editable Poly: each selected object's whole stack, collapsed into a mesh the document keeps. One undo step. */

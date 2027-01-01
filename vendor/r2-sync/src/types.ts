@@ -41,8 +41,9 @@ export interface PlanEntry {
   /**
    * Why this entry landed where it did. `size` means the two sides were only compared by length —
    * the answer before content comparison existed, and still the answer when an ETag is unusable.
+   * `deleted` means the bucket no longer has a file this machine synced and hasn't touched since.
    */
-  reason?: "size" | "content" | "mine" | "theirs" | "diverged";
+  reason?: "size" | "content" | "mine" | "theirs" | "deleted" | "diverged";
 }
 
 export interface SyncPlan {
@@ -61,6 +62,7 @@ export interface SyncPlan {
   /**
    * Destination changed since the baseline while the source did not — somebody else's work.
    * Never transferred: pushing these is exactly the silent overwrite the baseline exists to stop.
+   * On a push, `localPath` is set when an old copy is here, and not when the file is only missing.
    * Always empty without a baseline.
    */
   behind: PlanEntry[];

@@ -75,7 +75,8 @@ export const trackPath = (track: string): Path => `scene/animation/tracks/${trac
 
 const isRotation = (path: Path) => path.endsWith("/rotation");
 
-function slerp(a: number[], b: number[], x: number): number[] {
+/** One turn on the way to another, by the shorter way round. */
+export function slerp(a: number[], b: number[], x: number): number[] {
   let dot = a[0]! * b[0]! + a[1]! * b[1]! + a[2]! * b[2]! + a[3]! * b[3]!;
   const sign = dot < 0 ? -1 : 1;
   dot *= sign;

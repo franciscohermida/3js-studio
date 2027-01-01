@@ -5,6 +5,7 @@
 import { computed, ref, watch } from "vue";
 
 import { currentTime } from "../lib/animation.ts";
+import { diskKey } from "../lib/project/disk.ts";
 import { browseFile } from "../lib/project/fileDialog.ts";
 import { type FileStatus, fileStatus } from "../lib/project/resolver.ts";
 import { FILE_KINDS, type FileKind } from "../lib/project/sequences.ts";
@@ -20,7 +21,7 @@ const frame = computed(() => Math.floor(currentTime.value));
 
 // Looked up as the path, the project or (for a file outside, a sequence's frame read by its header) the frame changes.
 watch(
-  [() => props.value, () => tabProject.value?.root, () => (props.value.includes("#") && !/^[A-Za-z]:|^\//.test(props.value) ? 0 : frame.value)],
+  [() => props.value, () => `${tabProject.value?.root}|${diskKey()}`, () => (props.value.includes("#") && !/^[A-Za-z]:|^\//.test(props.value) ? 0 : frame.value)],
   async ([value]) => {
     const mine = ++asked;
     if (!value.trim()) {
@@ -42,6 +43,7 @@ const line = computed(() => {
   if (!s) return checking.value ? { text: "Looking for it…", tone: "faint" } : null;
   if (s.problem) return { text: s.problem[0]!.toUpperCase() + s.problem.slice(1), tone: "danger" };
   const frames = s.frames ? `, frames ${s.frames.first}–${s.frames.last} (${s.frames.count}${s.frames.missing ? `, ${s.frames.missing} missing` : ""})` : "";
+  if (s.where === "disk") return { text: `${s.path}${frames}`, tone: "muted" };
   if (s.where === "embedded") return s.found ? { text: "Held in the scene.", tone: "muted" } : { text: "Missing: the scene no longer holds it.", tone: "danger" };
   if (s.where === "project") return s.found ? { text: `In the project${frames}.`, tone: "muted" } : { text: "Missing: there is no such file in the project.", tone: "danger" };
   if (s.found === false) return { text: "Missing: there is no such file at that full path.", tone: "danger" };

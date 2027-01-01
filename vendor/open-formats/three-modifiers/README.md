@@ -15,6 +15,8 @@ await loadModifiers(); // once, before anything below
 | --- | --- |
 | The modifier stack (`applyModifiers`, `ModifierStack`), Max's primitives and splines, Editable Poly editing | `src/index.ts`, `src/types.ts` |
 | Functions for builders: `conform`, `ConformTarget`, `skinWrap`, `simplify`, `framesAlongPath`, `arrayAlongPath`, frames and face selections | `src/index.ts` |
+| How good a mesh is: `meshQuality(mesh, original?)`, `ModifierStack.quality()` (quads and triangles, irregular vertices, the worst quads, open edges, loops; against an original, the sharp edges kept and the distance), each with where the worst are | `src/quality.ts` |
+| Which exact surface a face lies on, a plane, cylinder, cone, sphere or torus by its size and place, where the engine made it (primitives, Extrude, Bevel, Lathe) and kept through Booleans and other modifiers; none on a mesh read from triangles: `ModifierStack.surfaces()` | `src/quality.ts` |
 | Settings as data, no wasm and no three.js: `@open-formats/three-modifiers/parameters` (`modifierParameters`, `primitiveParameters`, `shapeParameters`) | `src/parameters.ts` |
 | **Kernels for the other packages**: `fieldKernels()` for `@open-formats/geo` (`useKernels`), `simplifyArrays`, `shadingKernels()` for `@open-formats/shading` (`useShadingKernels`) | `src/index.ts`; packages/geo/README.md, "Faster kernels in Rust" |
 

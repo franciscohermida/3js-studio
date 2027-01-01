@@ -19,8 +19,10 @@ import { computed, ref, watch } from "vue";
 import { deleteNodes, model, sceneView, viewports, world } from "../studio.ts";
 import { line } from "../levels/index.ts";
 import { addOverlay, attachSubObjectGizmo, drawGizmo, pickedPoints, polyContext, polyRowContext, setGizmoOverride, setPolyPicked } from "../subobjects.ts";
-import { pickingTarget, pickPrompt } from "../picking.ts";
-import { pickAt, vertexAt } from "./editPoly.ts";
+import { endDragMode } from "../dragMode.ts";
+import { cancelPicking, pickingTarget, pickPrompt } from "../picking.ts";
+import { toggleOpDrag } from "./drags.ts";
+import { marksPlaced, pickAt, vertexAt } from "./editPoly.ts";
 import { fromBytes, ring, toBytes } from "@3js-studio/poly";
 import { caddy, canRun, preview, runOperation, setModeHooks } from "./ops.ts";
 import { surfaceAt } from "./softEdit.ts";
@@ -65,6 +67,7 @@ function contextFor(kind: ClickModeKind) {
 export function toggleClickMode(kind: ClickModeKind): void {
   if (clickMode.value?.kind === kind) return void endClickMode(false);
   if (!modeReady(kind)) return;
+  endDragMode();
   clickMode.value = { kind, points: [] };
   if (kind === "slicePlane") placeSlicePlane();
 }
@@ -208,7 +211,18 @@ export function registerModes(): void {
     if (m && m.kind !== "slicePlane") v.pushTool(modeTool);
     else v.removeTool(modeTool);
   });
-  setModeHooks({ start: (mode) => (mode === "attach" ? startAttach() : toggleClickMode(mode)), end: () => endClickMode(true) });
+  setModeHooks({
+    start: (mode) => (mode === "attach" ? startAttach() : toggleClickMode(mode)),
+    drag(op) {
+      endClickMode();
+      cancelPicking();
+      toggleOpDrag(op);
+    },
+    end() {
+      endClickMode(true);
+      endDragMode();
+    },
+  });
   world.add(slicePlane);
   setGizmoOverride(() => (clickMode.value?.kind === "slicePlane" ? slicePlane : null));
   addOverlay(() => {
@@ -272,6 +286,7 @@ export function sliceNow(): void {
 export function startAttach(): void {
   const c = polyContext();
   if (!c || !canRun("attach", c.level)) return;
+  endDragMode();
   pickPrompt.value = "Attach: click the object to attach (right click or Esc to stop)";
   pickingTarget.value = (id) => {
     pickingTarget.value = null;
@@ -282,12 +297,15 @@ export function startAttach(): void {
     const theirs = id ? sceneView.groupOf(id)?.children[0] : undefined;
     if (!id || !node || !object || !stack || !theirs || node.id === c.node) return;
     theirs.updateMatrixWorld(true);
-    const mesh = fromBytes(stack.toBytes());
+    const bytes = stack.toBytes();
+    const mesh = fromBytes(bytes);
     const into = c.space.clone().invert().multiply(theirs.matrixWorld);
     const p = new THREE.Vector3();
     for (let i = 0; i < mesh.positions.length / 3; i++) p.fromArray(mesh.positions, 3 * i).applyMatrix4(into).toArray(mesh.positions, 3 * i);
     // A mirrored placement turns the polygons inside out: wind them back.
     if (into.determinant() < 0) mesh.polygons = mesh.polygons.map((poly) => [...poly].reverse());
+    // An Edit Poly keeps these bytes in its step, in the document, where a studio whose engine can't read marks may open them.
+    mesh.surfaces = c.modifier === "base" && mesh.surfaces ? marksPlaced(bytes, into, mesh) : undefined;
     model.transact("Attach", () => {
       if (!runOperation("attach", "Attach", { mesh: base64(toBytes(mesh)) })) throw new Error("Attach was refused");
       deleteNodes([id]);

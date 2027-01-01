@@ -1,19 +1,102 @@
 // Walking a surface: curves grown a step at a time over a field's surface rather than routed over a mesh's points,
 // heading on from the way they were going, turning a little each step, forking now and then: capillaries that don't
 // look as perfect as a straight 90° grid. `fanSeeds` makes a fan of twigs from a tendril's end, `walkSurface` walks the
-// twigs. The output names follow Houdini's.
+// twigs, `stepOnSurface` is one step alone, for growth that keeps its own order. The output names follow Houdini's.
 
-import { type SparseField, settle } from "./field.ts";
+import { type SignedDistance, settle } from "./field.ts";
 import { Geometry, volumeOf } from "./geometry.ts";
 import { Rebuild } from "./rebuild.ts";
 import { hash } from "./random.ts";
-import { type V3, cross, dot, norm, sub } from "./vec.ts";
+import { type V3, add, cross, dot, norm, sub } from "./vec.ts";
 
 /** `v` turned by `angle` (radians) about the unit axis `a` (Rodrigues), normalised. */
 export function turnAbout(v: V3, a: V3, angle: number): V3 {
   const c = Math.cos(angle), sn = Math.sin(angle), d = dot(a, v) * (1 - c);
   const x = cross(a, v);
   return norm([v[0] * c + x[0] * sn + a[0] * d, v[1] * c + x[1] * sn + a[1] * d, v[2] * c + x[2] * sn + a[2] * d]);
+}
+
+/** `d` laid flat on a surface of normal `u` (its part along `u` taken out), unit length. */
+const laid = (d: V3, u: V3): V3 => norm(sub(d, [u[0] * dot(d, u), u[1] * dot(d, u), u[2] * dot(d, u)]));
+
+/** The heading `d`, unit and flat on the normal `u`, with `pull` added and laid flat again; `d` where that leaves nothing. */
+const pulled = (d: V3, u: V3, pull: V3): V3 => {
+  const p = laid(add(d, pull), u);
+  return dot(p, p) > 0.5 ? p : d;
+};
+
+/** `d`, flat on the normal `from`, turned with the surface as its normal goes to `to`: over an edge, up out of a corner. */
+function carried(d: V3, from: V3, to: V3): V3 {
+  const c = 1 + dot(from, to);
+  // A normal turned right round says nothing of the way it went.
+  if (c < 1e-6) return laid(d, to);
+  const k = dot(d, to) / c;
+  return laid([d[0] - (from[0] + to[0]) * k, d[1] - (from[1] + to[1]) * k, d[2] - (from[2] + to[2]) * k], to);
+}
+
+/**
+ * `p` settled at `height`, and the surface's normal there. In a corner two faces are equally near, and asking again there
+ * may name the one just left: the normal is then that of the face the point was moved out from.
+ */
+function landed(surface: SignedDistance, p: V3, height: number, steps: number, tolerance?: number): { at: V3; normal: V3 } {
+  let out: V3 | undefined;
+  const watched: SignedDistance = {
+    voxel: surface.voxel,
+    sample: (x, y, z) => surface.sample(x, y, z),
+    gradient: (x, y, z) => (out = surface.gradient(x, y, z)),
+  };
+  const at = settle(watched, p, height, steps, tolerance);
+  const normal = surface.gradient(at[0], at[1], at[2]);
+  return { at, normal: out && dot(out, normal) < 0.5 ? out : normal };
+}
+
+export interface StepOnSurfaceOptions {
+  /** How far off the surface the step is laid. */
+  height: number;
+  /** How far it goes, before it is laid. */
+  step: number;
+  /** Added to the heading before it is laid on the surface: up for a climber, down for what hangs. */
+  pull?: V3;
+  /**
+   * The normal the last step gave: pass it on with its `at` and `heading`. It saves asking again, and in a sharp corner,
+   * where two faces are equally near, it says which one the walk is on. Default the surface's there.
+   */
+  normal?: V3;
+  /** Settling steps onto the surface. Default 4. */
+  settleSteps?: number;
+  /** Settled within this of `height` is near enough. Default a fiftieth of the surface's voxel, or 1e-6 without one. */
+  tolerance?: number;
+}
+
+export interface SurfaceStep {
+  at: V3;
+  /** The surface's normal there. */
+  normal: V3;
+  /** The way on, unit length and flat on the surface, turned with it over an edge or into a corner. */
+  heading: V3;
+  /** How far from `height` it ended: more than a little is an edge of what is known, with nothing to go on over. */
+  off: number;
+  /**
+   * There is no surface here: the step went out past an open sheet's rim (`meshSurface`) or out of a field's reach. It
+   * is then the straight step, not settled, with the normal and heading it left on, to let go and hang from.
+   */
+  ended: boolean;
+}
+
+/**
+ * One step over a surface: `heading` (any length) laid flat on it, `step` taken, and the point settled at `height`. Nothing
+ * is kept between steps, so many tips can grow by turns, fork, slow or stop by a rule of the caller's own, and a step
+ * can be taken again shorter where the two normals differ too much.
+ */
+export function stepOnSurface(surface: SignedDistance, at: V3, heading: V3, options: StepOnSurfaceOptions): SurfaceStep {
+  const { height, step, pull } = options;
+  const u = options.normal ?? surface.gradient(at[0], at[1], at[2]);
+  let d = laid(heading, u);
+  if (pull) d = pulled(d, u, pull);
+  const { at: to, normal } = landed(surface, [at[0] + d[0] * step, at[1] + d[1] * step, at[2] + d[2] * step], height, options.settleSteps ?? 4, options.tolerance);
+  const off = Math.abs(surface.sample(to[0], to[1], to[2]) - height);
+  const ended = !(dot(normal, normal) > 0);
+  return ended ? { at: to, normal: u, heading: d, off, ended } : { at: to, normal, heading: carried(d, u, normal), off, ended };
 }
 
 const smoothstep = (a: number, b: number, x: number) => {
@@ -108,15 +191,26 @@ export function fanSeeds(seeds: Geometry, options: FanSeedsOptions = {}): Geomet
 
 export interface WalkSurfaceOptions {
   /** The volume walked on (`volumeOf`), or the field itself. Default the surface's `field` volume. */
-  volume?: string | SparseField;
+  volume?: string | SignedDistance;
   /** How far off the field's zero the walk is laid. Default 0.0006 (just off the world's triangles). */
   height?: number;
   /** The step, in metres. Default 0.008. */
   step?: number;
-  /** A walk stops where the field is further than this from `height` (off the edge of what was read). Default 0.01. */
+  /**
+   * A walk stops where the field is further than this from `height` (off the edge of what was read). A field clipped
+   * short of where a walk goes reads as a skin that ends there, and the walk may turn back: clip it wider. Default 0.01.
+   */
   edge?: number;
   /** Each step turns by up to half this, by chance, about the surface's normal. Default 0.4. */
   turn?: number;
+  /** Added to the heading at each step before it is laid on the surface: up for a climber, down for what hangs. Default none. */
+  pull?: V3;
+  /**
+   * The heading turned with the surface over an edge or into a corner, as `stepOnSurface` does. Without it the heading is
+   * laid flat on the new face, which over a sharp edge turns a slanted walk along the edge and stops one that meets it
+   * straight. Default false, as walks were made before it was here.
+   */
+  carry?: boolean;
   /** The chance a step forks, between a quarter and 85% of the way along. Default 0.06. */
   forkChance?: number;
   /** Forks of forks to this depth. Default 3. */
@@ -141,6 +235,8 @@ export interface WalkSurfaceOptions {
   maxWalks?: number;
   /** Settling steps onto the surface each step. Default 4. */
   settleSteps?: number;
+  /** Settled within this of `height` is near enough. Default a fiftieth of the surface's voxel, or 1e-6 without one. */
+  tolerance?: number;
   seed?: number;
 }
 
@@ -153,10 +249,10 @@ export interface WalkSurfaceOptions {
  * `normal` (the surface's), `radius`, `age` (the start's plus the distance walked), `curveu` (0 to 1 along it) and
  * `walkDistance` (from the first start, through forks); its primitive attributes are `depth`, `fan`, `key`,
  * `curvenum` (its number among the walks, left-out ones counted), `curvelength`, `walkEnd` (the `walkDistance` at its
- * end) and `endDirection` (the heading it ended on). Detail attributes are kept. `key` is an `i32`, wrapping past 2³¹,
+ * end), `endDirection` (the heading it ended on) and `ended` (why: `length`, `edge` or `age`). Detail attributes are kept. `key` is an `i32`, wrapping past 2³¹,
  * which leaves every hash drawn from it the same (`hash` takes its numbers modulo 2³²).
  */
-export function walkSurface(starts: Geometry, surface: Geometry | SparseField, options: WalkSurfaceOptions = {}): Geometry {
+export function walkSurface(starts: Geometry, surface: Geometry | SignedDistance, options: WalkSurfaceOptions = {}): Geometry {
   const field =
     typeof options.volume === "object"
       ? options.volume
@@ -168,6 +264,8 @@ export function walkSurface(starts: Geometry, surface: Geometry | SparseField, o
   const STEP = options.step ?? 0.008;
   const edge = options.edge ?? 0.01;
   const turn = options.turn ?? 0.4;
+  const pull = options.pull;
+  const carry = options.carry ?? false;
   const forkChance = options.forkChance ?? 0.06;
   const maxDepth = options.maxDepth ?? 3;
   const [fa0, fa1] = options.forkAngle ?? [0.35, 0.8];
@@ -182,7 +280,7 @@ export function walkSurface(starts: Geometry, surface: Geometry | SparseField, o
   const maxWalks = options.maxWalks ?? 3000;
   const settleSteps = options.settleSteps ?? 4;
   const seed = Math.round(options.seed ?? 1);
-  const onto = (q: V3) => settle(field, q, H, settleSteps);
+  const onto = (q: V3) => settle(field, q, H, settleSteps, options.tolerance);
   const up = (q: V3): V3 => field.gradient(q[0], q[1], q[2]);
 
   const P = starts.get("point", "position");
@@ -209,7 +307,7 @@ export function walkSurface(starts: Geometry, surface: Geometry | SparseField, o
     });
 
   const rb = new Rebuild(starts);
-  const walks: { pts: V3[]; ups: V3[]; rs: number[]; ages: number[]; along: number[]; tw: Walk; no: number; end: V3 }[] = [];
+  const walks: { pts: V3[]; ups: V3[]; rs: number[]; ages: number[]; along: number[]; tw: Walk; no: number; end: V3; ended: string }[] = [];
   let no = 0;
   // A queue, first in first out: a fork walks after every walk queued before it.
   for (let head = 0; head < queue.length && no < maxWalks; head++) {
@@ -218,12 +316,21 @@ export function walkSurface(starts: Geometry, surface: Geometry | SparseField, o
     const pts: V3[] = [], ups: V3[] = [], rs: number[] = [], ages: number[] = [];
     const steps = Math.max(2, Math.round(tw.len / STEP));
     let at: V3 = onto(tw.at), d = tw.dir;
+    // With `carry`, the normal walked on and the one landed on.
+    let was: V3 | undefined, now: V3 | undefined;
+    let ended = "length";
     for (let i = 0; i <= steps; i++) {
       const age = tw.age + i * STEP;
-      if (age > F) break;
-      if (Math.abs(field.sample(at[0], at[1], at[2]) - H) > edge) break;
-      const u = up(at);
-      d = norm(sub(d, [u[0] * dot(d, u), u[1] * dot(d, u), u[2] * dot(d, u)]));
+      if (age > F) {
+        ended = "age";
+        break;
+      }
+      if (Math.abs(field.sample(at[0], at[1], at[2]) - H) > edge) {
+        ended = "edge";
+        break;
+      }
+      const u = now ?? up(at);
+      d = was ? carried(d, was, u) : laid(d, u);
       pts.push(at);
       ups.push(u);
       rs.push(Math.max(minRadius, tw.r * (1 - taper * (i / steps)) * atFront(age)));
@@ -244,10 +351,15 @@ export function walkSurface(starts: Geometry, surface: Geometry | SparseField, o
         });
       }
       d = turnAbout(d, u, (hash(tw.key * 31 + i, seed + 239) - 0.5) * turn);
-      at = onto([at[0] + d[0] * STEP, at[1] + d[1] * STEP, at[2] + d[2] * STEP]);
+      if (pull) d = pulled(d, u, pull);
+      const to: V3 = [at[0] + d[0] * STEP, at[1] + d[1] * STEP, at[2] + d[2] * STEP];
+      if (carry) {
+        was = u;
+        ({ at, normal: now } = landed(field, to, H, settleSteps, options.tolerance));
+      } else at = onto(to);
     }
     if (pts.length < minPoints) continue;
-    walks.push({ pts, ups, rs, ages, along: pts.map((_, i) => tw.s0 + i * STEP), tw, no: no - 1, end: d });
+    walks.push({ pts, ups, rs, ages, along: pts.map((_, i) => tw.s0 + i * STEP), tw, no: no - 1, end: d, ended });
   }
 
   for (const w of walks) {
@@ -272,6 +384,7 @@ export function walkSurface(starts: Geometry, surface: Geometry | SparseField, o
   const clen = out.add("primitive", "curvelength");
   const wend = out.add("primitive", "walkEnd");
   const edir = out.add("primitive", "endDirection", { meaning: "vector", size: 3 });
+  out.add("primitive", "ended", { storage: "string" });
   let p = 0;
   walks.forEach((w, q) => {
     const n = w.pts.length;
@@ -290,13 +403,14 @@ export function walkSurface(starts: Geometry, surface: Geometry | SparseField, o
     clen.data[q] = (n - 1) * STEP;
     wend.data[q] = w.along[n - 1]!;
     edir.data.set(w.end, q * 3);
+    out.setString("primitive", "ended", q, w.ended);
   });
   return out;
 }
 
 export interface TwigBulbsOptions {
   /** The volume walked on (`volumeOf`), or the field itself. Default the surface's `field` volume. */
-  volume?: string | SparseField;
+  volume?: string | SignedDistance;
   /** A curve's chance of a bulb. Default 0.65. */
   chance?: number;
   /** A bulb's radius: from, to, by chance, times `scale`. Default [0.003, 0.007]. */
@@ -311,15 +425,13 @@ export interface TwigBulbsOptions {
 }
 
 /**
- * A bulb on twigs' tips:
-
- * a curve, by chance (by its primitive `key`), drawn on three points along its `endDirection`, each a bulb's radius
+ * A bulb on twigs' tips: a curve, by chance (by its primitive `key`), drawn on three points along its `endDirection`, each a bulb's radius
  * × 0.6 further and laid on the surface, at the tip's radius, its last point at 0.3 of it, so the bulb is the twig
  * swelling and rounding off. Writes primitive attributes for `beadCurves`: `bulb` (how much wider the bulb's bead is,
  * 0 for none; it sits 2.5 steps from the end) and `beadPoints` (the points before the tip, whose length the beads by
  * chance are spread over). The new points copy the tip's attributes, `walkDistance` going on a step each.
  */
-export function twigBulbs(curves: Geometry, surface: Geometry | SparseField, options: TwigBulbsOptions = {}): Geometry {
+export function twigBulbs(curves: Geometry, surface: Geometry | SignedDistance, options: TwigBulbsOptions = {}): Geometry {
   const field =
     typeof options.volume === "object" ? options.volume : surface instanceof Geometry ? volumeOf(surface, options.volume ?? "field") : surface;
   if (!field) throw new Error(`twigBulbs: no volume "${typeof options.volume === "string" ? options.volume : "field"}" on the surface`);

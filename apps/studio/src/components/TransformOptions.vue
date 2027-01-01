@@ -5,6 +5,7 @@
 // nothing else).
 import { onBeforeUnmount, ref } from "vue";
 
+import { closeOnEscape } from "../lib/popups.ts";
 import { CENTERS, centerMode, type CenterMode, COORD_SYSTEMS, coordSystem, type CoordSystem } from "../lib/transform.ts";
 import CenterIcon from "./CenterIcon.vue";
 
@@ -26,6 +27,7 @@ const close = (event: PointerEvent) => {
 };
 window.addEventListener("pointerdown", close);
 onBeforeUnmount(() => window.removeEventListener("pointerdown", close));
+closeOnEscape(() => open.value, () => (open.value = false));
 </script>
 
 <template>
@@ -34,7 +36,7 @@ onBeforeUnmount(() => window.removeEventListener("pointerdown", close));
       <option v-for="c in COORD_SYSTEMS" :key="c.id" :value="c.id" :disabled="!c.ready">{{ c.label }}{{ c.ready ? "" : " (later)" }}</option>
     </select>
     <!-- Local turns and scales each object about its own pivot, so Max greys the centre out. -->
-    <div ref="root" class="relative" @keydown.esc="open = false">
+    <div ref="root" class="relative">
       <button
         type="button"
         class="relative grid size-7 place-items-center rounded-[3px] text-ink hover:bg-hover disabled:opacity-40 disabled:hover:bg-transparent"

@@ -5,22 +5,19 @@
 // The environment is in the bake, so its diffuse light is taken off the surface, or it would be counted twice; its
 // reflection stays, dimmed where the bake says little of the sky arrives, or a dark room would mirror a bright sky.
 import * as THREE from "three";
-import { dot, faceDirection, float, luminance, max, normalWorld, normalWorldGeometry, texture, uv, vec2, vec3 } from "three/tsl";
+import { dot, faceDirection, float, luminance, max, normalWorld, normalWorldGeometry, texture, uv, vec3 } from "three/tsl";
 import { EnvironmentNode, IrradianceNode } from "three/webgpu";
 
 // TSL's types change with each method used; the graph here is built by hand and drawn by three.
 type Any = any;
 
-/** The light on the surface as drawn, its normal map read through `direction` (three images one above another: red, green, blue). */
+/** The light on the surface as drawn, its normal map read through `direction` (three images: red, green, blue). */
 export function bakedIrradiance(map: THREE.Texture, direction?: THREE.Texture): Any {
   const at: Any = uv(map.channel);
   const light: Any = (texture(map, at) as Any).rgb;
   if (!direction) return light;
-  const third = (direction.image as { height: number }).height / 3;
-  // Kept half a texel inside each third, so the filter doesn't read the next one.
-  const v: Any = at.y.clamp(0.5 / third, 1 - 0.5 / third);
   const turned = (k: number): Any => {
-    const d: Any = (texture(direction, vec2(at.x, v.add(k).div(3)) as Any) as Any).rgb;
+    const d: Any = (texture(direction, at) as Any).depth(k).rgb;
     const on = (n: Any) => (dot(d, n) as Any).mul(2).add(1);
     // A face seen from behind has its drawn normal turned over, and the light was baked on its front.
     return (max(on((normalWorld as Any).mul(faceDirection)), 0) as Any).div(max(on(normalWorldGeometry), 0.05));
@@ -42,11 +39,11 @@ class BakedEnvironmentNode extends EnvironmentNode {
     const { context } = builder;
     const coat = context.lightingModel?.clearcoatRadiance ?? null;
     // three's own step, into values of our own: it adds to whatever the context holds.
-    const held = { radiance: context.radiance, iblIrradiance: context.iblIrradiance };
+    const held = { radiance: context.radiance, irradiance: context.irradiance };
     const radiance: Any = (vec3(0) as Any).toVar();
     const sky: Any = (vec3(0) as Any).toVar();
     const coated: Any = coat && (vec3(0) as Any).toVar();
-    Object.assign(context, { radiance, iblIrradiance: sky });
+    Object.assign(context, { radiance, irradiance: sky });
     if (coat) context.lightingModel.clearcoatRadiance = coated;
     try {
       super.setup(builder);

@@ -3,10 +3,12 @@
 // Explorer) or by hierarchy, with the selection kept in step both ways. From Blender's outliner:
 // a filter box, the eye and freeze toggles on every row, a count of objects sharing one object
 // (instances), and drag and drop: a row dropped on a layer moves to it, on a node links under it
-// (into a group, when it is a group head), on the empty space below unlinks.
+// (into a group, when it is a group head), on the empty space below unlinks. Under a placed scene, folded
+// until asked for (but where something is linked to it, which its row holds too), the objects inside it that it offers: picked and hidden from here as from the views, and not this scene's to rename or move.
 import {
   DEFAULT_LAYER,
   type Id,
+  INSIDE,
   isFrozen,
   isPickable,
   pickTarget,
@@ -17,6 +19,7 @@ import {
   Camera,
   ChevronRight,
   Lightbulb,
+  Package,
   Eye,
   EyeOff,
   FolderPlus,
@@ -40,7 +43,11 @@ import {
   setNodeFlag,
   deleteLayer,
 } from "../lib/organise.ts";
+import { placedVersion } from "../lib/generatorTypes.ts";
+import { changeInside, heldByInput, hiddenBy, type Inside, insideHidden, insideOf, insideVersion, isInside, objectsInside, openInside, pickInside, plainly, sayInside, unopenable } from "../lib/inside.ts";
 import { explorerFocus, explorerOpen } from "../lib/panels.ts";
+import { sceneAddress, sceneFileOf } from "../lib/placedPanel.ts";
+import { openBeside } from "../lib/program/window.ts";
 import { actions, model, selected, selection, treeVersion } from "../lib/studio.ts";
 import {
   ContextMenu,
@@ -73,6 +80,16 @@ type Row =
       shared: number;
       open: boolean;
       hasChildren: boolean;
+    }
+  | {
+      kind: "inside";
+      id: string;
+      depth: number;
+      name: string;
+      at: Inside;
+      hidden: boolean;
+      open: boolean;
+      hasChildren: boolean;
     };
 
 const mode = ref<"layers" | "hierarchy">("layers");
@@ -87,15 +104,26 @@ watch(explorerFocus, async () => {
   search.value?.select();
 });
 
-const toggleOpen = (id: Id) => {
-  const next = new Set(collapsed.value);
-  if (next.has(id)) next.delete(id);
-  else next.add(id);
-  collapsed.value = next;
+/** The placed scenes whose objects inside are shown: theirs start folded, where a node's children start open. */
+const unfolded = ref(new Set<string>());
+const toggleOpen = (row: Row) => {
+  const [shut, shown] = [new Set(collapsed.value), new Set(unfolded.value)];
+  if (row.open) shut.add(row.id), shown.delete(row.id);
+  else shut.delete(row.id), shown.add(row.id);
+  collapsed.value = shut;
+  unfolded.value = shown;
 };
+// One picked in the views shows here too.
+watch(selected, (ids) => {
+  const around = ids.filter(isInside).flatMap((id) => id.split(INSIDE).slice(0, -1).map((_, k, all) => all.slice(0, k + 1).join(INSIDE)));
+  if (around.every((id) => unfolded.value.has(id))) return;
+  unfolded.value = new Set([...unfolded.value, ...around]);
+  collapsed.value = new Set([...collapsed.value].filter((id) => !around.includes(id)));
+});
 
 const rows = computed<Row[]>(() => {
   void treeVersion.value;
+  void placedVersion.value;
   const doc = model.doc;
   const nodes = Object.values(doc.nodes);
   const children = new Map<Id | null, SceneNode[]>();
@@ -107,14 +135,18 @@ const rows = computed<Row[]>(() => {
   const users = new Map<Id, number>();
   for (const n of nodes) if (n.object) users.set(n.object, (users.get(n.object) ?? 0) + 1);
   const needle = filter.value.trim().toLowerCase();
+  /** Whether a node places a scene with objects inside to pick. They are listed only where they show, or are looked through. */
+  const holds = (n: SceneNode): boolean => !!n.object && doc.objects[n.object]?.base.kind === "scene" && !unopenable(n.id);
+  const named = (o: Inside) => o.exposed.name.toLowerCase().includes(needle);
   const matches = (n: SceneNode): boolean =>
-    !needle || n.name.toLowerCase().includes(needle) || (children.get(n.id) ?? []).some(matches);
+    !needle || n.name.toLowerCase().includes(needle) || (children.get(n.id) ?? []).some(matches) || (holds(n) && objectsInside(n.id).some(named));
 
   const out: Row[] = [];
   const addNode = (n: SceneNode, depth: number, sameLayer: boolean) => {
     if (!matches(n)) return;
     const kids = (children.get(n.id) ?? []).filter((c) => !sameLayer || c.layer === n.layer);
-    const open = !collapsed.value.has(n.id) || !!needle;
+    const inside = holds(n);
+    const open = (inside && !kids.length ? unfolded.value.has(n.id) : !collapsed.value.has(n.id)) || !!needle;
     out.push({
       kind: "node",
       id: n.id,
@@ -123,9 +155,25 @@ const rows = computed<Row[]>(() => {
       frozen: isFrozen(doc, n),
       shared: n.object ? (users.get(n.object) ?? 1) : 1,
       open,
-      hasChildren: kids.length > 0,
+      hasChildren: kids.length > 0 || inside,
     });
+    if (open && inside) addInside(objectsInside(n.id), depth + 1);
     if (open) for (const c of kids.sort(byName)) addNode(c, depth + 1, sameLayer);
+  };
+  /** The objects inside a placed scene, each under what it is in, in the order its scene lists them. */
+  const addInside = (list: Inside[], depth: number) => {
+    void insideVersion.value;
+    const around = (id: string) => id.slice(0, id.lastIndexOf(INSIDE));
+    const holding = new Set(list.map((o) => around(o.id)));
+    const found = needle ? list.filter(named).map((o) => o.id) : [];
+    const first = list[0]?.id.split(INSIDE).length ?? 0;
+    const shown = new Set<string>();
+    for (const o of list) {
+      const up = around(o.id);
+      if (needle ? !found.some((id) => id === o.id || id.startsWith(o.id + INSIDE)) : isInside(up) && !(shown.has(up) && unfolded.value.has(up))) continue;
+      shown.add(o.id);
+      out.push({ kind: "inside", id: o.id, depth: depth + o.id.split(INSIDE).length - first, name: o.exposed.name, at: o, hidden: insideHidden(o), open: unfolded.value.has(o.id) || !!needle, hasChildren: holding.has(o.id) });
+    }
   };
   const byName = (a: { name: string }, b: { name: string }) =>
     a.name.localeCompare(b.name, undefined, { numeric: true });
@@ -204,6 +252,15 @@ function click(row: Row, event: MouseEvent) {
     ]);
     return;
   }
+  if (row.kind === "inside") {
+    if (!event.ctrlKey && !event.metaKey && !event.shiftKey) pickInside(row.id);
+    else if (selection.has(row.id)) selection.remove([row.id]);
+    else {
+      openInside(row.id.slice(0, row.id.lastIndexOf(INSIDE)));
+      selection.add([row.id]);
+    }
+    return;
+  }
   // A member of a closed group picks the group, as a click in the views does.
   const target = pickTarget(model.doc, row.id);
   if (event.ctrlKey || event.metaKey) {
@@ -229,9 +286,43 @@ function finishRename(row: Row, event: Event) {
   if (row.kind === "node" && name !== row.node.name) renameNode(row.id, name);
 }
 
-function startRename(id: Id) {
+function startRename(row: Row) {
+  // One inside a placed scene is named by that scene.
+  if (row.kind === "inside") return;
+  const { id } = row;
   editing.value = id;
   void nextTick(() => document.querySelector<HTMLInputElement>(`[data-rename="${id}"]`)?.select());
+}
+
+const isHidden = (row: Row) => (row.kind === "node" ? !!row.node.hidden : row.hidden);
+/** Why one inside can't be shown or hidden from here, or null. */
+const eyeHeld = (row: Row) => {
+  const at = row.kind === "inside" ? insideOf(row.id) : null;
+  const by = at && row.kind === "inside" && row.hidden ? hiddenBy(at) : null;
+  return at && (plainly(heldByInput(at, "hidden")) ?? (by ? `Hidden by ${by}` : null));
+};
+function toggleHidden(row: Row) {
+  if (row.kind === "layer") return setLayerFlag(row.id, "hidden", !row.hidden);
+  if (row.kind === "node") return setNodeFlag(row.id, "hidden", !row.node.hidden);
+  try {
+    changeInside(row.id, { hidden: !row.hidden });
+  } catch (error) {
+    sayInside(error instanceof Error ? error.message : String(error));
+  }
+}
+/** Where a placed scene's own file opens, for one whose file is here. */
+const opens = (row: Row) => {
+  const file = row.kind === "layer" ? null : sceneFileOf(row.id);
+  return file ? sceneAddress(file) : undefined;
+};
+const openScene = (row: Row) => void openBeside(opens(row)!);
+/** A right click on a row that isn't selected selects it. */
+function menuFor(row: Row) {
+  if (row.kind === "layer") return;
+  const id = row.kind === "inside" ? row.id : pickTarget(model.doc, row.id);
+  if (selectedSet.value.has(id)) return;
+  if (row.kind === "inside") pickInside(id);
+  else selection.set([id]);
 }
 
 // Drag and drop.
@@ -251,16 +342,21 @@ function drop(target: Row | "root") {
   dragging.value = null;
   over.value = null;
   if (!ids?.length) return;
+  if (target !== "root" && target.kind === "inside") return;
   if (target === "root") return linkTo(null, ids);
   if (target.kind === "layer") return moveToLayer(target.id, ids);
   linkTo(target.id, ids);
 }
 
 const rowLabel = (row: Row) =>
-  row.kind === "layer" ? row.name : row.node.group ? `[${row.node.name}]` : row.node.name;
+  row.kind !== "node" ? row.name : row.node.group ? `[${row.node.name}]` : row.node.name;
 
-/** Lights and cameras get their own icons in the list, as Max's Scene Explorer shows each kind's. */
-const kindOf = (node: { object: string | null }) => (node.object ? model.doc.objects[node.object]?.base.kind : undefined);
+/** Lights, cameras and placed scenes get their own icons in the list, as Max's Scene Explorer shows each kind's. */
+const nodeOf = (row: Exclude<Row, { kind: "layer" }>) => (row.kind === "node" ? row.node : row.at.node);
+const kindOf = (row: Exclude<Row, { kind: "layer" }>) => {
+  const { object } = nodeOf(row);
+  return object ? (row.kind === "node" ? model.doc : row.at.doc).objects[object]?.base.kind : undefined;
+};
 </script>
 
 <template>
@@ -340,13 +436,13 @@ const kindOf = (node: { object: string | null }) => (node.object ? model.doc.obj
             <li
               role="treeitem"
               :aria-selected="
-                row.kind === 'node' && (selectedSet.has(row.id) || inSelectedGroup(row.id))
+                row.kind !== 'layer' && (selectedSet.has(row.id) || (row.kind === 'node' && inSelectedGroup(row.id)))
               "
               :aria-expanded="row.hasChildren ? row.open : undefined"
-              draggable="true"
+              :draggable="row.kind !== 'inside'"
               class="group flex h-6 cursor-default items-center gap-1 pr-1"
               :class="[
-                row.kind === 'node' && selectedSet.has(row.id)
+                row.kind !== 'layer' && selectedSet.has(row.id)
                   ? 'bg-sodium/20 text-ink'
                   : row.kind === 'node' && inSelectedGroup(row.id)
                     ? 'bg-sodium/8'
@@ -356,14 +452,11 @@ const kindOf = (node: { object: string | null }) => (node.object ? model.doc.obj
               ]"
               :style="{ paddingLeft: `${row.depth * 12 + 4}px` }"
               @click="click(row, $event)"
-              @contextmenu="
-                row.kind === 'node' &&
-                !selectedSet.has(pickTarget(model.doc, row.id)) &&
-                selection.set([pickTarget(model.doc, row.id)])
-              "
-              @dblclick="startRename(row.id)"
+              :title="row.kind === 'inside' ? row.at.exposed.doc : undefined"
+              @contextmenu="menuFor(row)"
+              @dblclick="startRename(row)"
               @dragstart="dragStart(row, $event)"
-              @dragover.prevent.stop="over = row.id"
+              @dragover.prevent.stop="over = row.kind === 'inside' ? null : row.id"
               @dragleave="over === row.id && (over = null)"
               @drop.prevent.stop="drop(row)"
             >
@@ -372,7 +465,7 @@ const kindOf = (node: { object: string | null }) => (node.object ? model.doc.obj
                 class="grid size-4 shrink-0 place-items-center text-faint"
                 :class="row.hasChildren ? 'hover:text-ink' : 'invisible'"
                 :aria-label="row.open ? 'Collapse' : 'Expand'"
-                @click.stop="toggleOpen(row.id)"
+                @click.stop="toggleOpen(row)"
               >
                 <ChevronRight
                   class="size-3 transition-transform"
@@ -396,27 +489,33 @@ const kindOf = (node: { object: string | null }) => (node.object ? model.doc.obj
               </template>
               <template v-else>
                 <SquareDashed
-                  v-if="row.node.group"
+                  v-if="nodeOf(row).group"
                   class="size-3.5 shrink-0"
-                  :class="row.node.group.open ? 'text-sodium' : 'text-muted'"
+                  :class="row.kind === 'node' && row.node.group?.open ? 'text-sodium' : 'text-muted'"
                   aria-hidden="true"
                 />
                 <Camera
-                  v-else-if="kindOf(row.node) === 'camera'"
+                  v-else-if="kindOf(row) === 'camera'"
                   class="size-3.5 shrink-0"
-                  :style="{ color: row.node.wireColor }"
+                  :style="{ color: nodeOf(row).wireColor }"
                   aria-hidden="true"
                 />
                 <Lightbulb
-                  v-else-if="kindOf(row.node) === 'light'"
+                  v-else-if="kindOf(row) === 'light'"
                   class="size-3.5 shrink-0"
-                  :style="{ color: row.node.wireColor }"
+                  :style="{ color: nodeOf(row).wireColor }"
+                  aria-hidden="true"
+                />
+                <Package
+                  v-else-if="kindOf(row) === 'scene'"
+                  class="size-3.5 shrink-0"
+                  :style="{ color: nodeOf(row).wireColor }"
                   aria-hidden="true"
                 />
                 <Box
                   v-else
                   class="size-3.5 shrink-0"
-                  :style="{ color: row.node.wireColor }"
+                  :style="{ color: nodeOf(row).wireColor }"
                   aria-hidden="true"
                 />
               </template>
@@ -424,7 +523,7 @@ const kindOf = (node: { object: string | null }) => (node.object ? model.doc.obj
                 v-if="editing === row.id"
                 :data-rename="row.id"
                 class="h-5 min-w-0 flex-1 rounded-[2px] border border-sodium bg-sunken px-1 font-normal"
-                :value="row.kind === 'layer' ? row.name : row.node.name"
+                :value="row.kind === 'node' ? row.node.name : row.name"
                 aria-label="Name"
                 @click.stop
                 @keydown.enter="($event.target as HTMLInputElement).blur()"
@@ -435,10 +534,7 @@ const kindOf = (node: { object: string | null }) => (node.object ? model.doc.obj
                 v-else
                 class="min-w-0 flex-1 truncate"
                 :class="
-                  (row.kind === 'node' && (row.node.hidden || row.frozen)) ||
-                  (row.kind === 'layer' && row.hidden)
-                    ? 'text-faint'
-                    : ''
+                  isHidden(row) || (row.kind === 'node' && row.frozen) ? 'text-faint' : ''
                 "
               >
                 {{ rowLabel(row) }}
@@ -449,29 +545,26 @@ const kindOf = (node: { object: string | null }) => (node.object ? model.doc.obj
                 >{{ row.count }}</span
               >
               <span
-                v-else-if="row.node.group"
+                v-else-if="row.kind === 'node' && row.node.group"
                 class="shrink-0 rounded-[2px] px-1 text-[10px]"
                 :class="row.node.group.open ? 'bg-[#f06bd0]/20 text-[#f3a3e1]' : 'text-faint'"
                 >{{ row.node.group.open ? "open" : "closed" }}</span
               >
               <span
-                v-else-if="row.shared > 1"
+                v-else-if="row.kind === 'node' && row.shared > 1"
                 class="shrink-0 text-[11px] text-faint"
                 :title="`${row.shared} nodes share this object (instances)`"
                 >{{ row.shared }}</span
               >
               <button
                 type="button"
-                class="grid size-5 shrink-0 place-items-center rounded-[2px] hover:bg-hover"
-                :title="(row.kind === 'layer' ? row.hidden : row.node.hidden) ? 'Unhide' : 'Hide'"
-                @click.stop="
-                  row.kind === 'layer'
-                    ? setLayerFlag(row.id, 'hidden', !row.hidden)
-                    : setNodeFlag(row.id, 'hidden', !row.node.hidden)
-                "
+                class="grid size-5 shrink-0 place-items-center rounded-[2px] hover:bg-hover disabled:opacity-40"
+                :title="eyeHeld(row) ?? (isHidden(row) ? 'Unhide' : 'Hide')"
+                :disabled="!!eyeHeld(row)"
+                @click.stop="toggleHidden(row)"
               >
                 <EyeOff
-                  v-if="row.kind === 'layer' ? row.hidden : row.node.hidden"
+                  v-if="isHidden(row)"
                   class="size-3.5 text-faint"
                   aria-hidden="true"
                 />
@@ -481,7 +574,10 @@ const kindOf = (node: { object: string | null }) => (node.object ? model.doc.obj
                   aria-hidden="true"
                 />
               </button>
+              <!-- A placed scene is frozen as one, not by what is inside it. -->
+              <span v-if="row.kind === 'inside'" class="size-5 shrink-0" />
               <button
+                v-else
                 type="button"
                 class="grid size-5 shrink-0 place-items-center rounded-[2px] hover:bg-hover"
                 :title="
@@ -513,7 +609,7 @@ const kindOf = (node: { object: string | null }) => (node.object ? model.doc.obj
               <ContextMenuItem class="text-[12px]" @select="moveToLayer(row.id)"
                 >Add Selected to This Layer</ContextMenuItem
               >
-              <ContextMenuItem class="text-[12px]" @select="startRename(row.id)"
+              <ContextMenuItem class="text-[12px]" @select="startRename(row)"
                 >Rename</ContextMenuItem
               >
               <ContextMenuSeparator />
@@ -527,8 +623,22 @@ const kindOf = (node: { object: string | null }) => (node.object ? model.doc.obj
                 >Delete (empty layers only)</ContextMenuItem
               >
             </template>
+            <template v-else-if="row.kind === 'inside'">
+              <ContextMenuItem class="text-[12px]" :disabled="!opens(row)" @select="openScene(row)"
+                >Open Scene</ContextMenuItem
+              >
+              <ContextMenuItem class="text-[12px]" :disabled="!!eyeHeld(row)" @select="toggleHidden(row)">{{
+                row.hidden ? "Unhide" : "Hide"
+              }}</ContextMenuItem>
+            </template>
             <template v-else>
-              <ContextMenuItem class="text-[12px]" @select="startRename(row.id)"
+              <template v-if="kindOf(row) === 'scene'">
+                <ContextMenuItem class="text-[12px]" :disabled="!opens(row)" @select="openScene(row)"
+                  >Open Scene</ContextMenuItem
+                >
+                <ContextMenuSeparator />
+              </template>
+              <ContextMenuItem class="text-[12px]" @select="startRename(row)"
                 >Rename</ContextMenuItem
               >
               <ContextMenuItem class="text-[12px]" @select="actions.run('display.isolate')"

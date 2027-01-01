@@ -10,7 +10,7 @@ import type { PointerTool } from "@3js-studio/viewport";
 import * as THREE from "three";
 import { ref, watch } from "vue";
 
-import { linkTo, localUnder, selectedRoots, worldOf } from "./organise.ts";
+import { linkTo, localUnder, reframe, selectedRoots, worldOf } from "./organise.ts";
 import { attachGizmo, model, nodeIdOf, objectOf, onToolChange, partsOf, selected, setTool, viewports } from "./studio.ts";
 
 export type PivotMode = "none" | "pivot" | "object";
@@ -58,9 +58,9 @@ function before(id: Id): Before {
 /** The pivot moved to `world`; the object and the children stay where they were. */
 function keepObject(b: Before, world: THREE.Matrix4) {
   const back = world.clone().invert().multiply(b.world);
-  model.set(`node:${b.id}/transform`, localUnder(model.doc.nodes[b.id]!.parent, world));
+  reframe(b.id, localUnder(model.doc.nodes[b.id]!.parent, world), { pivot: true });
   model.set(`node:${b.id}/objectOffset`, transformOf(R_INVERSE.clone().multiply(back).multiply(R).multiply(b.offset)));
-  for (const c of b.children) model.set(`node:${c.id}/transform`, transformOf(back.clone().multiply(c.local)));
+  for (const c of b.children) reframe(c.id, transformOf(back.clone().multiply(c.local)));
 }
 
 /** The object moved by `delta` (in the world); the pivot and the children stay. */

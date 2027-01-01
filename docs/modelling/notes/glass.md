@@ -8,6 +8,6 @@ Status: untested (2026-12-08).
 - for parts that glow: OpenPBR's `emission_luminance` and `emission_color` (Physical's `emission` and `emitColor`);
 - light objects: plane, disc, sphere, dome, omni, spot, direct and IES.
 
-**Seen in runs** (before OpenPBR was the default): a Physical material with `transparency` 0.85 reads as a clear pane in the studio's view.
+**Seen in use** (before OpenPBR was the default): a Physical material with `transparency` 0.85 reads as a clear pane in the studio's view.
 
 **Open:** a solid glass against a thin-walled pane, in the viewport and in the path tracer.

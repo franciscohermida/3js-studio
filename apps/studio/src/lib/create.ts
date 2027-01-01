@@ -8,6 +8,7 @@
 // tangent to the face, and the object is made on it, its Z along the face's normal; the cursor
 // shows that plane as an X, Y, Z tripod. Over empty space the view's own plane is used.
 import {
+  CABLE,
   type CreationStep,
   DEFAULT_LAYER,
   cameraDefaults,
@@ -32,7 +33,9 @@ import { LAYER, type PointerTool, type ToolHit } from "@3js-studio/viewport";
 import * as THREE from "three";
 import { ref, watch } from "vue";
 
+import { CABLE_PROMPT, cableTool, cancelCable } from "./createCable.ts";
 import { cancelLine, LINE_PROMPT, lineTool } from "./createLine.ts";
+import { endDragMode } from "./dragMode.ts";
 import { nextName } from "./names.ts";
 import { snapPoint } from "./snaps.ts";
 import { attachGizmo, model, onToolChange, selection, viewports, WIRE_COLORS } from "./studio.ts";
@@ -400,24 +403,30 @@ const tool: PointerTool = {
   },
 };
 
+/** What is drawn point by point has a tool of its own. */
+const ownTool = (type: string): PointerTool | null => (type === "line" ? lineTool : type === CABLE ? cableTool : null);
+
 /** Presses a primitive's button: the views make that primitive until another tool is chosen. */
 export function startCreating(type: string): void {
   if (current) cancelObject();
   cancelLine();
+  cancelCable();
+  endDragMode();
   creating.value = type;
   const v = viewports.value;
-  if (v) v.pointerTool = type === "line" ? lineTool : tool;
+  if (v) v.pointerTool = ownTool(type) ?? tool;
   attachGizmo();
-  createPrompt.value = PROMPTS[objectSpec(type)!.steps[0]!];
+  createPrompt.value = type === CABLE ? CABLE_PROMPT : PROMPTS[objectSpec(type)!.steps[0]!];
 }
 
 export function stopCreating(): void {
   if (current) cancelObject();
   cancelLine();
+  cancelCable();
   creating.value = null;
   createPrompt.value = "";
   const v = viewports.value;
-  if (v?.pointerTool === tool || v?.pointerTool === lineTool) v.pointerTool = null;
+  if (v && (v.pointerTool === tool || v.pointerTool === lineTool || v.pointerTool === cableTool)) v.pointerTool = null;
   attachGizmo();
 }
 

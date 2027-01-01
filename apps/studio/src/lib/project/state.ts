@@ -16,8 +16,8 @@ export interface Project {
   places: Record<string, string>;
   /** The same places as full paths (under the root's key, for a project the browser holds). */
   folders: Record<string, string>;
-  /** Who holds it: the browser, a folder picked or its private storage; absent for the local server. */
-  backend?: "folder" | "private";
+  /** Who holds it: the browser (a folder picked, or its private storage) or the local program (program/program.ts); absent for the local server. */
+  backend?: "folder" | "private" | "program";
 }
 
 export const tabProject = shallowRef<Project | null>(null);

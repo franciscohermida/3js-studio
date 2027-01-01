@@ -10,9 +10,8 @@ Max's waiting.
 ## What it does
 
 - **Viewports as in Max**:
-  - Four views of one scene: Top, Front and Left in wireframe, and Perspective shaded.
+  - One large Perspective view to start with; Alt+W goes to four and back: Top, Front and Left in wireframe, and Perspective shaded.
   - Max's navigation, keys and orbit options.
-  - Alt+W maximises a view.
   - Wireframe picking.
   - Viewport field of view.
   - Camera views (C), and Ctrl+C makes a camera from the view.
@@ -21,7 +20,7 @@ Max's waiting.
   - Standard Primitives made with the mouse, with AutoGrid.
   - Move, Rotate and Scale, with Max's coordinate systems and centres, and the Transform Type-In.
   - Selection as in Max: the Selection Filter, Rectangular, Circular, Lasso and Paint regions,
-    Window or Crossing, Selection Lock.
+    Window or Crossing, Selection Lock (Space).
   - Snaps to grid points and lines, pivots, bounding boxes, vertices, edges, midpoints and faces,
     in 2D, 2.5D or 3D, with Max's markers and the Grid and Snap Settings; axis constraints.
   - Mirror, Align and Array, previewed live.
@@ -34,6 +33,7 @@ Max's waiting.
     checked against Max's own results. The Edit Poly modifier does the same over a live stack.
   - Splines and shapes: Line, the Splines and Extended Splines, Text, and Editable Spline with its levels.
   - The Boolean modifier with live operands.
+  - Cables: a lead between two points that lies on what is there, and follows when either end moves.
 - **The modifier stack**:
   - Bend, Twist, Taper, FFD, UVW Map, Symmetry, Mirror, XForm, Extrude, Lathe, Sweep, Array, Path Deform,
     Conform and others, through open-formats' modifier engine.
@@ -41,11 +41,14 @@ Max's waiting.
     points, lattices and mirror planes.
   - Max-style spinners.
 - **Procedural graphs**: geometry built from operators as in Houdini or Blender's geometry nodes, kept in the scene.
+- **Scenes inside scenes**: a lamp is a file of its own, placed on a desk, placed in a room. Each says which of its parts can be moved from outside.
+- **Things that work**: joints with limits, drawers that slide, IK handles, and the inputs, states and clicks a scene publishes. Play Controls
+  tries them in the editor, and a game drives them with `packages/runtime`.
 - **Animation**: the time slider, Auto Key and Set Key, the Curve Editor and the Dope Sheet.
 - **Materials**:
   - The Slate Material Editor: Max's, V-Ray's and MaterialX's materials and maps, wired as nodes.
   - Textures, and UVW mapping with the UV Editor.
-  - The Code Map: a map of your own, written as one WGSL function.
+  - The Code Map: a map of your own, written as one WGSL function, its inputs shown as colours and sliders.
 - **Lights and cameras**:
   - Plane, disc, sphere, dome, omni, spot and direct lights (with Max's Light Cone), and a Sun & Sky.
   - A physical camera with an optional target and lens shift.
@@ -65,15 +68,16 @@ Max's waiting.
   - Opens `.max` scenes without 3ds Max, through open-formats, with their layers, groups, instances and
     modifier stacks; opens `.glb`.
   - Saves `.3js`, a zip holding the scene, its meshes and its textures.
-  - Exports glTF, `.vrscene` (a frame or a range), and a MAXScript that rebuilds the scene in 3ds Max.
+  - Exports glTF (procedural materials drawn into images), `.vrscene` (a frame or a range), and a MAXScript that rebuilds the scene in 3ds Max.
   - Projects: a folder holding a production's scenes and the files they use, on your computer or kept by the browser.
-- **Shared scenes**: Share copies a link, and everyone who opens it edits the scene live. Each
+- **Shared scenes**: Share copies a link, and everyone who opens it edits the scene live, or only views it: you choose. Each
   person sees the others' cameras and selections.
+- **Check Scene**: lists what is wrong or heavy in a scene, worst first.
 - **Scripting and agents**: a Script Listener, and tools an agent calls over MCP, joining a shared scene as a person.
 
 It runs on WebGPU alone: current Chrome or Edge, Safari 26, and Firefox 141 or later on Windows (145 on Apple silicon Macs).
 
-How the parts work is in [docs/](docs/README.md).
+What changed lately is in [CHANGELOG.md](CHANGELOG.md), and how the parts work in [docs/](docs/README.md).
 
 ## Sibling projects
 
@@ -91,7 +95,7 @@ Their packages are copied into `vendor/` from their own repositories, WebAssembl
 
 ## Setup
 
-The engine (open-formats) and the renderer (boa-ray) aren't on npm yet; their packages are in `vendor/`, WebAssembly built. Node and pnpm are all it needs:
+The engine (open-formats) and the renderer (boa-ray) aren't on npm yet; their packages are in `vendor/`, WebAssembly built. Node (26.15.1 or later) and pnpm are all it needs:
 
 ```bash
 pnpm install
@@ -109,9 +113,14 @@ The app and its Worker deploy to Cloudflare as `3js-studio`, on `3js.studio`
 pnpm --filter @3js-studio/app deploy
 ```
 
+Before it, give Next in [CHANGELOG.md](CHANGELOG.md) the day's date and open an empty one above it.
+
 The Worker's name, routes and buckets in `wrangler.jsonc` are the live site's. A fork sets its own before
 deploying; the account comes from Wrangler's login or `CLOUDFLARE_ACCOUNT_ID`, never the file. Running it
 locally (`pnpm dev`) needs none of them.
+
+Signing in, a dashboard of your scenes and private scenes, as 3js.studio has them, are an account service's, which is not part of this
+repository. A studio built without one shows nothing of it and shares scenes all the same; [docs/embedding.md](docs/embedding.md) says how to add one.
 
 ## Layout
 
@@ -124,6 +133,7 @@ locally (`pnpm dev`) needs none of them.
 | `packages/poly` | Editable Poly's mesh as data: open-formats' mesh bytes to and from the document's mesh, the topology the sub-object levels need (Max's edge numbering, borders, elements) and the Selection rollout's tools. Free of three.js and of any UI. |
 | `packages/script` | The scripting API and its MCP tools: objects and handles over the scene document, Max's axes, no three.js, Vue or wasm, so it also runs in a Worker. [docs/scripting.md](docs/scripting.md). |
 | `packages/cook` | A scene document cooked to three.js geometry with no editor in it, in a browser or in Node: Max's primitives, modifier stacks, placed scenes, scripted scenes and procedural graphs ([docs/graphs.md](docs/graphs.md)), by the code the studio draws with. What an app ships to draw what the studio edits ([docs/hosts.md](docs/hosts.md)). |
+| `packages/runtime` | A scene in a game, driven by what it publishes: inputs to set, events to send, states to read, and three.js objects the game can still change itself ([docs/runtime.md](docs/runtime.md)). |
 | `packages/materials` | A scene's materials and maps as three.js materials: the catalogue of families (Max's, V-Ray's, MaterialX's, in MAXScript's names), every map as TSL nodes, and materials made from the document's records, with plain twins for the renderers. Images come from the app (`useMaterialImages`). |
 | `packages/renderers` | Path tracers behind one small interface: boa-ray, MuTracer and three-gpu-pathtracer, with the bench that compares them ([docs/renderers](docs/renderers/README.md)). |
 | `packages/realtime` | Pieces of a real-time WebGPU renderer, free of Vue: a studio scene baked for a page, its lamps with soft shadows, water, steam and dust, the scene's finish, and GPU timing. An app builds its page from them; the studio's frame window uses the finish. |
@@ -170,6 +180,8 @@ behaviour data without the studio's UI.
 - **[Hono](https://hono.dev)** (MIT) and Cloudflare's **[Agents SDK](https://github.com/cloudflare/agents)**
   (MIT): the Worker and the shared scene rooms.
 - **[open-formats](https://github.com/franciscohermida/open-formats)** and **[boa-ray](https://github.com/franciscohermida/boa-ray)**, sibling projects by the same author (above).
+- **[polystrata](https://github.com/pboyer/polystrata)** (MIT), by Peter Boyer, and **[manifold-rust](https://github.com/larsbrubaker/manifold-rust)**
+  (Apache-2.0), by Lars Brubaker, a port of [Manifold](https://github.com/elalish/manifold): polygon operations and Booleans, inside open-formats.
 
 Ideas, not code, came from:
 
@@ -179,8 +191,7 @@ Ideas, not code, came from:
   and none of its code was used.
 - **tyFlow**: how plugins sit in the editor, and a simulator made of scene objects.
 - **V-Ray**: the frame buffer, its colour corrections, and the light and camera settings.
-- **[Pascal Editor](https://github.com/pascalorg/editor)** and
-  **[polystrata](https://github.com/pboyer/polystrata)**: approaches to editor structure and polygon operations.
+- **[Pascal Editor](https://github.com/pascalorg/editor)**: how an editor of this kind is put together.
 
 ## License
 
@@ -193,8 +204,9 @@ The Text shape's typeface is Helvetiker, from three.js's examples, after MgOpen 
 own licence ([packages/cook/src/fonts/LICENSE](packages/cook/src/fonts/LICENSE)), which the studio's site serves at
 `/FONTS-LICENSE.txt` and the cooker's build carries beside its code.
 
-`packages/scene` holds ports of NumPy's random number generator and of two of three.js's tone curves, with their licences in
-[THIRD-PARTY-NOTICES.md](packages/scene/THIRD-PARTY-NOTICES.md).
+`packages/scene` holds ports of NumPy's random number generator and of parts of three.js, and `packages/materials` parts of three.js and of
+[shader-skills](https://github.com/gokayfem/shader-skills), with their licences in each one's THIRD-PARTY-NOTICES.md
+([scene](packages/scene/THIRD-PARTY-NOTICES.md), [materials](packages/materials/THIRD-PARTY-NOTICES.md)).
 
 ## Trademarks
 

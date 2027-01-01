@@ -2,8 +2,10 @@
 // numbers change so the things keep their size (a 1 m box merged into a centimetre scene is 100 cm, not 1 cm). Merge
 // uses it; anything that brings one document into another can.
 import type { AnimTrack } from "./animation.ts";
+import { isCable, laidOf, rescaledLaid, settingsMark } from "./cables.ts";
 import { type LengthUnit, METRES_PER, type SceneDocument, type Transform, unitsOf, type Vec3 } from "./document.ts";
 import { objectSpec } from "./lights.ts";
+import { scaledMesh } from "./surfaces.ts";
 
 /** The settings of a modifier type that are lengths (from the engine's table, which this package doesn't import). */
 export type ModifierLengths = (type: string) => { lengths: string[]; matrices: string[]; extents: string[] };
@@ -46,8 +48,13 @@ export function rescaled(source: SceneDocument, to: LengthUnit, modifierLengths:
   const objectLengths = new Map<string, Set<string>>();
   for (const node of Object.values(doc.nodes)) {
     node.transform.position = times(node.transform.position, k) as Transform["position"];
+    if (node.joint?.kind === "slide") {
+      const { zero, from, to } = node.joint;
+      node.joint = { ...node.joint, zero: times(zero, k) as Vec3, ...(from !== undefined && { from: from * k }), ...(to !== undefined && { to: to * k }) };
+    }
     if (node.objectOffset) node.objectOffset.position = times(node.objectOffset.position, k) as Transform["position"];
     const object = node.object ? doc.objects[node.object] : undefined;
+    if (node.follows?.offset) node.follows.offset.position = times(node.follows.offset.position, k) as Transform["position"];
     // A file's mesh keeps its numbers: scaled where it sits on its node.
     if (object?.base.kind === "import") node.objectOffset = scaleOffset(node.objectOffset);
   }
@@ -56,8 +63,15 @@ export function rescaled(source: SceneDocument, to: LengthUnit, modifierLengths:
     if (base.kind === "primitive" || base.kind === "shape" || base.kind === "light" || base.kind === "camera" || base.kind === "helper") {
       const lengths = new Set((objectSpec(base.type)?.parameters ?? []).filter((p) => p.unit === "length").map((p) => p.name));
       objectLengths.set(object.id, lengths);
+      const was = isCable(base) ? settingsMark(base.params) : "";
       for (const name of lengths) if (name in base.params) base.params[name] = times(base.params[name], k) as never;
-    } else if (base.kind === "poly") base.mesh.positions = base.mesh.positions.map((c) => c * k);
+      if (isCable(base)) {
+        const fresh = laidOf(base.params)?.by === was;
+        rescaledLaid(base.params, k);
+        const laid = laidOf(base.params);
+        if (fresh && laid) laid.by = settingsMark(base.params);
+      }
+    } else if (base.kind === "poly") base.mesh = scaledMesh(base.mesh, k);
     else if (base.kind === "spline") {
       for (const spline of base.shape.splines)
         for (const knot of spline.knots) {

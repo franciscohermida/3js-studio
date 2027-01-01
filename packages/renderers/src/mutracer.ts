@@ -37,7 +37,11 @@ ${text}` : text;
           ? Promise.all(
               used.map(async ([node, image]) => {
                 try {
-                  const asset = await fetch(new URL(image.file, new URL(base, location.href)));
+                  // Named by the scene: without the page's cookie, and on the page's own site only where the base is there.
+                  const from = new URL(base, location.href);
+                  const at = new URL(image.file, from);
+                  if (at.host === location.host && from.host !== at.host) throw new Error("not beside the document");
+                  const asset = await fetch(at, { credentials: "omit" });
                   if (!asset.ok) throw new Error(String(asset.status));
                   const texture = new Texture(await createImageBitmap(await asset.blob()));
                   texture.colorSpace = image.srgb ? "srgb" : "linear";
@@ -129,8 +133,8 @@ const previewScale = (width: number, height: number) => Math.min(1, Math.sqrt(PR
  * OIDN on the scene's linear light. Its built-in filters run on the composed image, after tone mapping, which clips each
  * pixel at white first: at one sample, the sparse bright hits of a highlight are all clipped, and it comes out dull and
  * pale. And `readPixels("denoised")` then returns that clipped image, so the Frame Window's exposure worked on light
- * already cut at 1: a white backdrop taken down 0.6 stops went grey, highlights flattened (seen in the TP-7 film,
- * 2026-12-10). A custom filter is given the linear HDR ray colour and `readPixels("denoised")` returns it, so this one
+ * already cut at 1: a white backdrop taken down 0.6 stops went grey, highlights flattened
+ * (2026-12-10). A custom filter is given the linear HDR ray colour and `readPixels("denoised")` returns it, so this one
  * serves the still image (the standard network) as well as the moving preview (the small one).
  */
 function linearDenoiser(model: "small" | "standard", weightsUrl?: string): Denoiser & { dispose(): void } {

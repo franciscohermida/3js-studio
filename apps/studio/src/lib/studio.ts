@@ -8,9 +8,8 @@
 import { shiningOf, sunAndSky } from "@3js-studio/renderers/sky";
 import { type KeyModifier, maxKeymap } from "@3js-studio/behaviour";
 import { Actions, bindKeys, SceneModel, Selection } from "@3js-studio/editor";
-import { emptyDocument, isPickable, metresPerUnit, pickTarget, subtree, type Transform, baseObjectOf } from "@3js-studio/scene";
+import { emptyDocument, flagsWithin, isPickable, metresPerUnit, pickTarget, renderedAs, type RenderFlags, subtree, type Transform, baseObjectOf } from "@3js-studio/scene";
 import {
-  inCompileTurn,
   LAYER,
   REGION_SHAPES,
   type RegionDraw,
@@ -19,6 +18,7 @@ import {
   type Viewports,
   type ViewKind,
   type PointerTool,
+  type ToolHit,
 } from "@3js-studio/viewport";
 import { MaxFile, type SceneNode } from "@open-formats/max";
 import { buildScene } from "@open-formats/three";
@@ -46,13 +46,15 @@ import {
 } from "./hierarchy.ts";
 import { registerPolyActions } from "./poly/editPoly.ts";
 import { readOperations, registerPolyOps } from "./poly/ops.ts";
-import { syncCameraMaps } from "./cameraMaps.ts";
+import { drawCameraDepths, syncCameraMaps } from "./cameraMaps.ts";
 import { initCameraViews, releaseCamera, syncCameraViews, viewNavigated } from "./cameraViews.ts";
 import { registerAnimationActions } from "./animation.ts";
 import { isSplineLevel } from "./levels/spline.ts";
 import { registerBackToMax } from "./backToMax.ts";
 import { registerViewSwitches } from "./lightLister.ts";
 import { registerTargets } from "./targets.ts";
+import { cablesForDrawing, registerCables } from "./cables.ts";
+import { goesWithSelected, registerFollows } from "./follows.ts";
 import { registerUvEditor } from "./uvEditor.ts";
 import { registerBaking } from "./bake/light.ts";
 import { initPlugins } from "./plugins/plugins.ts";
@@ -61,11 +63,13 @@ import { registerGrids } from "./grids.ts";
 import type { SceneNode as DocNode } from "@3js-studio/scene";
 import type { BakedLight, BakeLook, BakeLooks } from "./sceneView.ts";
 import { registerScripting } from "./script.ts";
-import { generatedParts, hostMaterialFor, prepareHosts, registerGenerators } from "./generators.ts";
-import { graphContextFor } from "./graphContext.ts";
+import { placedLightId } from "./placedLights.ts";
+import { generatedParts, hostMaterialFor, placedLightsOf, placedMaterialReady, prepareHosts, registerGenerators } from "./generators.ts";
+import { cookedElsewhere, cookedGraph, drawnContextFor } from "./graphContext.ts";
 import { registerSplineActions, runSplineOp } from "./splines.ts";
 import { registerActiveShadeActions } from "./render/activeShade.ts";
 import { registerRenderActions } from "./render/render.ts";
+import { popupOpen } from "./popups.ts";
 import { registerSnapActions } from "./snaps.ts";
 import {
   closeGroup,
@@ -86,23 +90,32 @@ import {
 import { domeTexture } from "./images.ts";
 import { assetVersion } from "./materials/assets.ts";
 import { onVertexBaked } from "./vertexBakes.ts";
-import { attributesRead, materialFor, onTextureFailed, onTextureReady, syncMaterials } from "./materials/build.ts";
-import { compileMaterialsAhead } from "@3js-studio/materials";
-import { forgetMaps, linkMaps, onMapLinked } from "./projectFolder.ts";
-import { onVolumeRead } from "./volumes/fileVolume.ts";
+import { attributesRead, materialFor, onTextureFailed, onTextureReady, openHost, syncMaterials } from "./materials/build.ts";
+import { checkCodeMapsOn, codeMapsRead, compileMaterialsAhead } from "@3js-studio/materials";
+import { diskKey, diskLooked, documentLoaded } from "./project/disk.ts";
+import { folderRead, forgetMaps, link, linkMaps, onMapLinked } from "./projectFolder.ts";
+import { forgetVolumeHeaders, onVolumeRead } from "./volumes/fileVolume.ts";
 import { registerMaterialActions } from "./materials/editor.ts";
-import { applyLook, SceneView } from "./sceneView.ts";
+import { applyLook, giveTangents, SceneView } from "./sceneView.ts";
+import { castInView, castInViews, drawShadowMaps, registerCastShadows, shadowsLive, shadowsToCompile } from "./castShadows.ts";
 import { cookOffPage } from "./cookOffPage.ts";
 import { stillArriving } from "./settled.ts";
 import { graphColour, graphDisplay } from "./graphState.ts";
+import { registerExposing } from "./exposing.ts";
+import { hideInsideHelpers, insideIcon, insideObject, insideOf, insideParts, insidePick, isInside, keepHandle, opened, registerInside, sayInside, stepOut } from "./inside.ts";
 import { cancelPicking, pickingTarget } from "./picking.ts";
 import { registerTools } from "./tools.ts";
 import { registerObjectProperties } from "./objectProperties.ts";
 import { endClickMode, registerModes } from "./poly/modes.ts";
+import { cancelDragMode, registerDragModes } from "./dragMode.ts";
+import { registerOpDrags } from "./poly/drags.ts";
+import { registerUnits } from "./units.ts";
 import { editPreview } from "./levelState.ts";
 import { followOperand, initBooleanOperands } from "./booleanOperands.ts";
-import { followSubObject, initSubObjects, pickedBox, pickSubObject, pressSubObject, regionSubObject, subObject, subObjectSelect } from "./subobjects.ts";
-import { attachGizmo, followGizmo, gizmoProxy } from "./transform.ts";
+import { followSubObject, initSubObjects, nothingPicked, pickedBox, pickSubObject, pressSubObject, regionSubObject, subObject, subObjectSelect } from "./subobjects.ts";
+import { attachGizmo, followGizmo, gizmoProxy, isPulled, onlyHandles, pullHandles } from "./transform.ts";
+import { handleAt, handlesIn, markHandles, placeHandles, registerHandles } from "./ikHandles.ts";
+import { markJoint } from "./joints.ts";
 
 export const keymap = maxKeymap;
 export const actions = new Actions();
@@ -222,8 +235,121 @@ export function importedBaseOf(source: string, index: number) {
 /** Whether a node is drawn beside the document's own hiding: the notes layer's switches (notes.ts fills it). */
 export const viewShows: { node?: (node: DocNode) => boolean } = {};
 
+/**
+ * What the views draw otherwise than the document has it, for as long as they draw (playControls.ts fills it in): `begin` puts it
+ * there and `end` puts the scene's own drawing back, so whatever reads the scene between two draws finds it as it is.
+ */
+export const posing: { begin?: () => void; end?: () => void } = {};
+
 /** What else wants to know the views drew the scene again (the active grid following its object). */
 export const drawnListeners: (() => void)[] = [];
+
+/** What waits to be compiled for the views; `later`: what shows meanwhile stands in for it, so what doesn't show yet goes first. */
+const toCompile: { drawn: THREE.Object3D; later: boolean; done: () => void; failed: (error: unknown) => void }[] = [];
+/** The renderer compiling some of it: one made anew after its device was lost doesn't wait for the old one's. */
+let compilingOn: unknown = null;
+/** How many of the ones that can wait go at once: together they take a fraction of the time, and those that can't wait for no more than these. */
+const LATER_AT_ONCE = 12;
+
+/**
+ * Compiles what is about to show for the views, off the page's thread and the browser's GPU one. A shader first asked for by
+ * the frame that draws it holds the GPU process while it compiles: the seventy of a furnished room kept every frame back
+ * for 18 s, the page's own panels with them, though its scripts were free. What waits is compiled together, many at once.
+ */
+export async function compiledForViews(drawn: THREE.Object3D, { later = false } = {}): Promise<void> {
+  const worn = new Set<THREE.Material>();
+  drawn.traverse((o) => [(o as THREE.Mesh).material ?? []].flat().forEach((m) => worn.add(m)));
+  // What waits for its functions holds nothing else up.
+  const read = codeMapsRead([...worn]);
+  if (read) {
+    reading++;
+    await read.finally(() => reading--);
+  }
+  const by = viewports.value?.renderer;
+  const versions = new Map([...worn].map((m) => [m, m.version]));
+  await new Promise<void>((done, failed) => {
+    toCompile.push({ drawn, later, done, failed });
+    queueMicrotask(compileSome);
+  });
+  // Another renderer (the GPU was lost meanwhile) has none of it.
+  if (!by || viewports.value?.renderer !== by) return;
+  if (compiledBy !== by) [compiledOn, compiledBy] = [new WeakMap(), by];
+  drawn.traverse((o) => {
+    const { geometry, material } = o as THREE.Mesh;
+    // An instanced draw is another shader than a mesh's.
+    if (geometry && !Array.isArray(material) && !(o as THREE.InstancedMesh).isInstancedMesh) compiledOn.set(material, (compiledOn.get(material) ?? new Map()).set(layoutOf(geometry, o.matrixWorld), versions.get(material)!));
+  });
+}
+/** What the views have compiled each material for: how it was drawn (`layoutOf`), and its version then. */
+let compiledOn = new WeakMap<THREE.Material, Map<string, number>>();
+/** The renderer that did. */
+let compiledBy: unknown = null;
+/** What of a geometry, where it stands, a pipeline is made for: its attributes, and whether it is mirrored. */
+export const layoutOf = (g: THREE.BufferGeometry, at: THREE.Matrix4): string =>
+  Object.entries(g.attributes).map(([name, a]) => `${name}${a.itemSize}${a.normalized ? "n" : ""}${a.array.constructor.name}`).join() + (g.index ? "i" : "") + (at.determinant() < 0 ? "m" : "");
+/** Whether the views have what draws a material, as it is now, on geometry like this. */
+export const isCompiledOn = (material: THREE.Material, geometry: THREE.BufferGeometry, at: THREE.Matrix4): boolean => compiledBy === viewports.value?.renderer && compiledOn.get(material)?.get(layoutOf(geometry, at)) === material.version;
+/** How many wait for the compiler to read their materials' functions. */
+let reading = 0;
+function compileSome(): void {
+  const on = viewports.value?.renderer ?? null;
+  if ((compilingOn && compilingOn === on) || !toCompile.length) return;
+  const first = toCompile.filter((c) => !c.later);
+  const some = first.length ? first : toCompile.slice(0, LATER_AT_ONCE);
+  for (const c of some) toCompile.splice(toCompile.indexOf(c), 1);
+  compilingOn = on;
+  void compileTogether(some.map((c) => c.drawn))
+    .then(() => some.forEach((c) => c.done()), (error) => some.forEach((c) => c.failed(error)))
+    .then(() => {
+      if (compilingOn === on) compilingOn = null;
+      compileSome();
+    });
+}
+
+/**
+ * three's compileAsync collects what it compiles as it is called: the objects are shown and left uncullable only for that
+ * call, and the camera sees what a shaded view with edged faces does. Through the camera of a wireframe view, as the first of
+ * the four is, it met no surface and no light, and compiled nothing the others draw.
+ */
+async function compileTogether(drawn: THREE.Object3D[]): Promise<void> {
+  const v = viewports.value;
+  if (!v?.views.length) return;
+  // Under one root for the call, each still where it is in the scene.
+  const root = new THREE.Group();
+  root.children = drawn;
+  // Again where the lights began to cast meanwhile: it is drawn with their shadows.
+  let casting: boolean;
+  do {
+    casting = shadowsToCompile(drawn);
+    for (const camera of camerasToCompile(v)) await compileThrough(v, root, v.scene, camera);
+  } while (casting !== shadowsLive());
+}
+/** Whether something is still being compiled before the views draw it. */
+export const compilingForViews = (): boolean => compilingOn !== null || toCompile.length > 0 || reading > 0;
+/** One camera of each kind the shaded views have: a shader's direction to the eye is written differently for an orthographic one. */
+export function camerasToCompile(v: Viewports): THREE.Camera[] {
+  const shaded = v.views.filter((view) => view.shading === "shaded").map((view) => view.camera);
+  const cameras = [shaded.find((c) => c instanceof THREE.OrthographicCamera), shaded.find((c) => !(c instanceof THREE.OrthographicCamera))].filter((c) => !!c);
+  return cameras.length ? cameras : [v.views[0]!.camera];
+}
+/** `compileTogether` of what is under `root` through one camera, with the lights and surroundings of `scene`. */
+export function compileThrough(v: Viewports, root: THREE.Object3D, scene: THREE.Scene, camera: THREE.Camera): Promise<void> {
+  const was: [THREE.Object3D, boolean, boolean][] = [];
+  root.traverse((o) => {
+    was.push([o, o.visible, o.frustumCulled]);
+    o.visible = true;
+    o.frustumCulled = false;
+  });
+  const { mask } = camera.layers;
+  for (const layer of [LAYER.content, LAYER.edges, LAYER.overlay]) camera.layers.enable(layer);
+  const compiled = v.renderer.compileAsync(root, camera, scene);
+  camera.layers.mask = mask;
+  for (const [o, visible, culled] of was) {
+    o.visible = visible;
+    o.frustumCulled = culled;
+  }
+  return compiled;
+}
 
 /** Baked light's hook (bake/light.ts fills it in registerBaking: the two import each other). */
 const bakeHook: { bakedLightFor?: (node: DocNode) => BakedLight | null; bakeFor?: (node: DocNode) => BakeLooks | null } = {};
@@ -239,29 +365,7 @@ export const sceneView = new SceneView(() => model.doc, {
   editPreview: () => editPreview.value,
   // The open's cook in a worker: a heavy scene's modifiers held the page for seconds as it opened.
   cookOffPage: (objects, land) => cookOffPage(objects, land),
-  // What lands from it is compiled for the views before it shows: the frame drawing many new objects at once built all
-  // their materials in it. compileAsync collects what it compiles at once, as it is called: the object is shown and left
-  // uncullable only for that call.
-  // The renderer compiles one thing at a time (@3js-studio/viewport inCompileTurn): the object is shown when its turn comes.
-  prepareDrawn: (drawn) => {
-    const v = viewports.value;
-    const camera = v?.views[0]?.camera;
-    if (!v || !camera) return Promise.resolve();
-    return inCompileTurn(v.renderer, (compile) => {
-      const was: [THREE.Object3D, boolean, boolean][] = [];
-      drawn.traverse((o) => {
-        was.push([o, o.visible, o.frustumCulled]);
-        o.visible = true;
-        o.frustumCulled = false;
-      });
-      const compiled = compile(drawn, camera, v.scene);
-      for (const [o, visible, culled] of was) {
-        o.visible = visible;
-        o.frustumCulled = culled;
-      }
-      return compiled;
-    }).then(() => undefined);
-  },
+  prepareDrawn: compiledForViews,
   hostMaterialFor: (node) => hostMaterialFor(node),
   materialFor: (node) => {
     if (!node.material) return null;
@@ -289,12 +393,15 @@ export const sceneView = new SceneView(() => model.doc, {
     return parts;
   },
   generatedParts: (node) => generatedParts(node),
+  placedLights: (node) => placedLightsOf(node),
   importedBase: (source, index) => {
     const read = importedBaseOf(source, index);
     return read && { base: read.base, materials: new Map(read.materials) };
   },
   graphShows: (object) => (graphDisplay.value?.object === object ? graphDisplay.value.node : undefined),
-  graphContext: (object) => graphContextFor(object),
+  graphContext: (object) => drawnContextFor(object),
+  graphCooked: (object) => cookedGraph(object),
+  graphElsewhere: (object, drawn) => cookedElsewhere(object, drawn),
   graphColour: (object) => (graphColour.value?.object === object ? graphColour.value.attribute : undefined),
   graphAttributes: (object) => [...new Set(Object.values(model.doc.nodes).flatMap((n) => (n.object === object ? attributesRead(model.doc, n.material) : [])))],
   upTo: (object) => {
@@ -341,7 +448,11 @@ const modifiersReady = loadModifiers().then(() => {
 });
 
 let transforming = false;
+// Before anything reads the new document: whose files its names lead to.
+model.onChange((_, cause) => cause === "load" && documentLoaded());
 model.onChange((changes, cause) => {
+  // A cable on its way moves no light, no view and nothing the panels show.
+  if (sceneView.carrying && sceneView.carry(changes)) return viewports.value?.requestRender();
   // Another scene: the grid sized to what it holds, once what it cooks (a host's generators) is drawn.
   // An empty scene in a unit of its own gets a 1 m grid; one saved before scenes said keeps Max's 10 units.
   if (cause === "load") requestAnimationFrame(() => requestAnimationFrame(() => viewports.value?.fitGrid(model.doc.units ? 10 / metresPerUnit(model.doc) : 100)));
@@ -371,7 +482,7 @@ model.onChange((changes, cause) => {
   syncCameraViews();
   syncCameraMaps();
   // What undo took away can't stay selected.
-  const kept = selected.value.filter((id) => model.doc.nodes[id]);
+  const kept = selected.value.filter((id) => model.doc.nodes[id] || (isInside(id) && insideOf(id)));
   if (kept.length !== selected.value.length) selection.set(kept);
   else if (!transforming) {
     refreshSelection();
@@ -381,15 +492,18 @@ model.onChange((changes, cause) => {
 
 /** The Object3D that carries a node's transform. */
 export function objectOf(id: string): THREE.Object3D | undefined {
+  if (isInside(id)) return insideObject(id);
   return sceneView.groupOf(id);
 }
 
-/** The meshes and lines that draw a node: a group's head, everything in the group. */
-export function partsOf(id: string): THREE.Object3D[] {
-  const node = model.doc.nodes[id];
-  if (!node?.group) return sceneView.partsOf(id);
-  return subtree(model.doc, id).flatMap((n) => sceneView.partsOf(n.id));
-}
+const drawnBy = (id: string, of: (id: string) => THREE.Object3D[]): THREE.Object3D[] => {
+  if (isInside(id)) return insideParts(id);
+  return model.doc.nodes[id]?.group ? subtree(model.doc, id).flatMap((n) => of(n.id)) : of(id);
+};
+/** The meshes and lines that draw a node, a placed scene's among them: a group's head, everything in the group. */
+export const partsOf = (id: string): THREE.Object3D[] => drawnBy(id, (n) => sceneView.drawnFor(n));
+/** Those whose lines whiten when it is selected. A placed scene's don't: a copy that plays has its shaders made with the materials it wears. */
+const whitened = (id: string): THREE.Object3D[] => drawnBy(id, (n) => sceneView.partsOf(n));
 
 /** A selected item as the panels show it. */
 export interface Item {
@@ -409,6 +523,8 @@ export const selectedItems = computed<Item[]>(() => {
   return selected.value
     .map((id): Item | null => {
       const node = model.doc.nodes[id];
+      const inside = isInside(id) ? insideOf(id) : null;
+      if (inside) return { id, name: inside.path, color: inside.node.wireColor, max: null };
       if (!node) return null;
       const index = maxIndexOf(id);
       const max = index === null ? null : (nodes.value.find((n) => n.index === index) ?? null);
@@ -421,16 +537,20 @@ export const selectedItems = computed<Item[]>(() => {
 export function refreshSelection(): void {
   const v = viewports.value;
   if (!v) return;
-  const icons = selected.value.flatMap((id) => (model.doc.nodes[id]?.group ? subtree(model.doc, id).map((n) => n.id) : [id]).map((n) => sceneView.iconOf(n))).filter((o) => o !== undefined);
-  v.setSelection(selected.value.map((id) => partsOf(id)), icons);
-  // What is selected draws by itself, so its edges whiten and a drag moves it alone. After setSelection, which gives the
-  // others their own colours back: a batch takes its colour from them.
+  const icons = selected.value.flatMap((id) => (model.doc.nodes[id]?.group ? subtree(model.doc, id).map((n) => n.id) : [id]).map((n) => (isInside(n) ? insideIcon(n) : sceneView.iconOf(n)))).filter((o) => o !== undefined);
+  v.setSelection(selected.value.map(whitened), icons);
+  // What is selected draws by itself, so its edges whiten and a drag moves it alone.
   sceneView.keepUnbatched(selected.value);
-  v.setOpenGroups(
-    Object.values(model.doc.nodes)
+  v.setOpenGroups([
+    ...Object.values(model.doc.nodes)
       .filter((n) => n.group?.open && sceneView.groupOf(n.id))
-      .map((n) => ({ head: sceneView.groupOf(n.id)!, parts: partsOf(n.id) })),
-  );
+      .map((n) => ({ head: sceneView.groupOf(n.id)!, parts: whitened(n.id) })),
+    // An opened placement is bracketed as an open group is, and taken whole the same way.
+    ...[...opened.value].flatMap((id) => {
+      const head = objectOf(id);
+      return head ? [{ head, parts: isInside(id) ? partsOf(id) : sceneView.drawnFor(id) }] : [];
+    }),
+  ]);
 }
 
 const clearListeners = new Set<() => void>();
@@ -483,8 +603,13 @@ export const region = shallowRef<RegionDraw | null>(null);
 /** Max's Selection Region flyout (Q with Select active cycles it) and Window/Crossing. */
 export const regionShape = ref<RegionShape>("rectangle");
 export const regionWindow = ref(false);
-/** Max's Selection Lock Toggle: clicks and regions in the views leave the object selection alone. */
+/**
+ * Max's Selection Lock Toggle: clicks and regions in the views leave the selection alone, objects or a level's parts, and a
+ * drag anywhere moves, rotates or scales it. Never on with nothing selected: a lock on nothing only stops a click selecting.
+ */
 export const selectionLocked = ref(false);
+/** Whether there is something to lock: at a level with parts to pick, picked parts. */
+export const canLockSelection = computed(() => selected.value.length > 0 && !nothingPicked());
 watch([regionShape, regionWindow], () => {
   if (!viewports.value) return;
   viewports.value.regionShape = regionShape.value;
@@ -537,34 +662,53 @@ function clearCloneGhosts() {
  */
 function recordTransforms(phase: "change" | "end") {
   const ids = selected.value.filter((id) => model.doc.nodes[id]);
-  if (phase === "change" && ids.length) {
+  const inside = selected.value.filter(isInside);
+  if (phase === "change" && (ids.length || inside.length)) {
     if (!model.inProgress) {
       const roots = selectedRoots();
       cloning =
-        shiftPress && pivotMode.value === "none" ? { ids: roots, start: worldsOf(roots) } : null;
+        shiftPress && roots.length && pivotMode.value === "none" && !roots.some(isPulled) ? { ids: roots, start: worldsOf(roots) } : null;
       if (cloning) showCloneGhosts(roots);
       beginPivotDrag(ids);
       model.begin(TRANSFORM_LABELS[viewports.value?.transformMode ?? "translate"]);
+      // The clone goes anywhere: a part that slides leaves its line for the drag, which is taken back at its end.
+      const sliding = cloning ? roots.filter((id) => model.doc.nodes[id]?.joint?.kind === "slide") : [];
+      for (const id of sliding) model.set(`node:${id}/joint`, undefined);
+      if (sliding.length) followGizmo();
       transforming = true;
     }
     // Every node of this step of the drag told at once, so what reads several of them (a Boolean and its operand)
     // never sees some moved and some not.
     model.transact(TRANSFORM_LABELS[viewports.value?.transformMode ?? "translate"], () => {
-      for (const id of ids) {
+      // A part that follows a joint through a published input, selected with it, is still where it was: written, it would
+      // put the joint back.
+      const joints = ids.some((id) => model.doc.nodes[id]!.joint);
+      const moved = ids.flatMap((id): [string, Transform][] => {
         const o = sceneView.groupOf(id);
-        if (!o) continue;
+        // What stands on something else that moves comes with that: its own place is still where it was.
+        if (!o || isPulled(id) || goesWithSelected(id)) return [];
         const transform: Transform = {
           position: o.position.toArray(),
           rotation: o.quaternion.toArray() as Transform["rotation"],
           scale: o.scale.toArray(),
         };
-        model.set(`node:${id}/transform`, transform);
-      }
+        return joints && JSON.stringify(transform) === JSON.stringify(model.doc.nodes[id]!.transform) ? [] : [[id, transform]];
+      });
+      // With a pivot mode on, what moved is the pivot or the object, written below: a joint would hold the pivot's turn as its own.
+      if (pivotMode.value === "none") for (const [id, transform] of moved) model.set(`node:${id}/transform`, transform);
+      for (const id of inside) if (!isPulled(id)) keepHandle(id);
+      pullHandles(false);
       applyPivotDrag();
     });
   }
   if (phase === "end" && transforming) {
     transforming = false;
+    try {
+      model.transact("Move", () => pullHandles(true));
+    } catch (error) {
+      // The step still ends, with what was moved.
+      sayInside(error instanceof Error ? error.message : String(error));
+    }
     endPivotDrag();
     if (cloning) {
       const { ids: roots, start } = cloning;
@@ -577,6 +721,18 @@ function recordTransforms(phase: "change" | "end") {
   }
 }
 
+/** Escape in a drag of the gizmo: everything it moved goes back where it was. */
+function dropDrag(): void {
+  if (!transforming || !viewports.value?.dropTransform()) return;
+  transforming = false;
+  cloning = null;
+  clearCloneGhosts();
+  endPivotDrag();
+  model.cancel();
+  refreshSelection();
+  attachGizmo();
+}
+
 /** The node an Object3D draws, by the ids the scene view and the file's loader leave on them. */
 export function nodeIdOf(o: THREE.Object3D): string | undefined {
   // The scene view's id first: a clone of a file's object carries copies of the loader's parts,
@@ -587,6 +743,14 @@ export function nodeIdOf(o: THREE.Object3D): string | undefined {
     if (p.userData.maxIndex !== undefined) return maxId(p.userData.maxIndex as number);
   return undefined;
 }
+
+/** The render flags of what an Object3D draws: its node's, and for a part of a placed scene its own object's in there too. */
+export function renderFlagsAt(o: THREE.Object3D): RenderFlags {
+  return flagsWithin(renderedAs(model.doc, nodeIdOf(o) ?? ""), o.userData.placedRender as RenderFlags | undefined);
+}
+
+/** Which of `sceneView.lights()` a three.js light is, by its id there. */
+export const lightIdOf = (o: THREE.Light): string | undefined => placedLightId(o) ?? nodeIdOf(o);
 
 /** Max's Selection Filter on the main toolbar: what a click or a region may pick. */
 export type SelectionFilter = "all" | "geometry" | "lights" | "cameras" | "notes";
@@ -609,15 +773,27 @@ function passesFilter(id: string): boolean {
  * Selection ids under the pointer or inside a region: what can be picked (not frozen), and for a
  * member of a closed group, the group.
  */
-function idsOf(objects: THREE.Object3D[]): string[] {
-  const ids = objects
-    .map(nodeIdOf)
-    .filter(
-      (id): id is string =>
-        !!id && !!model.doc.nodes[id] && isPickable(model.doc, model.doc.nodes[id]) && passesFilter(id),
-    )
-    .map((id) => pickTarget(model.doc, id));
+export function idsOf(objects: THREE.Object3D[]): string[] {
+  const ids = objects.flatMap((o) => {
+    const id = nodeIdOf(o);
+    if (!id) return [];
+    // The box round an opened scene inside another.
+    if (isInside(id)) return insideOf(id) ? [id] : [];
+    if (!model.doc.nodes[id] || !isPickable(model.doc, model.doc.nodes[id]) || !passesFilter(id)) return [];
+    const target = pickTarget(model.doc, id);
+    return target === id ? (pickInside(id, o) ?? []) : [target];
+  });
   return [...new Set(ids)];
+}
+/** The handle whose mark a press is on, if the filter lets it be picked. It is taken without opening what it is in. */
+function pickedHandle(event: MouseEvent): string | undefined {
+  const id = handleAt(event);
+  return id && (isInside(id) ? selectionFilter.value === "all" || selectionFilter.value === "geometry" : passesFilter(id)) ? id : undefined;
+}
+/** What a part of a placement picks: the placement, or once it is opened the exposed object the part is of; null for one of none. */
+function pickInside(id: string, o: THREE.Object3D): string | null {
+  const node = o.userData.placedNode as string | undefined;
+  return node && opened.value.has(id) ? insidePick(id, node) : id;
 }
 
 /**
@@ -635,7 +811,7 @@ let roomEnvironment: THREE.Texture | null = null;
 /** The neutral room the views light with when a scene has no light of its own: `look`'s studio lighting uses it too. */
 export const studioEnvironment = (): THREE.Texture | null => roomEnvironment;
 let shownSky = "";
-function defaultLighting() {
+export function defaultLighting(): void {
   const scene = viewports.value?.scene;
   if (!scene) return;
   // The scene's view exposure, in stops (Max's Scene Linear Exposure): the scene's light in the views scaled, so the
@@ -728,7 +904,26 @@ function updateSuns() {
  * The views' display toggles, Shift+J's selection brackets and G's grid: kept for every tab and across reloads, as Max
  * keeps them between sessions (each tab started with both on again).
  */
-const viewDisplay = useLocalStorage("3js-studio:view-display", { brackets: true, grid: true }, { mergeDefaults: true });
+const viewDisplay = useLocalStorage("3js-studio:view-display", { brackets: true, grid: true, helpers: true }, { mergeDefaults: true });
+/** Max's Hide by Category, for helpers: how the views look, which changes no object. */
+function applyHelpers(): void {
+  sceneView.hideHelpers(!viewDisplay.value.helpers);
+  hideInsideHelpers(!viewDisplay.value.helpers);
+  viewports.value?.requestRender();
+}
+export const helpersHidden = computed(() => !viewDisplay.value.helpers);
+/** What Hide Helpers hides: helpers but for targets and notes, and whatever is marked as a handle. */
+function isHelper(id: string): boolean {
+  const at = isInside(id) ? insideOf(id) : { doc: model.doc, node: model.doc.nodes[id] };
+  const base = at?.node?.object ? at.doc.objects[at.node.object]?.base : undefined;
+  return base?.kind === "helper" && base.type !== "target" && !at!.node!.note;
+}
+/** One made while its category is hidden brings the category back, as in Max. */
+export function showHelpers(): void {
+  if (!helpersHidden.value) return;
+  viewDisplay.value = { ...viewDisplay.value, helpers: true };
+  applyHelpers();
+}
 
 export function attachViewports(v: Viewports): void {
   viewports.value = v;
@@ -736,10 +931,11 @@ export function attachViewports(v: Viewports): void {
   // the Notes filter), so what is behind it is picked.
   v.pickable = (o) => {
     const id = nodeIdOf(o);
-    return !id || !model.doc.nodes[id] || passesFilter(id);
+    return !id || !model.doc.nodes[id] || (passesFilter(id) && pickInside(id, o) !== null);
   };
   if (v.brackets !== viewDisplay.value.brackets) v.toggleBrackets();
   if (v.grid !== viewDisplay.value.grid) v.toggleGrid();
+  applyHelpers();
   // For tests driving a browser: the viewports' state, readable from the page. `window.studio` is the scripting API.
   if (import.meta.env.DEV)
     (window as unknown as { __studio: unknown }).__studio = { viewports: v, model, selection };
@@ -749,11 +945,38 @@ export function attachViewports(v: Viewports): void {
   // not at load: transform.ts and this module import each other.
   world.add(gizmoProxy);
   world.add(sceneView.batchGroup);
+  // What stands in for a part while a scene opens, compiled before one does (waiting.ts).
+  void compiledForViews(sceneView.waiting.probes())
+    .catch((error) => console.error("3js Studio: what shows while a scene opens couldn't be compiled:", error))
+    .then(() => sceneView.waiting.ready());
   // Each view's look at the bakes (View.surfaceLook: Baked, Baked Light Only in its shading menu), swapped in before it draws.
-  v.onViewDraw = (_index, view) => applyLook((view?.surfaceLook as BakeLook | null | undefined) ?? null);
+  v.onViewDraw = (_index, view) => {
+    markJoint(view, v.renderer);
+    markHandles(view, v.renderer);
+    applyLook((view?.surfaceLook as BakeLook | null | undefined) ?? null);
+    castInView(v, view);
+  };
   v.onDrawing = (drawing) => {
-    sceneView.hideBatched(drawing);
-    if (drawing) prepareHosts(v.renderer, v.scene);
+    if (drawing) {
+      cablesForDrawing();
+      posing.begin?.();
+    }
+    try {
+      sceneView.hideBatched(drawing, () => {
+        drawCameraDepths(v.renderer);
+        castInViews(v);
+      });
+      if (drawing) {
+        drawShadowMaps(v);
+        prepareHosts(v.renderer, v.scene);
+        placeHandles(viewDisplay.value.helpers);
+      }
+    } catch (error) {
+      // The draw won't come, nor its end.
+      posing.end?.();
+      throw error;
+    }
+    if (!drawing) posing.end?.();
   };
   const pmrem = new PMREMGenerator(v.renderer);
   roomEnvironment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -777,6 +1000,16 @@ export function attachViewports(v: Viewports): void {
     if (phase === "end") attachGizmo();
   };
   v.subObjectBox = pickedBox;
+  v.isPreparing = (o) => sceneView.isPreparing(o);
+  v.arrivingBox = () => sceneView.arrivingBox();
+  v.onPicking = (picking) => (picking ? posing.begin : posing.end)?.();
+  v.selectedBox = (k) => {
+    const id = selected.value[k] ?? "", box = new THREE.Box3();
+    for (const part of partsOf(id)) box.expandByObject(part);
+    const at = box.isEmpty() && objectOf(id)?.getWorldPosition(new THREE.Vector3());
+    if (at) box.expandByPoint(at);
+    return box.isEmpty() ? null : box;
+  };
   // The transform gizmo hides while a mode has the pointer, and comes back after.
   v.onToolChange = () => attachGizmo();
   v.regionShape = regionShape.value;
@@ -787,29 +1020,44 @@ export function attachViewports(v: Viewports): void {
   };
   v.onRegion = (objects, event, area) => {
     if (selectionLocked.value || regionSubObject(area, event)) return;
-    const ids = idsOf(objects);
+    const ids = [...new Set([...idsOf(objects), ...handlesIn(area.view, area.contains).filter(passesFilter)])];
     if (held(event, keymap.selection.remove)) selection.remove(ids);
     else if (held(event, keymap.selection.add)) selection.add(ids);
     else selection.set(ids);
   };
+  v.pressTool = (hit) => {
+    const { event } = hit;
+    if (selectionLocked.value || subObject.value || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || pickedHandle(event)) return null;
+    return playPress.take?.(hit) ?? null;
+  };
   // Select and Move, as Max's: a press on a part or an object drags it at once (picking it first if it wasn't), rather
-  // than a click to pick it and a second press on the gizmo.
+  // than a click to pick it and a second press on the gizmo. Locked, a press anywhere drags the selection, by any tool.
   v.onPress = (event, under) => {
+    if (selectionLocked.value) return true;
+    if (tool.value === "select" && !subObject.value && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+      const knob = pickedHandle(event);
+      if (!knob) return false;
+      if (!selected.value.includes(knob) || !onlyHandles()) selection.set([knob]);
+      return "XYZ";
+    }
     if (tool.value !== "translate") return false;
     if (subObject.value) return pressSubObject(event);
     if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false;
+    // A handle's mark is a knob: it goes where the pointer does.
+    const handle = pickedHandle(event);
+    if (handle) {
+      if (!selected.value.includes(handle)) selection.set([handle]);
+      return "XYZ";
+    }
     const object = under();
     const id = object ? idsOf([object])[0] : undefined;
     if (id === undefined) return false;
-    if (!selected.value.includes(id)) {
-      if (selectionLocked.value) return false;
-      selection.set([id]);
-    }
+    if (!selected.value.includes(id)) selection.set([id]);
     return true;
   };
   v.onPick = (object, event) => {
     if (selectionLocked.value || pickSubObject(event)) return;
-    const id = object ? idsOf([object])[0] : undefined;
+    const id = pickedHandle(event) ?? (object ? idsOf([object])[0] : undefined);
     const add = held(event, keymap.selection.add);
     const remove = held(event, keymap.selection.remove);
     if (id === undefined) {
@@ -887,7 +1135,8 @@ export async function readGltfFile(source: string, bytes: Uint8Array) {
 const isGltf = (name: string) => /\.glb$/i.test(name);
 
 /** Opens a .max or .glb file in place of the current scene. */
-export async function open(name: string, bytes: Uint8Array): Promise<void> {
+/** `arrive`: called as the scene open makes way, for what the new one is looked up in from there on. */
+export async function open(name: string, bytes: Uint8Array, arrive?: () => void): Promise<void> {
   if (isGltf(name)) {
     loading.value = true;
     problem.value = "";
@@ -895,6 +1144,7 @@ export async function open(name: string, bytes: Uint8Array): Promise<void> {
     try {
       const read = await parseGltfFile(name, bytes);
       clear();
+      arrive?.();
       read.take();
       model.load(read.doc);
       viewports.value?.setContent(content);
@@ -911,6 +1161,7 @@ export async function open(name: string, bytes: Uint8Array): Promise<void> {
   try {
     const [next] = await Promise.all([MaxFile.open(bytes), loadModifiers()]);
     clear();
+    arrive?.();
     file.value = next;
     nodes.value = next.nodes();
     model.load(readMax(next, name).doc);
@@ -932,6 +1183,8 @@ export function prepare(root: THREE.Object3D) {
       // A spline draws in every mode.
       o.layers.enable(LAYER.edges);
     } else if (o instanceof THREE.Mesh) {
+      // The reader's own mesh, which the loader keeps while it builds: a saved scene wrote it as text beside the geometry.
+      delete o.geometry.userData.maxMesh;
       // Pushed back a little, so edged faces' lines sit on the surface instead of fighting it.
       for (const material of [o.material].flat() as THREE.Material[]) {
         material.polygonOffset = true;
@@ -980,6 +1233,7 @@ function selectable(): string[] {
 /** Deletes the selected document nodes, and objects and modifiers nothing else uses. */
 function deleteSelected() {
   if (model.inProgress) return;
+  if (selected.value.some(isInside)) sayInside("An object of a placed scene can't be deleted from here: hide it, or open its scene.");
   deleteNodes(selected.value);
 }
 
@@ -1018,7 +1272,7 @@ export function deleteNodes(ids: readonly string[]): void {
     // What aimed at something going, and isn't going itself, stops aiming.
     for (const n of Object.values(doc.nodes)) if (n.lookAt && doomed.has(n.lookAt) && !doomed.has(n.id)) model.set(`node:${n.id}/lookAt`, undefined);
     // A Loft keeps a shape that goes, as Max's Loft keeps the instance Get Shape took: the shape as its stack leaves it,
-    // in its own space, written into the Loft (a review, 2026-12-07: deleting the profiles after lofting is a Max habit,
+    // in its own space, written into the Loft (deleting the profiles after lofting is a Max habit,
     // and the Loft lost its levels).
     for (const m of Object.values(doc.modifiers)) {
       if ((m.type as string) !== "loft" || !Array.isArray(m.params.shapes)) continue;
@@ -1027,7 +1281,7 @@ export function deleteNodes(ids: readonly string[]): void {
       const kept = shapes.flatMap((s) => {
         if (!s.node || !doomed.has(s.node) || s.shape) return [s];
         const object = doc.nodes[s.node]?.object;
-        const shape = object ? sceneView.stackOf(object)?.shape() : null;
+        const shape = object ? sceneView.shapeNow(object) : null;
         return shape ? [{ at: s.at, shape: JSON.parse(JSON.stringify(shape)) }] : [];
       });
       model.set(`modifier:${m.id}/params/shapes`, kept as never);
@@ -1123,9 +1377,17 @@ actions.register(
   "viewport.zoomExtentsAll",
   withViewports((v) => v.zoomExtents(null, true)),
 );
+/**
+ * Whether a tab opens with the four views, as the person last left Maximize Viewport; one large Perspective until they ask for four, unlike Max. A scene
+ * that was saved with its views brings its own.
+ */
+export const fourViews = useLocalStorage("3js-studio:four-views", false);
 actions.register(
   "viewport.maximize",
-  withViewports((v) => v.toggleMaximize()),
+  withViewports((v) => {
+    v.toggleMaximize();
+    fourViews.value = !v.maximized;
+  }),
 );
 actions.register(
   "viewport.wireframe",
@@ -1134,6 +1396,10 @@ actions.register(
 actions.register(
   "viewport.edgedFaces",
   withViewports((v) => v.toggleEdgedFaces()),
+);
+actions.register(
+  "viewport.shadows",
+  withViewports((v) => v.toggleShadows()),
 );
 actions.register(
   "viewport.grid",
@@ -1149,6 +1415,13 @@ actions.register(
     viewDisplay.value = { ...viewDisplay.value, brackets: v.brackets };
   }),
 );
+actions.register("display.hideHelpers", () => {
+  viewDisplay.value = { ...viewDisplay.value, helpers: !viewDisplay.value.helpers };
+  applyHelpers();
+  // What can't be seen can't stay picked, as in Max.
+  if (helpersHidden.value) selection.set(selected.value.filter((id) => !isHelper(id)));
+  sayInside(helpersHidden.value ? "Helpers are out of the views, IK handles with them: Shift+H brings them back." : "");
+});
 for (const [id, kind] of Object.entries(VIEWS))
   actions.register(
     id,
@@ -1167,7 +1440,7 @@ actions.register("selection.windowCrossing", () => (regionWindow.value = !region
 actions.register("selection.cycleRegion", () => {
   regionShape.value = REGION_SHAPES[(REGION_SHAPES.indexOf(regionShape.value) + 1) % REGION_SHAPES.length]!;
 });
-actions.register("selection.lock", () => (selectionLocked.value = !selectionLocked.value));
+actions.register("selection.lock", () => (selectionLocked.value = !selectionLocked.value && canLockSelection.value));
 actions.register("tool.move", () => setTool("translate"));
 actions.register("tool.rotate", () => setTool("rotate"));
 actions.register("tool.scale", () => setTool("scale"));
@@ -1183,12 +1456,23 @@ actions.register(
   "viewport.mode.zoom",
   withViewports((v) => v.setMode(v.mode === "zoom" ? null : "zoom")),
 );
+/** What a press in the views takes hold of while something is played over the scene, and what the pointer passes over (playDrag.ts fills it in). */
+export const playPress: { take: ((hit: ToolHit) => PointerTool | null) | null; over: ((event: PointerEvent) => void) | null } = { take: null, over: null };
+/** What else Escape puts back or turns off. */
+export const modeExits = new Set<() => void>();
+/** Whether Escape already has something to end, or the selection isn't to change: it then goes no level out of a placed scene. */
+const escapeTaken = (v: Viewports) => !!v.pointerTool || !!v.mode || selectionLocked.value || v.gizmo.dragging || !!model.inProgress;
 actions.register(
   "viewport.mode.exit",
   withViewports((v) => {
+    const taken = escapeTaken(v);
     cancelPicking();
     endClickMode();
+    cancelDragMode();
+    dropDrag();
+    for (const leave of modeExits) leave();
     v.setMode(null);
+    if (!taken) stepOut();
   }),
 );
 
@@ -1198,6 +1482,8 @@ actions.register(
 // 'showBakedLight' "before initialization", on five days). Any of them may now load first.
 queueMicrotask(() => {
   registerSnapActions();
+  // What was locked is gone (deleted, undone, another scene opened, a level entered with nothing picked): so is the lock.
+  watch(canLockSelection, (can) => !can && (selectionLocked.value = false));
   initHierarchy();
   initSubObjects();
   initBooleanOperands();
@@ -1206,14 +1492,24 @@ queueMicrotask(() => {
   registerAnimationActions();
   registerSplineActions();
   registerTargets();
+  registerFollows();
+  registerCables();
   registerUvEditor();
   registerViewSwitches();
   registerScripting();
   registerGenerators();
+  registerInside();
+  registerExposing();
+  registerHandles();
+  // It reads and writes files, which files.ts does, and that imports this one: once both have loaded.
+  void import("./makeScene.ts").then((m) => m.registerMakeScene());
   registerBackToMax();
   registerPolyActions();
   registerPolyOps();
   registerModes();
+  registerDragModes();
+  registerOpDrags();
+  registerUnits();
   registerObjectProperties();
   registerTools();
   registerMaterialActions();
@@ -1221,6 +1517,7 @@ queueMicrotask(() => {
   registerBaking(bakeHook);
   registerRecipes();
   registerGrids();
+  registerCastShadows();
   // Last: a plugin registers into what the rest set up.
   initPlugins();
 });
@@ -1230,7 +1527,7 @@ const pickTool: PointerTool = {
   cursor: "pointer",
   down(hit) {
     const object = viewports.value?.objectAt(hit);
-    pickingTarget.value?.(object ? idsOf([object])[0] : undefined);
+    pickingTarget.value?.(object ? idsOf([object])[0] : undefined, hit);
   },
   cancel: () => cancelPicking(),
 };
@@ -1253,29 +1550,86 @@ function probeGeometry(tangents: boolean): THREE.BufferGeometry {
   }
   return g;
 }
+/** What is compiled in an object's place, standing where it does. */
+export function probeAt<T extends THREE.Object3D>(probe: T, at: THREE.Matrix4): T {
+  at.decompose(probe.position, probe.quaternion, probe.scale);
+  return probe;
+}
+/** A material on each kind of geometry that wears another now, where its shaders aren't there yet. */
+/** What `material` will be drawn on where `geometry` is: with the tangents it asks for, which the mesh gets as it shows it (`giveTangents`). A few corners say what a shader is made for. */
+function geometryFor(material: THREE.Material, geometry: THREE.BufferGeometry): THREE.BufferGeometry {
+  const { attributes, index } = geometry;
+  const all = Object.entries(attributes);
+  if (!material.userData.needsTangents || attributes.tangent || !attributes.uv || !attributes.normal || all.some(([, a]) => !(a instanceof THREE.BufferAttribute))) return geometry;
+  const few = new THREE.BufferGeometry();
+  for (const [name, a] of all) few.setAttribute(name, new THREE.BufferAttribute(a.array.slice(0, 3 * a.itemSize), a.itemSize, a.normalized));
+  if (index) few.setIndex([0, 1, 2]);
+  giveTangents({ geometry: few }, material);
+  return few;
+}
+function probesInPlaceOf(meanwhile: THREE.Material, material: THREE.Material): THREE.Group | null {
+  const on = new Map<string, [THREE.BufferGeometry, THREE.Matrix4]>();
+  sceneView.root.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh || ![mesh.material].flat().includes(meanwhile)) return;
+    const layout = layoutOf(mesh.geometry, mesh.matrixWorld);
+    if (!on.has(layout)) on.set(layout, [geometryFor(material, mesh.geometry), mesh.matrixWorld]);
+  });
+  for (const [layout, [geometry, at]] of on) if (isCompiledOn(material, geometry, at)) on.delete(layout);
+  return on.size ? new THREE.Group().add(...[...on.values()].map(([geometry, at]) => probeAt(new THREE.Mesh(geometry, material), at))) : null;
+}
 compileMaterialsAhead(
-  async (material) => {
-    const v = viewports.value;
-    const camera = v?.views[0]?.camera;
-    if (!v || !camera) return;
-    await v.renderer.compileAsync(new THREE.Mesh(probeGeometry(!!material.userData.needsTangents), material), camera, v.scene);
+  async (material, meanwhile) => {
+    await compiledForViews(probesInPlaceOf(meanwhile, material) ?? new THREE.Mesh(probeGeometry(!!material.userData.needsTangents), material), { later: true });
+    // What came to wear it meanwhile: on geometry without UVs, say, it is another shader, which the draw that swapped it in made.
+    for (let more, k = 0; k < 4 && (more = probesInPlaceOf(meanwhile, material)); k++) await compiledForViews(more);
   },
   (id) => {
     const doc = model.doc;
     sceneView.redraw(Object.values(doc.nodes).filter((n) => n.material && (n.material === id || doc.materials?.[n.material]?.type === "multi")).map((n) => n.id));
+    placedMaterialReady(id);
+  },
+);
+/** Grows as a code map's function has been read by the compiler, for the editor to say what it found. */
+export const codeMapChecks = ref(0);
+checkCodeMapsOn(
+  async () => {
+    while (!viewports.value) await new Promise((r) => setTimeout(r, 50));
+    return (viewports.value.renderer.backend as unknown as { device: GPUDevice }).device;
+  },
+  () => {
+    codeMapChecks.value++;
+    placedMaterialReady();
+    syncMaterials(model.doc);
+    viewports.value?.requestRender();
   },
 );
 let bitmapProblem = "";
-onVertexBaked(() => viewports.value?.requestRender());
+onVertexBaked(() => {
+  sceneView.drawingsChanged();
+  viewports.value?.requestRender();
+});
 onTextureReady(() => {
   // A Camera Map's frame is its image's shape: known once the image is in.
   queueMicrotask(syncCameraMaps);
   if (bitmapProblem && problem.value === bitmapProblem) problem.value = "";
-  // A material drawn from a MaterialX document that went without this image is made again with it (build.ts).
+  // A material drawn from a MaterialX document that went without this image is made again with it (build.ts): the open
+  // scene's last, whose records stand where a placed scene has a material of the same id.
+  placedMaterialReady();
   syncMaterials(model.doc);
   viewports.value?.requestRender();
 });
 onMapLinked(() => viewports.value?.requestRender());
+// A Bitmap's path is read in the open host's folder or the project folder: another one is looked in at once, not at the next edit.
+watch([openHost, folderRead, diskKey], () => {
+  syncMaterials(model.doc);
+  viewports.value?.requestRender();
+});
+// And what else the scene open from the disk names, once it was looked for anew.
+watch(diskLooked, () => {
+  void link();
+  forgetVolumeHeaders();
+});
 onVolumeRead(() => viewports.value?.requestRender());
 onTextureFailed((name) => {
   problem.value = bitmapProblem = `${name} can't be shown: its file couldn't be read as an image.`;
@@ -1285,7 +1639,7 @@ export function listenForKeys(): () => void {
   // Ctrl+V comes through the paste event (pasteReference.ts): an image on the clipboard makes a reference plane, anything
   // else clones, as the key does in Max. Run here it would cancel the paste before the clipboard could be read.
   const paste = (b: { action: string; keys: string }) => b.action === "edit.clone" && b.keys.replace(/s/g, "").toLowerCase() === "ctrl+v";
-  const stopKeys = bindKeys(window, { ...keymap, keys: keymap.keys.filter((b) => !paste(b)) }, (id) => actions.run(id));
+  const stopKeys = bindKeys(window, { ...keymap, keys: keymap.keys.filter((b) => !paste(b)) }, (id) => actions.run(id), popupOpen);
   let stopPaste = () => {};
   void import("./pasteReference.ts").then(({ listenForPaste }) => (stopPaste = listenForPaste()));
   return () => {

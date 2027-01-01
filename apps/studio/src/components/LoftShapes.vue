@@ -46,7 +46,7 @@ function getShape() {
 }
 
 // The list keeps its order as it is edited (the engine sorts by level), so a row dragged past another stays the same
-// entry: sorted, the dragged spinner went on writing the other shape's level (a review, 2026-12-07). Shown by level.
+// entry: sorted, the dragged spinner went on writing the other shape's level. Shown by level.
 const setAt = (k: number, at: number) => emit("change", entries.value.map((e, j) => (j === k ? { ...e, at } : e)));
 const remove = (k: number) => emit("change", entries.value.filter((_, j) => j !== k));
 </script>

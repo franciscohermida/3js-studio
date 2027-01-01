@@ -9,14 +9,14 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "type-check": "tsrs --noEmit",
+    "type-check": "tsrs --noEmit && tsrs --noEmit -p tsconfig.apps.json",
     "release": "vpx ./scripts/release.ts"
   },
   "dependencies": {
     "@3js-studio/scene": "workspace:*"
   },
   "peerDependencies": {
-    "three": ">=0.187.0"
+    "three": ">=0.188.0"
   },
   "devDependencies": {
     "@types/three": "catalog:",

@@ -1,4 +1,4 @@
-// Light baked into lightmaps, the preview baker: three 0.187's LightMapper rasterises the
+// Light baked into lightmaps, the preview baker: three's LightMapper rasterises the
 // chosen objects in their lightmap UVs (map channel 2, `uv1`) and gathers, for each texel, the irradiance a
 // LightProbeGrid baked over the scene gives at that point; with "all", the scene's lights' direct light too. The
 // result is linear irradiance in lux, without base colour or exposure, as `material.lightMap` takes it. The quality baker is
@@ -9,9 +9,12 @@ import { bakesDirect, metresPerUnit, type Id, type NodeBake, type SceneNode } fr
 import { useLocalStorage } from "@vueuse/core";
 import * as THREE from "three";
 import { shallowRef, watch } from "vue";
+import { drawCameraDepths } from "../cameraMaps.ts";
+import { setShadowsAside } from "../castShadows.ts";
 import { addAsset, assetOf, assetVersion } from "../materials/assets.ts";
 import type { BakedLight, BakeLooks } from "../sceneView.ts";
-import { actions, docVersion, model, nodeIdOf, problem, sceneView, selected, studioEnvironment, viewports } from "../studio.ts";
+import { onPlacedLights } from "../placedLights.ts";
+import { actions, docVersion, lightIdOf, model, problem, sceneView, selected, studioEnvironment, viewports } from "../studio.ts";
 
 /** Whether the views draw bakes (View > Show Baked Lighting), each person's own. */
 export const showBakedLight = useLocalStorage("3js-studio:show-baked-light", true);
@@ -21,7 +24,7 @@ export const baking = shallowRef<{ samples: number; total: number; /** What it i
 export interface BakeLightOptions {
   /** The atlas's side in texels (1024). */
   size?: number;
-  /** Samples accumulated, at most 256 (64): LightMapper accumulates in half floats. */
+  /** Samples accumulated, at most 1024 (64): what LightMapper takes where the GPU can't blend floats. */
   samples?: number;
   /** "bounce" (the default): only light off other surfaces is baked, the lights' direct light stays live in the views. */
   light?: "bounce" | "all";
@@ -44,8 +47,8 @@ function bakedLightFor(node: SceneNode): BakedLight | null {
   return showBakedLight.value ? lightOf(node) : null;
 }
 
-/** A bake's image as a texture on its channel, loaded from its asset the first time (the node drawn again once it is). */
-function image(key: string, channel: number, kind: "exr" | "png", srgb = false): THREE.Texture | null {
+/** A bake's image (`directions`: the three of a light, one above another in it) as a texture on its channel, loaded from its asset the first time (the node drawn again once it is). */
+function image(key: string, channel: number, kind: "exr" | "directions" | "png", srgb = false): THREE.Texture | null {
   const known = textures.get(key);
   if (known instanceof THREE.Texture) return known;
   if (known) return null;
@@ -55,10 +58,12 @@ function image(key: string, channel: number, kind: "exr" | "png", srgb = false):
   void (async () => {
     try {
       let texture: THREE.Texture;
-      if (kind === "exr") {
+      if (kind !== "png") {
         const { EXRLoader } = await import("three/addons/loaders/EXRLoader.js");
         const parsed = new EXRLoader().setDataType(THREE.HalfFloatType).parse(asset.bytes.buffer.slice(asset.bytes.byteOffset, asset.bytes.byteOffset + asset.bytes.byteLength) as ArrayBuffer);
-        texture = new THREE.DataTexture(parsed.data as never, parsed.width, parsed.height, THREE.RGBAFormat, THREE.HalfFloatType);
+        // The directions as layers: one above another, those of 4096 are higher than a texture may be
+        texture = kind === "directions" ? new THREE.DataArrayTexture(parsed.data as never, parsed.width, parsed.height! / 3, 3) : new THREE.DataTexture(parsed.data as never, parsed.width, parsed.height);
+        [texture.format, texture.type] = [THREE.RGBAFormat, THREE.HalfFloatType];
         texture.magFilter = texture.minFilter = THREE.LinearFilter;
       } else {
         // The PNG's top row is v = 1 (the atlas was read back from its top, as a Bitmap map reads the material bakes):
@@ -88,7 +93,7 @@ function lightOf(node: SceneNode): BakedLight | null {
   const map = image(bake.lightMap, bake.channel, "exr");
   if (!map) return null;
   // Without its direction until that has loaded: the light is right, and a normal map reads a moment later.
-  const direction = bake.direction ? (image(bake.direction, bake.channel, "exr") ?? undefined) : undefined;
+  const direction = bake.direction ? (image(bake.direction, bake.channel, "directions") ?? undefined) : undefined;
   const live = bake.live ? sceneView.threeLightsOf(bake.live) : bake.light === "all" ? [] : null;
   return { map, direction, live, intensity: (bake.intensity ?? 1) * 2 ** (viewExposure() - (bake.exposure ?? 0)) };
 }
@@ -133,12 +138,13 @@ export function redrawBaked() {
 
 /** The meshes the views draw for these nodes, each with its bake channel's UVs (none asked for: `null`); throws naming the first without. */
 export function bakeMeshes(ids: Id[], channel: number | null): THREE.Mesh[] {
-  const attribute = channel === null ? null : `uv${channel - 1}`;
+  const attribute = channel === null ? null : channel === 1 ? "uv" : `uv${channel - 1}`;
   const meshes: THREE.Mesh[] = [];
   for (const id of ids) {
     const node = model.doc.nodes[id];
     if (!node) continue;
-    const own = sceneView.partsOf(id).filter((o): o is THREE.Mesh => o instanceof THREE.Mesh && !!o.geometry.getAttribute("position")?.count);
+    // Packed copies share one set of UVs, so one page can't hold light for each: they are left out.
+    const own = sceneView.partsOf(id).filter((o): o is THREE.Mesh => o instanceof THREE.Mesh && !(o instanceof THREE.InstancedMesh) && !!o.geometry.getAttribute("position")?.count);
     if (!own.length) continue;
     const without = attribute ? own.find((m) => !m.geometry.getAttribute(attribute)) : undefined;
     if (without) throw new Error(`${node.name} has no UVs on map channel ${channel}: unwrap it for baking first (Rendering > Unwrap Selection for Baking, or studio.unwrap([…], { mode: "lightmap", channel: ${channel} })).`);
@@ -179,6 +185,9 @@ function lightingForBake(scene: THREE.Scene, root: THREE.Object3D, box: THREE.Bo
   scene.traverse((o) => {
     if (o.visible && !o.children.length && notSurface(o)) keep(o, "visible", false);
   });
+  // The views' own shadows are set for looking at, not for a bake: these are the bake's, made from nothing.
+  undo.push(setShadowsAside());
+  keep(renderer.shadowMap, "enabled", false);
   const own: THREE.Light[] = [];
   scene.traverse((o) => {
     if (o instanceof THREE.Light && !(o as { isLightProbeGrid?: boolean }).isLightProbeGrid && o.visible && !aid(o)) own.push(o);
@@ -252,23 +261,25 @@ export async function bakeLight(ids: Id[], options: BakeLightOptions = {}): Prom
   if (baking.value) throw new Error("A bake is already running.");
   const channel = Math.round(options.channel ?? 2);
   const size = Math.round(options.size ?? 1024);
-  const total = Math.min(256, Math.max(1, Math.round(options.samples ?? 64)));
+  const total = Math.min(1024, Math.max(1, Math.round(options.samples ?? 64)));
   const light = options.light ?? "bounce";
   const meshes = bakeMeshes(ids, channel);
   const renderer = v.renderer;
   const scene = v.scene;
   baking.value = { samples: 0, total };
   redrawBaked();
-  const [{ LightProbeGrid }, { LightMapper }, { lightProbeGridIrradiance }] = await Promise.all([
+  const [{ LightProbeGrid }, { LightMapper }, { evaluateGridIrradiance }, { texture3D, uniform, vec3 }] = await Promise.all([
     import("three/addons/lighting/LightProbeGrid.js"),
     import("three/addons/lighting/LightMapper.js"),
     import("three/addons/tsl/lighting/LightProbeGridNode.js"),
+    import("three/tsl"),
   ]);
   let grid: InstanceType<typeof LightProbeGrid> | null = null;
   let mapper: InstanceType<typeof LightMapper> | null = null;
   let lighting: ReturnType<typeof lightingForBake> | null = null;
   try {
     await renderer.init();
+    drawCameraDepths(renderer);
     // The probes over everything drawn, so light from what isn't baked still bounces onto what is.
     sceneView.root.updateMatrixWorld(true);
     const box = new THREE.Box3();
@@ -310,15 +321,24 @@ export async function bakeLight(ids: Id[], options: BakeLightOptions = {}): Prom
       if (shadow) shadow.autoUpdate = false;
     }
     // Each light's own Baked Light setting first, then the recipe's.
-    const byNode = new Map(sceneView.lights().map((l) => [l.id, l]));
+    const byId = new Map(sceneView.lights().map((l) => [l.id, l]));
     const bakes = (l: THREE.Light) => {
-      const params = byNode.get(nodeIdOf(l) ?? "")?.params;
+      const params = byId.get(lightIdOf(l) ?? "")?.params;
       return params ? bakesDirect(params, light) : light === "all";
     };
     const lights = lighting.lights.filter(bakes);
-    const live = [...byNode.values()].filter((l) => l.type !== "domeLight" && !bakesDirect(l.params, light)).map((l) => l.id);
-    const probes = grid;
-    mapper = new LightMapper(renderer, size, (position, normal) => lightProbeGridIrradiance(probes, position, normal), { lights });
+    const live = [...byId.values()].filter((l) => l.type !== "domeLight" && !bakesDirect(l.params, light)).map((l) => l.id);
+    // The probes' light at a point, as three's own grid light reads it (its LightProbeGridNode.js, MIT): half a probe's spacing off the surface, and no
+    // nearer the grid's faces than its outermost probes.
+    const probes = texture3D(grid.texture!);
+    const min = uniform(grid.boundingBox.min);
+    const count = uniform(grid.resolution);
+    const range = uniform(grid.boundingBox.max).sub(min);
+    const half = vec3(0.5).div(count);
+    mapper = new LightMapper(renderer, size, (position, normal) => {
+      const at = position.add(normal.mul(range.div(count)).mul(0.5)).sub(min).div(range).clamp(half, half.oneMinus());
+      return evaluateGridIrradiance(probes, at, count, normal);
+    }, { lights });
     mapper.addObjects(meshes);
     // In steps, so the window shows it going and the page stays alive.
     for (let done = 0; done < total; ) {
@@ -382,8 +402,11 @@ export function registerBaking(hook: { bakedLightFor?: (node: SceneNode) => Bake
   // A light edited: the surfaces it lights live beside their bakes hold it, so they are drawn again with it as it is now.
   model.onChange((changes) => {
     if (!Object.values(model.doc.nodes).some((n) => n.bake?.live?.length)) return;
-    const lit = new Set(Object.values(model.doc.nodes).flatMap((n) => (model.doc.objects[n.object ?? ""]?.base.kind === "light" ? [`node:${n.id}`, `object:${n.object}`] : [])));
+    const lit = new Set(Object.values(model.doc.nodes).flatMap((n) => (["light", "scene"].includes(model.doc.objects[n.object ?? ""]?.base.kind ?? "") ? [`node:${n.id}`, `object:${n.object}`] : [])));
     if (changes.some((c) => lit.has(c.path.split("/")[0]!))) requestAnimationFrame(redrawBaked);
+  });
+  onPlacedLights(() => {
+    if (Object.values(model.doc.nodes).some((n) => n.bake?.live?.length)) requestAnimationFrame(redrawBaked);
   });
   actions.register("render.bakeLight", () => {
     const ids = [...selected.value];

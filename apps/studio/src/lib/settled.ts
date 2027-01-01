@@ -28,6 +28,15 @@ export async function pluginWorkDone(): Promise<void> {
   await Promise.all([...pending].map((wait) => wait().catch(() => undefined)));
 }
 
+/** What follows a plugin's drawing: a render kept up to date, which an edit reaches before the plugin has made what it asks for. */
+const following = new Set<() => void>();
+/** Calls `drew` whenever a plugin has drawn something anew; answers how to stop. */
+export function onPluginDrew(drew: () => void): () => void {
+  following.add(drew);
+  return () => following.delete(drew);
+}
+export const pluginDrew = (): void => following.forEach((drew) => drew());
+
 /** A render about to read the scene: the camera it renders through (null for one from no camera in particular, a bake) and its size. */
 export interface RenderView {
   camera: THREE.PerspectiveCamera | null;
@@ -112,7 +121,7 @@ export async function materialsSettled(limit: number): Promise<{ images: number;
   // Drawn, the materials ask for their images; whole, they are drawn again, which may start another round (a graph that
   // went without its image is made again with it).
   await redrawn();
-  let left = await materialsReady(limit);
+  let left = await materialsReady(Math.max(100, until - performance.now()));
   await redrawn();
   left = await materialsReady(Math.max(100, until - performance.now()));
   await redrawn();

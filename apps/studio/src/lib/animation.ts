@@ -4,12 +4,12 @@
 //
 // Auto Key: while it's on, editing a keyable value keys it at the current time, in the same undo step, and a value
 // keyed for the first time also gets a key at the start of the segment holding what it was, as Max does.
-import { type AnimClip, animationOf, documentProblem, type Animation, type TimeTag, type AnimTrack, isKeyable, isKeyableValue, newAnimation, type Change, type Path, peek, sampleTrack, trackBelongsTo, trackId, trackPath, type Value, withKey, withKeys } from "@3js-studio/scene";
+import { type AnimClip, animationOf, editProblem, limitProblems, type Animation, type TimeTag, type AnimTrack, isKeyable, isKeyableValue, newAnimation, type Change, type Path, peek, playedAt, trackBelongsTo, trackId, trackPath, type Value, withKey, withKeys } from "@3js-studio/scene";
 import { computed, ref, watch } from "vue";
 import { modifierParameters } from "@open-formats/three-modifiers";
 
 import { actions, docVersion, model, selected, viewports } from "./studio.ts";
-import { sceneTime, specOf } from "@3js-studio/materials";
+import { sceneTime, settingsFor } from "@3js-studio/materials";
 import { setVolumeFrame } from "./volumes/fileVolume.ts";
 
 export const currentTime = ref(0);
@@ -52,7 +52,7 @@ export const timeTags = computed<TimeTag[]>(() => {
  * returned. The editor's own edits aren't checked as they are made, and a saved scene that fails the check won't open.
  */
 export function setTimeNames(which: "clips" | "tags", list: AnimClip[] | TimeTag[], label: string): string | null {
-  const problem = documentProblem({ ...model.doc, animation: { ...(model.doc.animation ?? newAnimation()), [which]: list.length ? list : undefined } });
+  const problem = editProblem({ ...model.doc, animation: { ...(model.doc.animation ?? newAnimation()), [which]: list.length ? list : undefined } }, limitProblems(model.doc));
   if (problem) return problem;
   model.transact(label, () => {
     if (!model.doc.animation) model.set("scene/animation", newAnimation());
@@ -72,7 +72,7 @@ export function evaluate(): void {
   if (!tracks.length) return;
   const writes: { path: Path; value: Value }[] = [];
   for (const track of tracks) {
-    const value = sampleTrack(track, currentTime.value);
+    const value = playedAt(model.doc, track, currentTime.value);
     if (value === undefined) continue;
     const held = peek(model.doc, track.path);
     // Only what it can stand in for: a track's value has the shape of what it animates.
@@ -142,10 +142,11 @@ const differs = (a: unknown, b: unknown) => JSON.stringify(a) !== JSON.stringify
 function settingDefault(path: Path): number | undefined {
   const [, table, id, name] = /^(modifier|material|map):([^/]+)\/params\/([^/]+)$/.exec(path) ?? [];
   if (!table || !id || !name) return undefined;
+  const record = (table === "material" ? model.doc.materials : model.doc.maps)?.[id];
   const d =
     table === "modifier"
       ? modifierParameters[model.doc.modifiers[id]?.type as keyof typeof modifierParameters]?.parameters.find((p) => p.name === name)?.default
-      : specOf((table === "material" ? model.doc.materials : model.doc.maps)?.[id]?.type ?? "")?.settings.find((s) => s.name === name)?.default;
+      : record && settingsFor(record).find((s) => s.name === name)?.default;
   return typeof d === "number" ? d : undefined;
 }
 

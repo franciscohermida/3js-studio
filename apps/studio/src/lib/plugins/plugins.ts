@@ -11,9 +11,11 @@
 import { helperSpec, type Id, type SceneDocument } from "@3js-studio/scene";
 import type { ToolDef } from "@3js-studio/script";
 import { useLocalStorage } from "@vueuse/core";
+import { outside } from "virtual:studio-plugins";
 import { type Component, computed, markRaw, ref, shallowReactive, shallowRef, watch } from "vue";
 
-import { actions, docVersion, model } from "../studio.ts";
+import { actions, docVersion, model, problem, sceneView } from "../studio.ts";
+import type { HandedStudio } from "./handed.ts";
 
 /** What `plugin.json` says of a plugin, before any of its code loads. */
 export interface PluginManifest {
@@ -48,13 +50,29 @@ const entries = import.meta.glob<PluginModule>("../../../../../plugins/*/studio/
 const folderOf = (path: string) => path.split("/").at(-2)!;
 
 /** The plugins in this studio, by name: each manifest and how to load its code. */
-export const plugins: ReadonlyMap<string, { manifest: PluginManifest; load: () => Promise<PluginModule> }> = new Map(
-  Object.entries(manifests).flatMap(([path, manifest]) => {
+export const plugins: ReadonlyMap<string, { manifest: PluginManifest; load: () => Promise<PluginModule> }> = new Map([
+  // Those kept in other repos, on this machine's dev server alone (hosts.local.json): each handed what it may use (handed.ts).
+  ...outside.map(({ manifest, load }) => [manifest.name, { manifest, load: () => handed(manifest, load) }] as const),
+  ...Object.entries(manifests).flatMap(([path, manifest]) => {
     const folder = folderOf(path);
     const load = entries[path.replace(/plugin\.json$/, "studio/index.ts")];
     return load && manifest.name === folder ? [[manifest.name, { manifest, load }] as const] : [];
   }),
-);
+]);
+async function handed(manifest: PluginManifest, load: () => Promise<unknown>): Promise<PluginModule> {
+  const [code, { studioFor }] = await Promise.all([load() as Promise<{ activate(studio: HandedStudio): void | Promise<void> }>, import("./handed.ts")]);
+  return {
+    async activate() {
+      await code.activate(studioFor(manifest));
+      // Its objects already in the scene drew nothing until now: drawn again with their kind known.
+      sceneView.redraw(Object.keys(model.doc.nodes));
+    },
+  };
+}
+// Its code changed on disk: what is drawn here was made by the code as the page loaded it (vite.config.ts).
+import.meta.hot?.on("3js-studio:plugin-changed", ({ plugin, file }: { plugin: string; file: string }) => {
+  if (loadedPlugins.value.includes(plugin)) problem.value = `${plugins.get(plugin)?.manifest.label ?? plugin} changed (${file}): reload the page to use it.`;
+});
 
 /** The plugins turned on in this browser (Customize): loaded as the page starts. */
 const turnedOn = useLocalStorage<string[]>("3js-studio:plugins-on", []);
@@ -116,6 +134,9 @@ export const objectPanels = shallowReactive(new Map<string, Component>());
 export function registerObjectPanel(type: string, panel: Component): void {
   objectPanels.set(type, markRaw(panel));
 }
+
+/** What an object says under its settings in Modify, by node. */
+export const objectNotes = shallowReactive(new Map<Id, string>());
 
 /** Floating windows, mounted beside the studio's own (each shows itself when it is open). */
 export const pluginWindows = shallowRef<Component[]>([]);

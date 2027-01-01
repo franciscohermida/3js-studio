@@ -485,6 +485,18 @@
         }
       },
       {
+        "group": "Material Output",
+        "parameters": [
+          "setMaterial",
+          "materialId"
+        ],
+        "enabled": {
+          "materialId": {
+            "setMaterial": true
+          }
+        }
+      },
+      {
         "group": "Smoothing",
         "parameters": [
           "smooth",
@@ -539,7 +551,18 @@
           "lengthRepeat",
           "widthRepeat",
           "normalize"
-        ]
+        ],
+        "enabled": {
+          "lengthRepeat": {
+            "mapCoords": true
+          },
+          "widthRepeat": {
+            "mapCoords": true
+          },
+          "normalize": {
+            "mapCoords": true
+          }
+        }
       },
       {
         "group": "Materials",
@@ -547,7 +570,244 @@
           "materialIds"
         ]
       }
+    ],
+    "stretch": [
+      {
+        "group": "Stretch",
+        "parameters": [
+          "stretch",
+          "amplify"
+        ]
+      },
+      {
+        "group": "Stretch Axis",
+        "parameters": [
+          "axis"
+        ]
+      },
+      {
+        "group": "Limits",
+        "parameters": [
+          "limitEffect",
+          "to",
+          "from"
+        ],
+        "enabled": {
+          "to": {
+            "limitEffect": true
+          },
+          "from": {
+            "limitEffect": true
+          }
+        }
+      }
+    ],
+    "noise": [
+      {
+        "group": "Noise",
+        "parameters": [
+          "seed",
+          "scale",
+          "fractal",
+          "roughness",
+          "iterations"
+        ],
+        "enabled": {
+          "roughness": {
+            "fractal": true
+          },
+          "iterations": {
+            "fractal": true
+          }
+        }
+      },
+      {
+        "group": "Strength",
+        "parameters": [
+          "strength"
+        ]
+      }
+    ],
+    "smooth": [
+      {
+        "group": "Smooth",
+        "parameters": [
+          "auto",
+          "threshold",
+          "groups"
+        ],
+        "enabled": {
+          "threshold": {
+            "auto": true
+          },
+          "groups": {
+            "auto": false
+          }
+        }
+      }
+    ],
+    "extrude": [
+      {
+        "group": "Extrude",
+        "parameters": [
+          "amount",
+          "segments"
+        ]
+      },
+      {
+        "group": "Capping",
+        "parameters": [
+          "capStart",
+          "capEnd"
+        ]
+      },
+      {
+        "group": "Mapping",
+        "parameters": [
+          "mapCoords",
+          "realWorldMapSize"
+        ],
+        "enabled": {
+          "realWorldMapSize": {
+            "mapCoords": true
+          }
+        }
+      }
+    ],
+    "bevel": [
+      {
+        "group": "Capping",
+        "parameters": [
+          "capStart",
+          "capEnd"
+        ]
+      },
+      {
+        "group": "Bevel Values",
+        "parameters": [
+          "startOutline",
+          "height1",
+          "outline1",
+          "useLevel2",
+          "height2",
+          "outline2",
+          "useLevel3",
+          "height3",
+          "outline3"
+        ],
+        "enabled": {
+          "height2": {
+            "useLevel2": true
+          },
+          "outline2": {
+            "useLevel2": true
+          },
+          "height3": {
+            "useLevel3": true
+          },
+          "outline3": {
+            "useLevel3": true
+          }
+        }
+      }
+    ],
+    "smartbevel": [
+      {
+        "group": "Bevel Options",
+        "parameters": [
+          "width",
+          "segments",
+          "depth",
+          "useSafeWidthLimit"
+        ]
+      },
+      {
+        "group": "Selection",
+        "parameters": [
+          "useUnsmoothedEdges",
+          "enableMinAngle",
+          "minAngle",
+          "enableMaxAngle",
+          "maxAngle"
+        ],
+        "enabled": {
+          "minAngle": {
+            "enableMinAngle": true
+          },
+          "maxAngle": {
+            "enableMaxAngle": true
+          }
+        }
+      },
+      {
+        "group": "Material Output",
+        "parameters": [
+          "useMaterialOutput",
+          "materialID"
+        ],
+        "enabled": {
+          "materialID": {
+            "useMaterialOutput": true
+          }
+        }
+      },
+      {
+        "group": "Smoothing Output",
+        "parameters": [
+          "smoothingThreshold"
+        ]
+      }
+    ],
+    "splinechamfer": [
+      {
+        "group": "Chamfer",
+        "parameters": [
+          "amount",
+          "depth",
+          "useRadius",
+          "useMinAngle",
+          "minAngle"
+        ],
+        "enabled": {
+          "minAngle": {
+            "useMinAngle": true
+          }
+        }
+      }
+    ],
+    "splinemirror": [
+      {
+        "group": "Spline Mirror",
+        "parameters": [
+          "axis",
+          "slice",
+          "flip",
+          "weld",
+          "threshold"
+        ],
+        "enabled": {
+          "threshold": {
+            "weld": true
+          }
+        }
+      }
     ]
+  },
+  "objects": {
+    "ellipse": { "thickness": { "outline": true } },
+    "egg": { "thickness": { "outline": true } },
+    "wrectangle": { "radius2": { "syncCornerFillets": false } },
+    "channel": { "radius2": { "syncCornerFillets": false } },
+    "angle": { "radius2": { "syncCornerFillets": false } },
+    "cable": { "slack": { "by": "slack" }, "length": { "by": "length" } },
+    "directLight": {
+      "hotspot": { "overshoot": false },
+      "falloff": { "overshoot": false },
+      "coneShape": { "overshoot": false },
+      "aspect": { "overshoot": false }
+    },
+    "sunLight": { "skyIntensity": { "sky": true } },
+    "physicalCamera": { "focusDistance": { "customFocus": true } }
   },
   "create": {
     "note": "Max's Create panel: the category buttons in order, each with the subcategories its list offers and, for each, the object types in the Object Type rollout's order (two columns, left to right). An empty list is a subcategory not built yet. Object types name @3js-studio/scene's primitives.",
@@ -604,7 +864,8 @@
               "star",
               "text",
               "helix",
-              "egg"
+              "egg",
+              "cable"
             ]
           },
           {

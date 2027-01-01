@@ -10,7 +10,7 @@ with a pipe section.
 - **Renderable Spline**, and `studio.tubeAlong`;
 - **Sweep** with a pipe or tube section.
 
-**Seen in runs:**
+**Seen in use:**
 - Two builds of a chair computed the fillet arcs themselves: one passed them to `studio.tubeAlong`, the other to its
   own sweep.
 - Stretchers end inside the legs they meet (butt joints).

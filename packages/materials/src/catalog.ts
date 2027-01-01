@@ -67,8 +67,8 @@ const MATERIALS: Record<string, [string[], string, string[], true?]> = {
 };
 
 const MAX_MAPS: Record<string, [string, string[]]> = {
-  bitmap: ["An image file on the UVs, tiled, offset and turned as Max's Bitmap.", ["image", "max"]],
-  code: ["Your own map as one WGSL function of the surface (UVs, object and world position, normal), the scene's time and its own inputs A, B (colours) and X, Y (numbers), each of which takes a map: what no other map or node does, animated by the timeline. The views and games draw it live; the path tracers get it baked. Nodes first: a group of MaterialX nodes reaches every renderer.", ["code", "shader", "pattern", "animated"]],
+  bitmap: ["An image file on the UVs, tiled, offset and turned as Max's Bitmap. Break Up Tiling lays it in random overlapping patches, so a photograph repeated over a wide floor or wall doesn't show as a grid; Patch Turn is how far each patch may turn (0 for planks and brushed metal, 180 for gravel, soil, concrete).", ["image", "max"]],
+  code: ["Your own map as one WGSL function of the surface (UVs, object and world position on Z up axes, normal, a pixel's width), the scene's time and inputs of its own that its function names (paint: vec3f, wear: f32), each of which takes a map: what no other map or node does, animated by the timeline, at any resolution, with a library of noises, cells and patterns to call. In a bump slot its number is a height. The views and games draw it live; the path tracers get it baked. script_reference \"map:code\" lists the library; the guide's note code-maps has the method.", ["code", "shader", "pattern", "animated", "procedural"]],
   checker: ["Two colours in checks over the UVs (Tiling sets how many): test patterns, tiles.", ["pattern", "max"]],
   noise: ["Two colours (each may be a map) mixed by Max's Noise (Regular, Fractal or Turbulence; Size, High and Low, Levels, Phase): on the UVs (Source Explicit Map Channel, drawn as an image) or through space (Object XYZ, World XYZ, with offsets to key for drift), as a Fog Volume's Density Map takes it. Surfaces render it through space in the views only so far.", ["pattern", "noise", "max", "3d"]],
   smoke: ["Max's Smoke: wisps of turbulence (Size, Phase, # Iterations, Exponent) between two colours or maps, through space: smoke, steam, thin cloud in a Fog Volume's Density Map.", ["pattern", "noise", "max", "3d"]],
@@ -82,7 +82,7 @@ const MAX_MAPS: Record<string, [string, string[]]> = {
   rgbTint: ["Tints a map's red, green and blue channels by three colours.", ["color", "max"]],
   normalBump: ["A normal map (and an extra bump) on the normal slot: relief without geometry.", ["bump", "image", "max"]],
   vertexColor: ["The colours painted on the mesh's vertices.", ["geometry", "max"]],
-  cameraMap: ["Camera Map Per Pixel: an image projected from a camera, for matte painting.", ["image", "max"]],
+  cameraMap: ["Camera Map Per Pixel: an image projected from a camera (by its name), for matte painting. It goes through everything in the frame unless ZBuffer Mask (useZBuffer: true) is on: then what the camera can't see takes the Outside colour, so white over a black Outside, baked, is a mask of what was seen.", ["image", "max"]],
 };
 
 const VRAY_MAPS: Record<string, string> = {

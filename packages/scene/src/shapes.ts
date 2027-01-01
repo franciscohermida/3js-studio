@@ -1,6 +1,7 @@
 // Max's shapes as data, the Create panel's Splines and Extended Splines: each one's parameters with Max's
 // labels and defaults (the engine's `shapeParameters` in @open-formats/three-modifiers, read from 3ds Max 2027),
 // and how it is made with the mouse. Line has no parameters: its points are the object.
+import { cableSpec } from "./cables.ts";
 import type { PrimitiveParameter, PrimitiveSpec } from "./primitives.ts";
 
 const length = (name: string, label: string, def: number): PrimitiveParameter => ({ name, label, kind: "number", unit: "length", default: def, min: 0 });
@@ -47,8 +48,10 @@ export const shapeSpecs: readonly PrimitiveSpec[] = [
     ],
     steps: ["point"],
   },
+  // Not Max's: a lead between two points, laid on what is there (cables.ts).
+  cableSpec,
 ];
-for (const spec of shapeSpecs) if (spec.type !== "line") (spec.parameters as PrimitiveParameter[]).push(...interpolation);
+for (const spec of shapeSpecs) if (spec.type !== "line" && spec !== cableSpec) (spec.parameters as PrimitiveParameter[]).push(...interpolation);
 
 export const shapeSpec = (type: string): PrimitiveSpec | undefined => shapeSpecs.find((s) => s.type === type);
 export const isShapeType = (type: string): boolean => !!shapeSpec(type);

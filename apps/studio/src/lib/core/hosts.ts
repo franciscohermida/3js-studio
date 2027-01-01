@@ -275,7 +275,6 @@ export function worldQuery(meshes: THREE.Mesh[]): WorldQuery {
       const a = new THREE.Vector3();
       const b = new THREE.Vector3();
       const c = new THREE.Vector3();
-      const triBox = new THREE.Box3();
       const localBox = new THREE.Box3();
       const instance = new THREE.Matrix4();
       const world = new THREE.Matrix4();
@@ -298,7 +297,13 @@ export function worldQuery(meshes: THREE.Mesh[]): WorldQuery {
               a.copy(tri.a).applyMatrix4(world);
               b.copy(tri.b).applyMatrix4(world);
               c.copy(tri.c).applyMatrix4(world);
-              if (triBox.setFromPoints([a, b, c]).intersectsBox(reach)) out.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
+              // Its box against the reach, with nothing allocated: a cable's reach in a room is a hundred thousand of these.
+              if (
+                Math.max(a.x, b.x, c.x) >= reach.min.x && Math.min(a.x, b.x, c.x) <= reach.max.x &&
+                Math.max(a.y, b.y, c.y) >= reach.min.y && Math.min(a.y, b.y, c.y) <= reach.max.y &&
+                Math.max(a.z, b.z, c.z) >= reach.min.z && Math.min(a.z, b.z, c.z) <= reach.max.z
+              )
+                out.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
               return false;
             },
           });

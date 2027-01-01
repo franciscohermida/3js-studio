@@ -18,6 +18,9 @@ derive from Open Shading Language, Copyright (c) 2009-2010 Sony Pictures Imagewo
 ([LICENSES/MaterialX-OSL-BSD-3-Clause.txt](LICENSES/MaterialX-OSL-BSD-3-Clause.txt)). Changes: Rust, values of up
 to four components, the shading point's geometry from boa-ray's renderer.
 
+The same graphs on the GPU, under the same copyrights and licences: `crates/boa-ray-gpu/src/graph_noise.wgsl` is that noise and
+`graph_help.wgsl` the small operators (HSV, rotation, normal maps), both in WGSL, and `graphs.rs` writes the nodes out as WGSL.
+
 ## Prague sky model
 
 `crates/boa-ray-import/src/prague.rs` ports `PragueSkyModel.cpp` and `.h` (radiance and transmittance only, the solar
@@ -41,9 +44,10 @@ Rust and WGSL, boa-ray's sampling and shading frame.
 `devices/gpu/gpu_{autoexposure,input_process,output_process}.h`: autoexposure, the PU transfer function, padding),
 and `packages/wasm/src/oidn-network.ts` builds OIDN's U-Net (`training/model.py`) as an ONNX model from OIDN's
 `.tza` weights. `packages/wasm/src/lightmap-denoise.ts` follows its RTLightmap filter (`core/rtlightmap_filter`).
+`packages/wasm/src/card.ts` does the RT filter's steps (autoexposure, padding) in WGSL.
 Copyright 2018 Intel Corporation. Apache License 2.0
 ([LICENSES/OIDN-Apache-2.0.txt](LICENSES/OIDN-Apache-2.0.txt)). https://github.com/RenderKit/oidn and
-https://github.com/RenderKit/oidn-weights. Changes: TypeScript, one tile. `crates/boa-ray-denoise` links nothing of OIDN:
+https://github.com/RenderKit/oidn-weights. Changes: TypeScript and WGSL, one tile. `crates/boa-ray-denoise` links nothing of OIDN:
 it loads an installed OIDN library at run time.
 
 The trained weights (https://github.com/RenderKit/oidn-weights, Apache License 2.0) are not in the repo:
@@ -78,4 +82,19 @@ chapter 6 (Carsten Wächter and Nikolaus Binder, "A Fast and Robust Method for A
 https://github.com/Apress/ray-tracing-gems). Copyright 2019 NVIDIA. MIT License
 ([LICENSES/RayTracingGems-MIT.txt](LICENSES/RayTracingGems-MIT.txt)). Changes: Rust and WGSL.
 
-None of the Apache-2.0 projects above ships a NOTICE file (checked 2026-12-14), so there is none to pass on.
+## Khronos PBR Neutral tone mapper
+
+`neutral` in `packages/wasm/src/card.ts` is `PBR_Neutral/pbrNeutral.glsl` of Khronos' ToneMapping. Copyright 2024 The Khronos
+Group, Inc. Apache License 2.0 ([LICENSES/ToneMapping-Apache-2.0.txt](LICENSES/ToneMapping-Apache-2.0.txt)).
+https://github.com/KhronosGroup/ToneMapping. Changes: WGSL.
+
+## PCG hashes
+
+`hashU` and `hashV` in `crates/boa-ray-code/src/known.wgsl`, the same two in Rust in `known.rs`, `hashU` in the sample maps
+(`crates/boa-ray-code/maps`), and `pcg` and `rnd` in `crates/boa-ray-gpu/src/kernel.wgsl` are the `pcg` and `pcg3d` hashes
+of Mark Jarzynski and Marc Olano, "Hash Functions for GPU Rendering" (https://jcgt.org/published/0009/03/02/). Copyright
+2020 Mark Jarzynski & Marc Olano. MIT License ([LICENSES/PCG3D-MIT.txt](LICENSES/PCG3D-MIT.txt)).
+https://github.com/markjarzynski/PCG3D. Changes: WGSL and Rust. `pcg` is after Melissa O'Neill's PCG generators
+(https://www.pcg-random.org).
+
+None of the Apache-2.0 projects above ships a NOTICE file (checked 2026-12-14, Khronos' 2027-01-01), so there is none to pass on.

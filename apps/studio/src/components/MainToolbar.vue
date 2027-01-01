@@ -10,7 +10,7 @@ import { AlignCenterVertical, Columns2, LayoutGrid, Lock, LockOpen, PanelLeft, R
 import { computed } from "vue";
 
 import { explorerOpen } from "../lib/panels.ts";
-import { actions, historyVersion, keymap, model, selectionLocked } from "../lib/studio.ts";
+import { actions, canLockSelection, historyVersion, keymap, model, selectionLocked } from "../lib/studio.ts";
 import NamedSets from "./NamedSets.vue";
 import RenderButtons from "./RenderButtons.vue";
 import SnapControls from "./SnapControls.vue";
@@ -43,7 +43,7 @@ const history = computed(() => {
     <span class="mx-1 h-5 w-px shrink-0 bg-rule" aria-hidden="true" />
 
     <ToolButtons class="shrink-0" />
-    <button type="button" class="grid size-7 shrink-0 place-items-center rounded-[3px]" :class="button(selectionLocked)" :aria-pressed="selectionLocked" :title="`Selection Lock Toggle${key('selection.lock')}: clicks in the views leave the selection as it is`" @click="actions.run('selection.lock')">
+    <button type="button" class="grid size-7 shrink-0 place-items-center rounded-[3px] disabled:opacity-35 disabled:hover:bg-transparent" :class="button(selectionLocked)" :disabled="!canLockSelection" :aria-pressed="selectionLocked" :title="`Selection Lock Toggle${key('selection.lock')}: clicks in the views leave the selection as it is, and a drag anywhere moves it`" @click="actions.run('selection.lock')">
       <Lock v-if="selectionLocked" class="size-4" aria-hidden="true" />
       <LockOpen v-else class="size-4" aria-hidden="true" />
       <span class="sr-only">Selection Lock Toggle</span>

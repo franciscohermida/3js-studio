@@ -8,6 +8,8 @@ export interface CookedGeometry {
   index: THREE.TypedArray | null;
   groups: { start: number; count: number; materialIndex?: number }[];
   userData: Record<string, unknown>;
+  /** Its bounds (centre and radius), when the worker worked them out. */
+  sphere?: [number, number, number, number];
 }
 
 export interface CookedObject {
@@ -57,7 +59,7 @@ export function toCooked(geometry: THREE.BufferGeometry): CookedGeometry {
 }
 
 /** Every buffer a message holds (its attributes, its index, the arrays in its notes), to give away with it. */
-export function buffersOf(cooked: CookedObject): ArrayBuffer[] {
+export function buffersOf(cooked: Pick<CookedObject, "surface" | "lines">): ArrayBuffer[] {
   const out = new Set<ArrayBuffer>();
   const take = (v: unknown, depth: number) => {
     if (ArrayBuffer.isView(v)) {
@@ -68,12 +70,13 @@ export function buffersOf(cooked: CookedObject): ArrayBuffer[] {
   return [...out];
 }
 
-/** The message as a geometry again, its bounding sphere worked out as sceneView's own. */
+/** The message as a geometry again. */
 export function fromCooked(c: CookedGeometry): THREE.BufferGeometry {
   const geometry = new THREE.BufferGeometry();
   for (const [name, array, itemSize, normalized] of c.attributes) geometry.setAttribute(name, new THREE.BufferAttribute(array, itemSize, normalized));
   if (c.index) geometry.setIndex(new THREE.BufferAttribute(c.index, 1));
   for (const g of c.groups) geometry.addGroup(g.start, g.count, g.materialIndex);
   geometry.userData = c.userData;
+  if (c.sphere) geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(c.sphere[0], c.sphere[1], c.sphere[2]), c.sphere[3]);
   return geometry;
 }

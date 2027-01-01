@@ -4,10 +4,10 @@
 // byte is two letters, to write, hold and read.
 import type { BoaRayFile } from "@boxofapps/ray-wasm";
 import { sameMesh, writeVrmesh } from "@3js-studio/renderers/vrmesh";
-import { VOLUME_FILE, type Vrscene, type VrPlugin, vrsceneText } from "./vrscene.ts";
+import { type Vrscene, type VrPlugin, vrsceneText } from "./vrscene.ts";
 
 /** Numbers in a mesh's positions past which it goes as a file. */
-const HEAVY = 3000;
+export const HEAVY = 3000;
 
 export interface SceneEdit {
   plugins: string;
@@ -70,10 +70,10 @@ export class SceneSender {
       accepted: () => {
         this.#has = next;
         this.#asFiles = asFiles;
-        for (const f of scene.files) this.#files.add(f.name);
-        // boa-ray lets go of a file its scene no longer names: a volume's frame left behind is sent again if it comes back.
-        const volumes = new Set((scene.volumes ?? []).map((v) => v.name));
-        for (const name of this.#files) if (name.startsWith(VOLUME_FILE) && !volumes.has(name)) this.#files.delete(name);
+        // boa-ray lets go of a file its scene no longer names, so only this scene's count as had: what comes back is sent again (a volume's
+        // frame, a function put back by Undo).
+        const volumes = (scene.volumes ?? []).map((v) => v.name).filter((name) => this.#files.has(name));
+        this.#files = new Set([...scene.files.map((f) => f.name), ...volumes]);
       },
     };
   }

@@ -5,10 +5,11 @@
 import { materialsReady } from "@3js-studio/materials";
 import { type MeshData, sameMesh, writeVrmesh } from "@3js-studio/renderers/vrmesh";
 import { currentTime, showFrame } from "../animation.ts";
-import { materialsSettled, pause, sceneArrived, sceneArriving, yieldToPage } from "../settled.ts";
+import { materialsSettled, pause, pluginWorkDone, sceneArrived, sceneArriving, yieldToPage } from "../settled.ts";
 import { model } from "../studio.ts";
 import { objectNameOf, pluginsForRender } from "./render.ts";
-import { type VrPlugin, vrsceneText } from "./vrscene.ts";
+import { type VrPlugin, type Vrscene, vrsceneText } from "./vrscene.ts";
+import { HEAVY } from "./vrsceneEdit.ts";
 
 export interface RangeOptions {
   from: number;
@@ -21,6 +22,13 @@ export interface RangeOptions {
    */
   proxies?: Record<string, string>;
   bakeChannel?: number;
+  /** For V-Ray, which has no plugin for a Code Map: their slots go at their own values. */
+  forVRay?: boolean;
+  /**
+   * How each frame's scene is written, given the names of the files the range has already: as `pluginsForRender` does, for a
+   * renderer on the disk, without one. With one, the static meshes past `HEAVY` go as files too, as the tab sends its own renderer them.
+   */
+  scene?: (has: (name: string) => boolean) => Promise<Vrscene>;
   /** Takes each file as it is made, so a long range isn't held in memory. */
   write: (name: string, bytes: Uint8Array) => Promise<void>;
   progress?: (done: number, total: number) => void;
@@ -42,6 +50,11 @@ export interface RangeResult {
   bytes: number;
   /** What the scene went without (images that hadn't loaded). */
   warning?: string;
+  /** The materials written plain, and the maps left out beside or under Code Maps, as `Vrscene` has them. */
+  plain?: string[];
+  /** The Bitmaps with Break Up Tiling written repeating. */
+  repeating?: string[];
+  without?: Vrscene["without"];
 }
 
 /** A value's history: the frame each new value began, and the last frame it was seen. */
@@ -110,6 +123,8 @@ export async function writeRange(options: RangeOptions): Promise<RangeResult> {
       // The first frame waits for the views to redraw and the materials to be whole; a later one only where more is on its way
       // than the first frame was left without: six redraws a frame were 0.9 s of each frame, spent waiting, and an image that
       // never came cost every frame the whole wait.
+      // What plugins make for the frame, each frame's own: the wait below has it only where it is taken.
+      if (k) await pluginWorkDone();
       const now = k ? await materialsReady(0) : null;
       if (!now || now.images > unloaded.images || now.compiling > unloaded.compiling) {
         const left = await materialsSettled(15_000);
@@ -118,8 +133,11 @@ export async function writeRange(options: RangeOptions): Promise<RangeResult> {
       // Something of the scene on its way again (another scene opened meanwhile, a file read again): never a frame without it.
       const left = sceneArriving().length ? await sceneArrived(60_000) : [];
       if (left.length) throw new Error(`Part of the scene was on its way again at frame ${frame} (${left.join("; ")}), so its scene.vrscene wasn't written.`);
-      const written = await pluginsForRender(options.bakeChannel);
+      const written = await (options.scene ? options.scene((name) => sent.has(name)) : pluginsForRender(options.bakeChannel, options.forVRay));
       for (const { node, mesh } of written.nodes) objects.set(node, objectNameOf(mesh));
+      if (written.plain?.length) result.plain = written.plain;
+      if (written.repeating?.length) result.repeating = written.repeating;
+      if (written.without?.length) result.without = written.without;
       const proxied = new Map<string, string>();
       for (const [node, object] of objects) {
         const file = options.proxies?.[object];
@@ -177,7 +195,9 @@ export async function writeRange(options: RangeOptions): Promise<RangeResult> {
     // Not there for part of the range (hidden, switched off): its Node or light is shown by a key.
     const first = track.seen[0]!;
     const always = track.seen.length === 1 && first.from === frames[0] && first.to === frames.at(-1);
-    if (!always && (track.type === "Node" || track.type.startsWith("Light"))) {
+    // The shape of a mesh of copies is hidden throughout: the node that places the copies comes and goes.
+    const hidden = track.type === "Node" && track.params.get("visible")?.every((r) => r.value === "0");
+    if (!always && !hidden && (track.type === "Node" || track.type.startsWith("Light"))) {
       const param = track.type === "Node" ? "visible" : "enabled";
       const there = (f: number) => track.seen.some((s) => f >= s.from && f <= s.to);
       const runs: Run[] = [];
@@ -189,6 +209,9 @@ export async function writeRange(options: RangeOptions): Promise<RangeResult> {
     else if (track.meshes.length > 1) {
       result.deforming[objects.get(`${name}_node`) || name] = track.meshes.length;
       plugins.push({ type: "GeomMeshFile", name, params: { file: keyed(track.meshes.map((m) => ({ from: m.from, to: m.to, value: `"${meshFile(name, m.from)}"` }))) } });
+    } else if (options.scene && (track.meshes[0]?.data.positions.length ?? 0) > HEAVY) {
+      await write(`${name}.vrmesh`, writeVrmesh(track.meshes[0]!.data));
+      plugins.push({ type: "GeomMeshFile", name, params: { file: `"${name}.vrmesh"` } });
     } else plugins.push({ type: track.type, name, params, ...(track.meshes[0] && { mesh: track.meshes[0].data }) });
   }
   await write("scene.vrscene", new TextEncoder().encode(vrsceneText(plugins)));

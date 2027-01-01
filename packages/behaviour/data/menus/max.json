@@ -6,7 +6,9 @@
       "label": "File",
       "items": [
         "file.new",
+        "file.newWindow",
         "file.open",
+        "file.recent",
         "file.merge",
         "hosts.setPieces",
         "-",
@@ -14,6 +16,7 @@
         "file.saveAs",
         "file.recover",
         "file.summaryInfo",
+        "file.locate",
         "-",
         "file.newProject",
         "file.openProject",
@@ -57,6 +60,8 @@
         "tool.lightLister",
         "tool.uvEditor",
         "-",
+        "tool.playControls",
+        "-",
         "display.isolate",
         "-",
         "panel.sceneExplorer",
@@ -76,7 +81,13 @@
         "group.open",
         "group.close",
         "group.detach",
-        "group.explode"
+        "group.explode",
+        "-",
+        "asset.expose",
+        "asset.unexpose",
+        "-",
+        "asset.makeScene",
+        "asset.takeApart"
       ]
     },
     {
@@ -84,6 +95,7 @@
       "items": [
         "display.hideSelection",
         "display.unhideAll",
+        "display.hideHelpers",
         "-",
         "display.freezeSelection",
         "display.unfreezeAll",
@@ -102,6 +114,8 @@
         "anim.end",
         "anim.previousKey",
         "anim.nextKey",
+        "-",
+        "ik.createHandle",
         "-",
         "footsteps.alongPath"
       ]
@@ -137,6 +151,7 @@
         "render.activeShadeInView",
         "-",
         "render.window",
+        "render.queue",
         "-",
         "render.bake",
         "render.unwrapForBaking",
@@ -144,6 +159,13 @@
         "view.showBakedLight",
         "-",
         "material.editor"
+      ]
+    },
+    {
+      "label": "Help",
+      "items": [
+        "help.whatsNew",
+        "help.report"
       ]
     }
   ]

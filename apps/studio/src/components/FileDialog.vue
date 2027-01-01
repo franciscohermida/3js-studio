@@ -15,7 +15,7 @@ import { knownProjects } from "../lib/project/project.ts";
 import { insideProject, isFullPath } from "../lib/project/references.ts";
 import { whereProjectIs } from "../lib/project/browser.ts";
 import { addFiles, pickFiles } from "../lib/project/projectFiles.ts";
-import { type FolderEntry, listFolders, listProject } from "../lib/project/resolver.ts";
+import { type FolderEntry, inBrowser, listFolders, listProject } from "../lib/project/resolver.ts";
 import { type DialogItem, dialogItems, FILE_KINDS, type FileKind, framesText, sizeText } from "../lib/project/sequences.ts";
 import { tabProject } from "../lib/project/state.ts";
 import { Button } from "./ui/button/index.ts";
@@ -132,6 +132,11 @@ const folderNote = computed(() => {
 });
 
 // ── Both.
+/** The dialog itself has the focus until its folder is read and the name field takes it: left behind, Escape closed the window that asked. */
+function takeFocus(event: Event) {
+  event.preventDefault();
+  (event.target as HTMLElement).focus();
+}
 watch(browsing, async (request) => {
   if (!request) return;
   kind.value = request.kind ?? "all";
@@ -249,7 +254,7 @@ const modifiedText = (iso: string) => (iso ? new Date(iso).toLocaleString(undefi
 const up = computed(() => (dir.value ? dir.value.replace(/[^/]+\/$/, "") : null));
 const description = computed(() => {
   if (folderMode.value) return browsing.value?.makes ? "A folder on this computer for the project: choose one, or type a new folder's name to make it in the folder shown." : "A project's folder on this computer: folders marked Project hold a project.json.";
-  if (project.value?.backend) return `In the project ${project.value.name}, in ${whereProjectIs(project.value)}: Add Files copies a file from elsewhere into the folder shown.`;
+  if (project.value && inBrowser(project.value)) return `In the project ${project.value.name}, in ${whereProjectIs(project.value)}: Add Files copies a file from elsewhere into the folder shown.`;
   return project.value ? `In the project ${project.value.name}: ${project.value.root}` : "This tab has no project (File > New Project or Open Project): type a file's full path below.";
 });
 const okLabel = computed(() => (folderMode.value ? (browsing.value?.makes ? "Choose" : "Open") : "Open"));
@@ -262,7 +267,7 @@ const okDisabled = computed(() => {
 
 <template>
   <Dialog :open="!!browsing" @update:open="(o) => !o && cancel()">
-    <DialogContent class="grid max-h-[calc(100vh-4rem)] w-[min(820px,calc(100vw-2rem))] max-w-none grid-rows-[auto_auto_minmax(0,1fr)_auto] gap-2 border-rule bg-panel p-3 text-[12px] sm:max-w-none" :show-close-button="false" @open-auto-focus.prevent>
+    <DialogContent class="grid max-h-[calc(100vh-4rem)] w-[min(820px,calc(100vw-2rem))] max-w-none grid-rows-[auto_auto_minmax(0,1fr)_auto] gap-2 border-rule bg-panel p-3 text-[12px] sm:max-w-none" :show-close-button="false" @open-auto-focus="takeFocus">
       <DialogHeader class="gap-0.5">
         <DialogTitle class="text-[13px]">{{ browsing?.title ?? "Choose a File" }}</DialogTitle>
         <DialogDescription class="text-[12px] text-muted">{{ description }}</DialogDescription>
@@ -420,7 +425,7 @@ const okDisabled = computed(() => {
         <p v-else-if="!folderMode && chosen" class="ml-[7rem] break-all" :class="chosen.outside ? 'text-sodium' : 'text-faint'">
           {{
             chosen.outside
-              ? project?.backend
+              ? project && inBrowser(project)
                 ? `Outside the project: ${chosen.path}. A page can't read a full path: Add Files copies the file into the project.`
                 : `Outside the project: ${chosen.path}. A full path doesn't move with the project.`
               : project
@@ -428,7 +433,7 @@ const okDisabled = computed(() => {
                 : `${chosen.path} is a path in a project, and this tab has none: type a full path.`
           }}
         </p>
-        <div v-if="!folderMode && project?.backend" class="ml-[7rem] flex items-center gap-2">
+        <div v-if="!folderMode && project && inBrowser(project)" class="ml-[7rem] flex items-center gap-2">
           <Button type="button" variant="outline" size="sm" :disabled="adding" @click="addHere(false)">Add Files…</Button>
           <Button type="button" variant="outline" size="sm" :disabled="adding" @click="addHere(true)">Add Folder…</Button>
           <span class="truncate text-faint">{{ adding ? "Copying into the project…" : `Copies what you pick into ${dir || "the project's root"}` }}</span>

@@ -2,14 +2,14 @@
 // lobe or cone, and whatever opening the scene puts in its way (an occluder of lamps.ts, an irregular outline with its holes too), as
 // soft at its edges as the lamp's size makes them there. A shadow map sees an opening from the lamp's middle alone, its edges hard.
 //
-// Each texel is many rays to points spread over the lamp, each carrying what that point sends (filmLamps.ts fl_sent, the same as the
-// water, the fog, the steam and the dust read), stopped or not by the openings. The door's own shadows on itself stay the shadow map's.
+// Each texel is many rays to points spread over the lamp, each carrying what that point sends (lampShading.ts fl_sent, the same as the
+// water, the fog, the steam and the dust read), stopped or not by the openings. What the thing lit shadows on itself stays the shadow map's.
 import * as THREE from "three";
 import { StorageTexture, type WebGPURenderer } from "three/webgpu";
 
-import { type Lamp, type LampAt, type Occluder, packLamps, peakOf, RECORD_TEXELS } from "./lamps.ts";
-import { getWebGpuDevice } from "./waterSurface.ts";
-import { FL_SOURCE } from "./shaders/filmLamps.ts";
+import { isParallel, type Lamp, type LampAt, type Occluder, packLamps, peakOf, RECORD_TEXELS } from "./lamps.ts";
+import { getWebGpuDevice } from "./gpu.ts";
+import { FL_SOURCE } from "./shaders/lampShading.ts";
 
 const KERNEL = /* wgsl */ `
 struct U { centre: vec4<f32>, right: vec4<f32>, up: vec4<f32>, from0: vec4<f32>, occ: vec2<i32>, rows: vec2<u32> };
@@ -87,7 +87,7 @@ export async function lightPicture(renderer: WebGPURenderer, o: LightPictureOpti
   const inside = renderer as unknown as { initTexture(t: THREE.Texture): void; backend: { get(o: object): { texture: GPUTexture } } };
   inside.initTexture(texture);
 
-  const beam = o.lamp.kind === "round" || o.lamp.kind === "shaft";
+  const beam = isParallel(o.lamp);
   // Over the lamp's peak, before its colour: a rectangle's row carries its radiance, so the light it sends is over its area and lobe.
   const peak = peakOf(o.lamp) / Math.max(o.lamp.intensity, 1e-12);
   const module = device.createShaderModule({ label: "light picture", code: [FL_SOURCE.fl_row, FL_SOURCE.fl_blocked, FL_SOURCE.fl_beam, FL_SOURCE.fl_sent, KERNEL].join("\n") });

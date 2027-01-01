@@ -1,4 +1,13 @@
 {
   "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    // The linked engine packages carry their own @types/three; one copy for the whole program, as in apps/studio.
+    "paths": {
+      "three": ["./node_modules/@types/three"],
+      "three/webgpu": ["./node_modules/@types/three/src/Three.WebGPU.d.ts"],
+      "three/tsl": ["./node_modules/@types/three/src/Three.TSL.d.ts"],
+      "three/*": ["./node_modules/@types/three/*"]
+    }
+  },
   "include": ["src/**/*.ts"]
 }

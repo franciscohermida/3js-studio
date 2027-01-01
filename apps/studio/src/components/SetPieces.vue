@@ -6,8 +6,8 @@
 import { computed, ref, watch } from "vue";
 
 import { generatorTypes } from "../lib/generatorTypes.ts";
-import { listAssets, openAsset, openAssetFile, openScript, openScriptFile, saveAsset, saveAssetAsNewVersion, scriptProblem, setScriptValue } from "../lib/assets.ts";
-import { assetHostNames, cookProblems, forgetPlacedAssets, placeScene, hostChanged, hostNames, hostProblems, listSetPieces, openSetPiece, openSetPieceFile, placeGenerator, reloadForHost, saveSetPiece, setPiecesOpen } from "../lib/generators.ts";
+import { assetIsNewer, listAssets, openAsset, openAssetFile, openScript, openScriptFile, saveAssetAsking, saveAssetAsNewVersion, scriptProblem, setScriptValue } from "../lib/assets.ts";
+import { assetHostNames, cookProblems, placeScene, hostChanged, hostNames, hostProblems, listSetPieces, openSetPiece, openSetPieceFile, placeGenerator, reloadForHost, saveSetPieceAsking, setPiecesOpen } from "../lib/generators.ts";
 import { editor } from "../lib/studio.ts";
 import Spinner from "./Spinner.vue";
 import ToolWindow from "./ToolWindow.vue";
@@ -54,8 +54,8 @@ function placeGen(type: string) {
 }
 
 /** Places that scene in this one (an instance), drawn from its file. */
-function place(file: string) {
-  editor.selection.set([placeScene(file)]);
+function place(host: string, file: string) {
+  return run(async () => editor.selection.set([placeScene(file, host)]));
 }
 </script>
 
@@ -66,6 +66,10 @@ function place(file: string) {
       <div v-if="hostChanged" class="flex items-start justify-between gap-2" role="status">
         <p class="text-muted">{{ hostChanged }}</p>
         <button type="button" class="h-6 shrink-0 rounded-[3px] border border-rule px-2 hover:bg-hover" title="Reload the page to cook with the new code; the scene and the open set piece come back" @click="reloadForHost">Reload</button>
+      </div>
+      <div v-if="openAsset && assetIsNewer" class="flex items-start justify-between gap-2" role="status">
+        <p class="text-muted">{{ openAsset.file }} was written again by another tab or program, after it was opened here.</p>
+        <button type="button" class="h-6 shrink-0 rounded-[3px] border border-rule px-2 hover:bg-hover disabled:opacity-50" :disabled="busy" title="Open the newer one in place of this scene, which stays in File > Recover Scene" @click="run(() => openAssetFile(openAsset!.host, openAsset!.file))">Open the Newer One</button>
       </div>
       <p v-if="!hosts.length && !hostProblems.length" class="text-muted">No host app is set up: hosts.local.json beside the studio's vite.config.ts names one (docs/hosts.md).</p>
       <section v-for="host in hosts" :key="host" class="space-y-1.5">
@@ -88,11 +92,11 @@ function place(file: string) {
                 class="h-6 rounded-[3px] border border-rule px-2 hover:bg-hover disabled:opacity-50"
                 :disabled="busy || isOpen(host, f)"
                 :title="`Place ${f} in this scene, as an instance drawn from its file: a change to it shows wherever it is placed`"
-                @click="place(f)"
+                @click="place(host, f)"
               >
                 Place
               </button>
-              <button type="button" class="h-6 rounded-[3px] border border-rule px-2 hover:bg-hover disabled:opacity-50" :disabled="busy" :title="isScript(f) ? `Run ${f} and show the scene it makes in place of this one; it runs again when a value or the file changes` : `Open ${f} in place of this scene`" @click="run(() => (isScript(f) ? openScriptFile(host, f) : openAssetFile(host, f)).then(forgetPlacedAssets))">Open</button>
+              <button type="button" class="h-6 rounded-[3px] border border-rule px-2 hover:bg-hover disabled:opacity-50" :disabled="busy" :title="isScript(f) ? `Run ${f} and show the scene it makes in place of this one; it runs again when a value or the file changes` : `Open ${f} in place of this scene`" @click="run(() => (isScript(f) ? openScriptFile(host, f) : openAssetFile(host, f)))">Open</button>
             </span>
           </li>
         </ul>
@@ -101,7 +105,7 @@ function place(file: string) {
         <span class="min-w-0 truncate text-muted">{{ openAsset.file }}</span>
         <span class="flex shrink-0 gap-1">
           <button type="button" class="h-7 rounded-[3px] border border-rule px-2 hover:bg-hover disabled:opacity-50" :disabled="busy" title="Write the scene as this asset's next version, beside this one, which stays as it was" @click="run(saveAssetAsNewVersion)">Save as New Version</button>
-          <button type="button" class="h-7 rounded-[3px] bg-sodium/90 px-4 font-semibold text-sunken hover:bg-sodium disabled:opacity-50" :disabled="busy" title="Write the scene into this asset's file" @click="run(saveAsset)">Save</button>
+          <button type="button" class="h-7 rounded-[3px] bg-sodium/90 px-4 font-semibold text-sunken hover:bg-sodium disabled:opacity-50" :disabled="busy" title="Write the scene into this asset's file" @click="run(saveAssetAsking)">Save</button>
         </span>
       </div>
       <div v-if="openScript" class="space-y-1.5 border-t border-rule pt-3">
@@ -118,7 +122,7 @@ function place(file: string) {
       </div>
       <div v-if="openSetPiece" class="flex items-center justify-between gap-2 border-t border-rule pt-3">
         <span class="text-muted">{{ openSetPiece.file }}</span>
-        <button type="button" class="h-7 rounded-[3px] bg-sodium/90 px-4 font-semibold text-sunken hover:bg-sodium disabled:opacity-50" :disabled="busy" title="Write the scene's generators into this file, keeping the rest of it" @click="run(saveSetPiece)">Save</button>
+        <button type="button" class="h-7 rounded-[3px] bg-sodium/90 px-4 font-semibold text-sunken hover:bg-sodium disabled:opacity-50" :disabled="busy" title="Write the scene's generators into this file, keeping the rest of it" @click="run(saveSetPieceAsking)">Save</button>
       </div>
       <p v-if="message" :class="failed ? 'text-danger' : 'text-muted'" role="status">{{ message }}</p>
       <p v-for="[id, problem] in cookProblems" :key="id" class="text-danger">Didn't cook: {{ problem }}</p>

@@ -2,12 +2,13 @@
 // undo step through the document. The cooker evaluates them (packages/cook graph.ts); the views draw them through the
 // modifier stack, so a graph object takes modifiers as any primitive does.
 import { evaluateGraph, graphDefaults, graphOperator, graphOperators, graphUpstream, type GraphOperator } from "@3js-studio/cook";
-import { baseObjectOf, type GraphNode, type GraphRecord, type GraphSetting, type Id, metresPerUnit, newId, trackId, trackPath, type Value, withKeys } from "@3js-studio/scene";
+import { assetWith, baseObjectOf, type GraphNode, type GraphRecord, type GraphSetting, type Id, metresPerUnit, newId, trackId, trackPath, type Value, withKeys } from "@3js-studio/scene";
 import { computed, ref, watch } from "vue";
 
 import { graphColour, graphDisplay, graphEditorOpen, graphHooks } from "./graphState.ts";
 import { actions, docVersion, model, selected, selection, sceneView } from "./studio.ts";
-import { graphContextFor } from "./graphContext.ts";
+import { cooksElsewhere, drawnReports, graphContextFor, reportFromWorker, volumesDrawn } from "./graphContext.ts";
+import { graphReport } from "./graphReport.ts";
 import { attributesRead } from "./materials/build.ts";
 
 export { graphColour, graphDisplay, graphEditorOpen };
@@ -140,8 +141,11 @@ export function renameGraphSetting(object: Id, from: string, to: string) {
   const word = new RegExp(`(?<![\\w.])${from}(?![\\w(])`, "g");
   // In an expression an attribute wins over a setting of the same name: there the name is the attribute's, and stays.
   const context = graphContextFor(object);
+  // One that only a worker cooks says it as it was last drawn.
+  const drawn = cooksElsewhere(object) ? drawnReports.get(object) : undefined;
   const attributeThere = (n: GraphNode) =>
     n.inputs.some((i) => {
+      if (drawn) return !!i && !!drawn.stats[i]?.attributes.includes(from);
       const g = i ? evaluateGraph(graph, i, undefined, context).geometry : null;
       return !!(g?.get("point", from) ?? g?.get("detail", from));
     });
@@ -198,7 +202,7 @@ export function exposeGraphSetting(object: Id, name: string, on: boolean) {
     const key = exposed.some((e) => e.key === name) ? `${nodeName} ${name}` : name;
     exposed.push({ key, label: setting?.label ?? name, path });
   }
-  model.set("scene/asset", exposed.length ? ({ ...(model.doc.asset ?? {}), exposed } as never) : undefined, { label: on ? "Expose Setting" : "Stop Exposing Setting" });
+  model.set("scene/asset", assetWith({ ...model.doc.asset, exposed }) as never, { label: on ? "Expose Setting" : "Stop Exposing Setting" });
 }
 
 export function setGraphOutput(object: Id, node: Id) {
@@ -318,28 +322,23 @@ export function createGraphObject(start = "rock", options: { name?: string; at?:
 }
 
 graphHooks.create = createGraphObject;
-graphHooks.stats = (object, node) => {
+/** How long the page's tools wait for a graph that takes seconds. */
+const TOOLS_WAIT_MS = 30_000;
+graphHooks.stats = async (object, node) => {
   const graph = graphOf(object);
   if (!graph) return null;
-  const r = evaluateGraph(graph, node ?? graph.output, undefined, graphContextFor(object));
-  // The asked node's point attributes, each part's least and most (a check reads values, not only names).
-  const ranges: Record<string, [number, number][]> = {};
-  const g = r.geometry;
-  if (node && g)
-    for (const [name, a] of g.attributes.point) {
-      if (a.group || a.storage !== "f32") continue;
-      const parts: [number, number][] = Array.from({ length: a.size }, () => [Infinity, -Infinity]);
-      for (let i = 0; i < g.pointCount; i++)
-        for (let c = 0; c < a.size; c++) {
-          const v = a.data[i * a.size + c]!;
-          if (!Number.isFinite(v)) continue;
-          parts[c]![0] = Math.min(parts[c]![0], v);
-          parts[c]![1] = Math.max(parts[c]![1], v);
-        }
-      ranges[name] = parts.map(([lo, hi]) => [Number(lo.toPrecision(4)), Number(hi.toPrecision(4))]);
-    }
-  return { problems: r.problems, ...(node ? { ranges } : {}), nodes: Object.fromEntries(Object.entries(r.stats).map(([id, s]) => [id, { op: graph.nodes[id]?.op, points: s.points, primitives: s.primitives, ms: Math.round(s.ms), attributes: s.attributes, ...(s.problem ? { problem: s.problem } : {}) }])) };
+  const at = node ?? graph.output;
+  let r = null;
+  // The asked node's point attributes come with their ranges (a check reads values, not only names).
+  if (!cooksElsewhere(object)) r = graphReport(evaluateGraph(graph, at, undefined, graphContextFor(object)), { ranges: !!node });
+  else {
+    if (!(await volumesDrawn(TOOLS_WAIT_MS))) return { cooking: "the graph is still being cooked, off the page: ask again in a moment" };
+    if (at) r = await reportFromWorker(object, at);
+    if (!r) return { problems: [...(drawnReports.get(object)?.problems ?? ["the graph's cook stopped"])], nodes: {} };
+  }
+  return { problems: r.problems, ...(r.empty ? { empty: r.empty.why } : {}), ...(node ? { ranges: r.ranges ?? {} } : {}), nodes: Object.fromEntries(Object.entries(r.stats).map(([id, s]) => [id, { op: graph.nodes[id]?.op, points: s.points, primitives: s.primitives, ms: Math.round(s.ms), attributes: s.attributes, ...(s.problem ? { problem: s.problem } : {}) }])) };
 };
+graphHooks.drawn = volumesDrawn;
 graphHooks.show = (object, node, attribute) => {
   showGraphNode(object, node);
   colourGraphBy(object, attribute);

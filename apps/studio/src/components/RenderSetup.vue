@@ -10,6 +10,9 @@ import { activeShadeDenoise, activeShadeTracer } from "../lib/render/activeShade
 import { denoiseQuality } from "../lib/render/denoise.ts";
 import { canSaveToFolder, chooseOutputFolder, framesToRender, outputFolder, productionRenderer, renderOutput, renderSettings, sceneCameras, setRenderSettings, setupOpen, startFromSetup } from "../lib/render/render.ts";
 import { choiceModel, RENDERER_CHOICES } from "../lib/render/renderers.ts";
+import { activeShadeTextures, TEXTURE_SIZES } from "../lib/render/textureSize.ts";
+import { programOffered } from "../lib/program/program.ts";
+import ProgramSettings from "./ProgramSettings.vue";
 import Spinner from "./Spinner.vue";
 import ToolWindow from "./ToolWindow.vue";
 
@@ -122,6 +125,12 @@ const row = "flex items-center justify-between gap-2";
           </select>
         </label>
         <p class="text-muted">boa-ray's ActiveShade opens in the Rendered Frame Window; the others run in the perspective view.</p>
+        <label :class="row" title="boa-ray: how large ActiveShade reads the scene's pictures. Smaller takes less of the GPU's memory. A scene that doesn't fit goes down a size by itself; a Render always uses them whole.">
+          <span class="text-muted">ActiveShade textures</span>
+          <select v-model.number="activeShadeTextures" class="h-7 w-28 rounded-[3px] border border-rule bg-raised px-2 hover:bg-hover" aria-label="ActiveShade texture size">
+            <option v-for="s in TEXTURE_SIZES" :key="s.value" :value="s.value">{{ s.label }}</option>
+          </select>
+        </label>
       </section>
 
       <section class="space-y-1.5">
@@ -149,6 +158,8 @@ const row = "flex items-center justify-between gap-2";
         </label>
         <label class="flex items-center gap-2"><input v-model="activeShadeDenoise" type="checkbox" class="size-3.5 accent-sodium" />Denoise ActiveShade</label>
       </section>
+
+      <ProgramSettings v-if="programOffered" />
     </div>
 
     <!-- As in Max, under every tab: which view renders. A camera chosen here renders whichever view is active. -->

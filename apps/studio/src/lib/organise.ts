@@ -2,10 +2,11 @@
 // Group, Ungroup, Open, Close, Detach, Explode; Hide and Freeze (the selection, or everything back);
 // Isolate Selection (a view state, not in the document, as in Max); layers made, renamed, set
 // current, hidden, frozen, and nodes moved onto them; nodes linked under others.
-import { childrenOf, DEFAULT_LAYER, newId, type SceneNode, subtree, type Transform } from "@3js-studio/scene";
+import { childrenOf, DEFAULT_LAYER, linkRefusal, newId, reframeWrites, type SceneNode, subtree, type Transform } from "@3js-studio/scene";
 import * as THREE from "three";
 import { ref } from "vue";
 
+import { changeInside, closeInside, heldByInput, hidesInside, insideOf, isInside, isPlacement, openAround, opened, openInside, sayInside, splitInside, unhideInside, unopenable } from "./inside.ts";
 import { isolation, model, objectOf, partsOf, sceneView, selected, selection, viewports, WIRE_COLORS } from "./studio.ts";
 
 const matrixOf = (t: Transform) => new THREE.Matrix4().compose(new THREE.Vector3(...t.position), new THREE.Quaternion(...t.rotation), new THREE.Vector3(...t.scale));
@@ -30,11 +31,14 @@ export function localUnder(parent: string | null, world: THREE.Matrix4): Transfo
   return transformOf(worldOf(parent).invert().multiply(world));
 }
 
+/** Writes a node's place as another frame has it (its parent changed; `pivot`, its own pivot moved), its joint standing where it was. */
+export const reframe = (id: string, transform: Transform, of: { pivot?: boolean } = {}): void => reframeWrites(model.doc, id, transform, of).forEach((w) => model.set(w.path, w.value));
+
 /** Links a node under another (or to the top), keeping where it is in the world. */
-function relink(id: string, parent: string | null) {
+export function relink(id: string, parent: string | null) {
   const world = worldOf(id);
   model.set(`node:${id}/parent`, parent);
-  model.set(`node:${id}/transform`, localUnder(parent, world));
+  reframe(id, localUnder(parent, world));
 }
 
 /** The selected nodes that aren't inside another selected one. */
@@ -133,6 +137,11 @@ export function explode(): void {
 
 /** Max's Open: the selected groups' members can be picked one by one. */
 export function openGroup(): void {
+  // A placed scene opens the same way: what it exposes is then picked one by one.
+  const placements = selected.value.filter((id) => !opened.value.has(id) && !unopenable(id));
+  placements.forEach(openInside);
+  const no = selected.value.length === 1 && !placements.length && !opened.value.has(selected.value[0]!) && isPlacement(selected.value[0]!) ? unopenable(selected.value[0]!) : null;
+  if (no) sayInside(no);
   const list = heads().filter((id) => !model.doc.nodes[id]!.group!.open);
   if (!list.length) return;
   model.transact("Open Group", () => list.forEach((id) => model.set(`node:${id}/group/open`, true)));
@@ -140,6 +149,8 @@ export function openGroup(): void {
 
 /** Max's Close: the open group a selected member is in (or a selected open group) closes again. */
 export function closeGroup(): void {
+  const around = new Set(selected.value.flatMap((id) => openAround(id) ?? []));
+  if (around.size) return void [...around].forEach(closeInside);
   const found = new Set<string>();
   for (const id of selected.value) {
     for (let n = model.doc.nodes[id]; n; n = n.parent ? model.doc.nodes[n.parent] : undefined)
@@ -169,25 +180,36 @@ export function detach(): void {
 export function linkTo(parent: string | null, ids: string[] = selectedRoots()): void {
   // A node can't go under itself or anything inside it.
   const inside = (id: string) => parent !== null && subtree(model.doc, id).some((n) => n.id === parent);
-  const list = ids.filter((id) => model.doc.nodes[id] && !inside(id) && model.doc.nodes[id]!.parent !== parent);
+  const free = ids.filter((id) => model.doc.nodes[id] && !inside(id) && model.doc.nodes[id]!.parent !== parent);
+  const refused = free.map((id) => linkRefusal(model.doc, id, parent));
+  const list = free.filter((_, k) => !refused[k]);
+  const why = refused.find((r) => r);
+  if (why) sayInside(`${why}.`);
   if (!list.length) return;
   model.transact(parent ? "Link" : "Unlink", () => list.forEach((id) => relink(id, parent)));
 }
 
 // Hide and freeze.
 /** The selection, with every group's members (hiding or freezing a group takes them along; a linked parent doesn't). */
-export const withGroupMembers = () => selected.value.flatMap((id) => (model.doc.nodes[id]?.group ? subtree(model.doc, id).map((n) => n.id) : [id]));
+export const withGroupMembers = () => selected.value.filter((id) => model.doc.nodes[id]).flatMap((id) => (model.doc.nodes[id]?.group ? subtree(model.doc, id).map((n) => n.id) : [id]));
 
 export function hideSelection(): void {
   const ids = withGroupMembers();
-  if (!ids.length) return;
-  model.transact("Hide Selection", () => ids.forEach((id) => model.set(`node:${id}/hidden`, true)));
-  selection.clear();
+  const inside = selected.value.filter(isInside);
+  if (!ids.length && !inside.length) return;
+  const held = new Set(inside.filter((id) => heldByInput(insideOf(id)!, "hidden")));
+  model.transact("Hide Selection", () => {
+    ids.forEach((id) => model.set(`node:${id}/hidden`, true));
+    inside.forEach((id) => held.has(id) || changeInside(id, { hidden: true }));
+  });
+  if (held.size) sayInside(heldByInput(insideOf([...held][0]!)!, "hidden")!);
+  selection.set([...held]);
 }
 
 /** Hide Unselected (Alt+I): everything shown that isn't selected (nor in a selected group, nor above the selection). */
 export function hideUnselected(): void {
-  const keep = new Set(withGroupMembers());
+  // The placement an object inside is in stays with it.
+  const keep = new Set([...withGroupMembers(), ...selected.value.filter(isInside).map((id) => splitInside(id)[0])]);
   for (const id of [...keep]) for (let p = model.doc.nodes[id]?.parent; p; p = model.doc.nodes[p]?.parent) keep.add(p);
   const ids = Object.values(model.doc.nodes).filter((n) => !keep.has(n.id) && !n.hidden && n.object).map((n) => n.id);
   if (ids.length) model.transact("Hide Unselected", () => ids.forEach((id) => model.set(`node:${id}/hidden`, true)));
@@ -195,7 +217,11 @@ export function hideUnselected(): void {
 
 export function unhideAll(): void {
   const ids = Object.values(model.doc.nodes).filter((n) => n.hidden).map((n) => n.id);
-  if (ids.length) model.transact("Unhide All", () => ids.forEach((id) => model.set(`node:${id}/hidden`, undefined)));
+  if (ids.length || hidesInside())
+    model.transact("Unhide All", () => {
+      ids.forEach((id) => model.set(`node:${id}/hidden`, undefined));
+      unhideInside();
+    });
 }
 
 export function freezeSelection(): void {
@@ -217,7 +243,8 @@ export function toggleIsolate(): void {
   if (isolated.value) {
     isolated.value = null;
   } else {
-    const ids = selected.value.flatMap((id) => subtree(model.doc, id).map((n) => n.id));
+    // An object inside a placement goes with the whole of it: a view hides nodes.
+    const ids = selected.value.flatMap((id) => subtree(model.doc, splitInside(id)[0]).map((n) => n.id));
     if (!ids.length) return;
     isolated.value = new Set(ids);
     viewports.value?.zoomExtents(selected.value.flatMap((id) => partsOf(id)));

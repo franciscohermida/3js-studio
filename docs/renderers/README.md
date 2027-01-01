@@ -17,7 +17,7 @@ scenes through each, a wipe between any two, and the numbers.
 | **Reads** | `.vrscene`: its materials and lights as the format defines them | A three.js scene; OpenPBR underneath | A three.js scene |
 | **Materials today** | The format's own: diffuse, reflection with metalness, glass (refraction with fog, dispersion), coat, sheen, thin film, anisotropy, glow, bitmaps and bump; @boxofapps/ray-three writes three's physical material whole, glass included | Physical materials, glass, glow, plus OpenPBR's coat, fuzz, thin film, subsurface | Physical materials, glass, glow, subsurface, bump; node materials' graphs, MaterialX included (0.0.29) |
 | **Follows edits** | Sends the scene again as text; a camera move is cheap | Incrementally, per object; moving something only refits | Builds its BVH again only when geometry changed; places, materials, lights and the environment update in place (the adapter) |
-| **Needs from your page** | Nothing but workers and memory | Its own canvas; any recent three | Its own canvas here; three r187 or later |
+| **Needs from your page** | Nothing but workers and memory | Its own canvas; any recent three | Its own canvas here; three r188 or later |
 | **Lens shift** (`setViewOffset`) | Yes | Through the adapter: its camera has no shift, so the adapter patches its projection (run on a fast GPU; check it on each new version) | Yes (run) |
 | **Tone mapping** | Linear here; the Frame Window has its own corrections | AgX, ACES, Cineon, Reinhard, linear | Whatever three's renderer has, Neutral included (run) |
 | **Shadow catcher** | Yes | Listed in its docs, not run | No: `matte` makes a surface fully transparent, with no shadow on it (run) |
@@ -63,7 +63,7 @@ in 60 s on its CPU. The materials scene's remaining difference is the checker fl
   second in (MuTracer took two on the copies). That's at 800 × 450, on a fast GPU.
 - **boa-ray starts first on small scenes**, since it has no shaders to compile, and slows down most as scenes grow.
   Most of that is reading text, not tracing: on 2 M triangles it took about 15 s to load, then 5 samples a second.
-  It's also the only one here that isn't using the GPU.
+  In this run it was on the processor, and the other two on the GPU.
 - **Not a real production scene here**: these are generated, to be repeatable.
 - **The denoiser changes the picture more than the speed does.** The numbers above are with it off. At 8 samples of the lit room each tracer is
   speckled without it and clean with it, all three nearly alike (by eye, once). Turn it on with `denoise: true`, or `setDenoise(on)` while running.

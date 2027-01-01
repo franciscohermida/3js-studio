@@ -10,7 +10,7 @@ import {
   type ParameterSpec,
 } from "@open-formats/three-modifiers";
 import { computed, onUnmounted, ref, watch, watchEffect } from "vue";
-import { fogSettingShown } from "@3js-studio/scene";
+import { CABLE, fogSettingShown } from "@3js-studio/scene";
 
 import {
   addModifier,
@@ -52,13 +52,20 @@ import { model, selectedItems, viewportVersion, viewports } from "../lib/studio.
 import { setSubObject, sharedGizmo, SUB_LEVELS, subObject } from "../lib/subobjects.ts";
 import { uvEditorOpen } from "../lib/uvEditor.ts";
 import { volumeGrids, volumeProblem } from "../lib/volumes/fileVolume.ts";
-import { objectPanels } from "../lib/plugins/plugins.ts";
+import { objectNotes, objectPanels } from "../lib/plugins/plugins.ts";
 import { cookStats } from "../lib/generators.ts";
 import { graphEditorOpen } from "../lib/graphState.ts";
+import { insideOf, isInside } from "../lib/inside.ts";
+import { sceneFileOf, wayTo } from "../lib/placedPanel.ts";
+import InsidePanel from "./InsidePanel.vue";
+import OpenScene from "./OpenScene.vue";
 import ParameterField from "./ParameterField.vue";
+import PlacedScene from "./PlacedScene.vue";
+import SceneTitle from "./SceneTitle.vue";
 import { SWEEP_SECTIONS, sweepSectionAsDrawn, sweepSectionSize } from "@3js-studio/script";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "./ui/context-menu/index.ts";
 import BooleanPanel from "./BooleanPanel.vue";
+import CablePanel from "./CablePanel.vue";
 import LoftShapes from "./LoftShapes.vue";
 import LevelIcon from "./LevelIcon.vue";
 import PolyPanel from "./PolyPanel.vue";
@@ -86,6 +93,11 @@ const base = computed(() => {
   return node.value && row.value?.base ? baseOf(node.value.id) : null;
 });
 const row = computed(() => rows.value[rowIndex.value] ?? null);
+/** The scene file the object places, where the row picked is its base. */
+const placesScene = computed(() => (void stackVersion.value, node.value && row.value?.base ? sceneFileOf(node.value.id) : null));
+/** For an object picked inside a placed scene: its own name, and what it is in, from the open scene down. */
+const way = computed(() => (void stackVersion.value, node.value && isInside(node.value.id) ? wayTo(node.value.id) : []));
+const title = computed(() => (node.value && isInside(node.value.id) ? insideOf(node.value.id)?.exposed.name : undefined) ?? node.value?.name ?? "");
 /** A Fog Volume's: of its shape's sizes only those of its shape are shown. */
 const fogBase = computed(() => (base.value?.spec.type === "fogVolume" ? base.value.params : null));
 /** A Volume Grid's: why its file draws no box, and its file's grids. */
@@ -97,6 +109,13 @@ const baseShown = computed(() => {
   const fog = fogBase.value;
   return fog ? b.spec.parameters.filter((p) => fogSettingShown(fog, p.name)) : b.spec.parameters;
 });
+/** Whether a base's setting is greyed: another one switches it off (an Ellipse's Thickness without Outline). */
+const baseOff = (name: string) => {
+  void stackVersion.value;
+  const b = base.value;
+  const when = b ? maxPanels.objects[b.spec.type]?.[name] : undefined;
+  return !!b && !panelShows(when, (n) => b.params[n] ?? b.spec.parameters.find((p) => p.name === n)?.default);
+};
 // Each reads the stack's version: a setting's change can keep the same params object, which gridBase alone wouldn't see.
 const volumeNote = computed(() => {
   void stackVersion.value;
@@ -450,18 +469,27 @@ function setSetting(name: string, value: unknown) {
     <p v-else-if="!node" class="px-4 py-6">{{ selectedItems.length }} Objects Selected</p>
 
     <template v-else>
-      <div class="flex items-center gap-2 border-b border-rule px-3 py-2.5">
-        <span
-          class="size-3.5 shrink-0 rounded-[2px]"
-          :style="{ background: node.color }"
-          aria-hidden="true"
-        />
-        <h2 class="min-w-0 truncate text-[13px] font-semibold" :title="node.name">
-          {{ node.name }}
-        </h2>
+      <div class="border-b border-rule px-3 py-2.5">
+        <nav v-if="way.length" class="-mx-1 mb-1 flex flex-wrap items-center text-muted" aria-label="What it is in">
+          <template v-for="(w, k) in way" :key="k">
+            <button type="button" class="max-w-32 truncate rounded-[3px] px-1 hover:bg-hover hover:text-ink" :title="k ? `Back to ${w.name}, as one${k === way.length - 1 ? ' (Escape)' : ''}` : `Back to ${w.name}, the scene open here`" @click="w.back">{{ w.name }}</button>
+            <ChevronRight class="size-3 shrink-0 text-faint" aria-hidden="true" />
+          </template>
+        </nav>
+        <div class="flex items-center gap-2">
+          <span
+            class="size-3.5 shrink-0 rounded-[2px]"
+            :style="{ background: node.color }"
+            aria-hidden="true"
+          />
+          <h2 class="min-w-0 truncate text-[13px] font-semibold" :title="title">
+            {{ title }}
+          </h2>
+        </div>
       </div>
 
-      <div v-if="!made" class="px-3 py-3 text-muted">
+      <InsidePanel v-if="isInside(node.id)" :id="node.id" />
+      <div v-else-if="!made" class="px-3 py-3 text-muted">
         {{ node.max?.object?.class ?? "This object" }} has no geometry to modify.
       </div>
 
@@ -632,19 +660,23 @@ function setSetting(name: string, value: unknown) {
         <SplinePanel v-else-if="splineRow" :node="node.id" :modifier="splineRow" :error="rowError" class="mt-3" />
         <BooleanPanel v-else-if="booleanRow" :modifier="booleanRow" :error="rowError" :operand-notes="rowOperandNotes" class="mt-3" />
         <section v-else-if="row" class="mt-3 border-t border-rule">
-          <button
-            type="button"
-            class="flex h-8 w-full items-center gap-1.5 px-3 font-semibold hover:bg-raised"
-            :aria-expanded="open"
-            @click="open = !open"
-          >
-            <ChevronDown
-              class="size-3.5 text-muted transition-transform"
-              :class="open ? '' : '-rotate-90'"
-              aria-hidden="true"
-            />
-            {{ row.base ? row.label : "Parameters" }}
-          </button>
+          <div class="flex items-center" :class="placesScene && 'pr-3'">
+            <button
+              type="button"
+              class="flex h-8 min-w-0 flex-1 items-center gap-1.5 px-3 font-semibold hover:bg-raised"
+              :aria-expanded="open"
+              @click="open = !open"
+            >
+              <ChevronDown
+                class="size-3.5 shrink-0 text-muted transition-transform"
+                :class="open ? '' : '-rotate-90'"
+                aria-hidden="true"
+              />
+              <SceneTitle v-if="placesScene" :file="placesScene" />
+              <template v-else>{{ row.base ? row.label : "Parameters" }}</template>
+            </button>
+            <OpenScene v-if="placesScene" :file="placesScene" />
+          </div>
           <div v-if="open" class="px-3 pb-4">
             <!-- A modifier's error and note are said below its settings: above them, one that came or went as a setting
                  changed moved every control under the pointer (Smart Bevel's Safe Width Limit). -->
@@ -706,6 +738,7 @@ function setSetting(name: string, value: unknown) {
               <p v-if="rowError" class="mt-3 text-danger">{{ rowError }}</p>
               <p v-else-if="rowNote" class="mt-3 text-muted">{{ rowNote[0]!.toUpperCase() + rowNote.slice(1) }}</p>
             </template>
+            <PlacedScene v-else-if="placesScene" :id="node.id" class="mt-1" />
             <!-- A plugin's object type lays out its own settings (a simulator's sources, air and droplets). -->
             <component :is="objectPanels.get(base.spec.type)" v-else-if="base && objectPanels.has(base.spec.type)" :node-id="node.id" />
             <div v-else-if="base" class="grid gap-1.5">
@@ -728,15 +761,19 @@ function setSetting(name: string, value: unknown) {
                 <ParameterField
                   v-else
                   :spec="p"
+                  :disabled="baseOff(p.name)"
                   :value="base.params[p.name] ?? p.default"
                   :scale="scale"
+                  :node="node.id"
                   @change="updateBase(node.id, p.name, $event as never)"
                 />
               </template>
+              <CablePanel v-if="base.spec.type === CABLE" :id="node.id" :key="node.id" />
               <p v-if="volumeNote" class="mt-1 text-danger">{{ volumeNote }}</p>
               <!-- The file the time slider's frame shows (a sequence's), as V-Ray's Volume Grid names the frame it loaded. -->
               <p v-else-if="gridBase && fileGrids && 'framePath' in fileGrids" class="mt-1 break-all text-faint">Shows {{ fileGrids.framePath }}</p>
               <pre v-if="cookStats.get(node.id)" class="mt-1 whitespace-pre-wrap font-[inherit] text-faint">{{ cookStats.get(node.id) }}</pre>
+              <p v-if="objectNotes.get(node.id)" class="mt-1 text-faint" role="status">{{ objectNotes.get(node.id) }}</p>
             </div>
             <div v-else-if="row.base && graphBase" class="grid gap-2">
               <p class="text-muted">Made by operators wired together, as in Houdini or Blender's geometry nodes. The modifiers above work on what it makes.</p>

@@ -5,7 +5,7 @@
 note below). Adapter: `packages/renderers/src/threeGpuPathtracer.ts`. On 0.0.31.
 
 **What it is:** a path tracer in WebGPU compute shaders, built with TSL on three's own `WebGPURenderer`.
-Its `WebGPUPathTracer` needs three r187 or later and three-mesh-bvh 0.10.1 or later, and WebGPU itself: there is no
+Its `WebGPUPathTracer` needs three r187 or later (the adapter r188) and three-mesh-bvh 0.10.1 or later, and WebGPU itself: there is no
 WebGL 2 fallback, so `canRun` keeps it off the menu without WebGPU. The old `WebGLPathTracer` is gone since 0.0.29.
 
 ## How we use it
@@ -14,7 +14,8 @@ WebGL 2 fallback, so `canRun` keeps it off the menu without WebGPU. The old `Web
   do, and an app needn't have moved to WebGPU to use it.
 - `setBVHWorker(GenerateMeshBVHWorker)` from `three-mesh-bvh/worker`, then `setScene`, which returns a promise once
   the scene renders (0.0.29 dropped `setSceneAsync`; `setScene` builds in the workers when they are set).
-- `trackTimestamp: true` on the renderer, or `adaptiveFrameBudget` can't measure the GPU and warns.
+- `adaptiveFrameBudget` measures the GPU by itself, with three's `GPUTimer` (before r188 the renderer had to be made with
+  `trackTimestamp: true`).
 - It stops at 2048 samples (none when measuring), and an edit starts it again.
 - It gets copies of the scene's geometry and of the camera: it reorders a geometry's index and adds to it, and it
   changes a camera's coordinate system.
@@ -63,7 +64,7 @@ WebGL 2 fallback, so `canRun` keeps it off the menu without WebGPU. The old `Web
 ## Getting it into a build
 
 - Leave `three-gpu-pathtracer`, `three-mesh-bvh` and `three-mesh-bvh/worker` out of Vite's pre-bundling.
-- Peers: `three` >= 0.187, `three-mesh-bvh` >= 0.10.1; `@react-three/fiber` and `react` only for its `/r3f` entry.
+- Peers: `three` >= 0.187 (`packages/renderers` asks for 0.188), `three-mesh-bvh` >= 0.10.1; `@react-three/fiber` and `react` only for its `/r3f` entry.
   `xatlas-web` is no longer one (0.0.29), so the studio dropped it.
 - **On Windows, git can't check out its repository**: `src/webgpu/nodes/aux.wgsl.js` has a name git refuses
   there, so `opensrc` reports a failed fetch and that one file is missing from the clone. The npm package

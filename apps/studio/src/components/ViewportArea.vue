@@ -3,7 +3,9 @@
 // it is drawn), and what to do when the scene is empty.
 import { chordFor } from "@3js-studio/behaviour";
 import { onRendererTrouble, type ViewKind, webgpuRenderer } from "@3js-studio/viewport";
+import { Lock, Play } from "@lucide/vue";
 import { TresCanvas } from "@tresjs/core";
+import { useEventListener } from "@vueuse/core";
 import { NeutralToneMapping, PCFShadowMap } from "three";
 import { choiceOf, pickChoice, RENDERER_CHOICES } from "../lib/render/renderers.ts";
 import { computed, onBeforeUnmount, ref, toValue, useTemplateRef, watch, watchEffect } from "vue";
@@ -16,6 +18,7 @@ import {
   model,
   docVersion,
   region,
+  selectionLocked,
   viewports,
   viewportVersion,
 } from "../lib/studio.ts";
@@ -25,6 +28,8 @@ import { renderSettings } from "../lib/render/render.ts";
 import { linkLine } from "../lib/hierarchy.ts";
 import { activeShadeDenoise, activeShadeTracer, followTracedView, startTraced, stopTraced, traceHost, traceLabel, tracedView, traceProgress, traceShowing } from "../lib/render/activeShade.ts";
 import { initNotes } from "../lib/notes.ts";
+import { playable, playOpen } from "../lib/playControls.ts";
+import { closeOnEscape } from "../lib/popups.ts";
 import AgentActivity from "./AgentActivity.vue";
 import AgentLink from "./AgentLink.vue";
 import Spinner from "./Spinner.vue";
@@ -116,6 +121,9 @@ function viewsLost(info: { message?: string; reason?: string | null }) {
 }
 
 const menu = ref<{ view: number; kind: "view" | "shading" } | null>(null);
+// A press anywhere else closes it (its own and its labels' stop at them): left open, it would keep the keys.
+useEventListener(window, "pointerdown", () => (menu.value = null));
+closeOnEscape(() => !!menu.value, () => (menu.value = null));
 
 /** The scene's view exposure in stops (the views draw every scene through it; studio.ts applies it). */
 const viewExposure = computed(() => {
@@ -147,6 +155,7 @@ const views = computed(() => {
     traced: tracedView.value === index,
     active: index === v.active,
     edgedFaces: view.edgedFaces,
+    shadows: view.shadows,
     wireframe: view.shading === "wireframe",
     look: view.surfaceLook,
     perspective: view.kind === "perspective",
@@ -271,7 +280,9 @@ const progressText = computed(() => {
   if (p.samples < 1) return "Moving…";
   // On the CPU because its GPU kernel can't take the scene: why, in a few words (the whole note in the tooltip).
   const why = p.backend === "cpu" ? p.notes.find((n) => n.startsWith("On the CPU: "))?.slice("On the CPU: ".length) : undefined;
-  return `${samples}${p.backend ? `, ${p.backend}` : ""}${why ? ` (${why.replace(/^the GPU kernel doesn't do these yet: /, "GPU can't do ")})` : ""}`;
+  const smaller = p.notes.find((n) => n.startsWith("The scene's textures are at "))?.match(/1\/\d+/)?.[0];
+  const wrong = p.notes.some((n) => n.startsWith("boa-ray can't draw "));
+  return `${samples}${p.backend ? `, ${p.backend}` : ""}${why ? ` (${why.replace(/^the GPU kernel doesn't do these yet: /, "GPU can't do ")})` : ""}${smaller ? `, textures at ${smaller} size` : ""}${wrong ? ", some materials wrong: point here" : ""}`;
 });
 </script>
 
@@ -279,8 +290,6 @@ const progressText = computed(() => {
   <section
     class="relative min-h-0 min-w-0 bg-sunken"
     aria-label="Viewports"
-    @pointerdown="menu = null"
-    @keydown.esc="menu = null"
   >
     <!-- Select and Link's dashed line, from the child pressed to the pointer, as Max draws it. -->
     <svg v-if="linkLine" class="pointer-events-none fixed inset-0 z-50 h-full w-full" aria-hidden="true">
@@ -317,6 +326,18 @@ const progressText = computed(() => {
     >
       {{ viewsNotice }}
     </p>
+    <!-- What is open, or the one placed scene selected, has controls to play with: the way to them. -->
+    <button
+      v-if="playable && !playOpen"
+      type="button"
+      class="absolute top-1.5 right-1.5 z-10 flex max-w-64 items-center gap-1.5 rounded-[3px] border border-rule bg-panel/90 px-2 py-0.5 font-semibold backdrop-blur-sm hover:bg-hover"
+      title="Move what this scene publishes as a game would. Nothing in the scene changes."
+      @pointerdown.stop
+      @click="actions.run('tool.playControls')"
+    >
+      <Play class="size-3 shrink-0 text-sodium" aria-hidden="true" />
+      <span class="truncate">Play Controls{{ playable.name ? `: ${playable.name}` : "" }}</span>
+    </button>
     <AgentActivity />
     <AgentLink />
 
@@ -356,6 +377,16 @@ const progressText = computed(() => {
           @click="toggleMenu(v.index, 'shading')"
         >
           {{ v.shading }}
+        </button>
+        <!-- The selection is locked: said where a click that selects nothing is made, and let go here. -->
+        <button
+          v-if="v.active && selectionLocked"
+          type="button"
+          class="grid place-items-center rounded-[3px] bg-sodium/90 px-1.5 text-sunken backdrop-blur-sm hover:bg-sodium"
+          :title="`Selection locked: click to unlock (${chord('selection.lock')})`"
+          @click="actions.run('selection.lock')"
+        >
+          <Lock class="size-3.5" aria-hidden="true" /><span class="sr-only">Unlock the selection</span>
         </button>
       </div>
 
@@ -475,6 +506,17 @@ const progressText = computed(() => {
             @click="choose('viewport.edgedFaces')"
           >
             Edged Faces <kbd class="font-sans text-faint">{{ chord("viewport.edgedFaces") }}</kbd>
+          </button>
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            :aria-checked="v.shadows"
+            class="flex w-full items-center justify-between px-3 py-1 text-left hover:bg-hover"
+            :class="v.shadows ? 'text-sodium' : ''"
+            title="The shadows the scene's own lights cast, in this view when it is shaded. Plane and Disc lights and a Dome cast none here; a render has them all."
+            @click="choose('viewport.shadows')"
+          >
+            Shadows <kbd class="font-sans text-faint">{{ chord("viewport.shadows") }}</kbd>
           </button>
           <template v-if="anyBaked">
             <div class="my-1 border-t border-rule" />

@@ -329,7 +329,7 @@ if (Symbol.dispose) Evaluated.prototype[Symbol.dispose] = Evaluated.prototype.fr
 
 /**
  * Operands of a Boolean taken as one, for one kernel call where there would be one each
- * (2026-12-20: 33 vents cut one after another took 0.5 to 5 s, in one Boolean 84 to 167 ms). Each is placed as it is
+ * (33 vents cut one after another took 0.5 to 5 s, in one Boolean 84 to 167 ms). Each is placed as it is
  * added, and only while its box meets none of the others', so the group is pieces apart, which the kernel takes
  * without its self-intersection scan. Each operand keeps its polygons' materials, smoothing and maps.
  */
@@ -836,6 +836,23 @@ export class PolyMesh {
         }
     }
     /**
+     * For each polygon, the place of its surface in that list, from 1; 0 for none.
+     * @returns {Uint32Array}
+     */
+    polygonSurfaces() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.polymesh_polygonSurfaces(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayU32FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export2(r0, r1 * 4, 4);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
      * @returns {number}
      */
     get polygons() {
@@ -864,6 +881,48 @@ export class PolyMesh {
             return PolyMesh.__wrap(r0);
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * How far it is from `original`, and how many of its sharp edges it kept, as JSON.
+     * @param {PolyMesh} original
+     * @returns {string}
+     */
+    qualityAgainst(original) {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            _assertClass(original, PolyMesh);
+            wasm.polymesh_qualityAgainst(retptr, this.__wbg_ptr, original.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export2(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * How good the mesh is as a mesh, as JSON (`open_formats_geometry::quality`).
+     * @returns {string}
+     */
+    quality() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.polymesh_quality(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export2(deferred1_0, deferred1_1, 1);
         }
     }
     /**
@@ -1013,6 +1072,28 @@ export class PolyMesh {
         }
     }
     /**
+     * The exact surfaces its polygons are on, as JSON ([`SurfaceMarks::list_json`]); `[]` when none is known.
+     *
+     * [`SurfaceMarks::list_json`]: open_formats_geometry::surface::SurfaceMarks::list_json
+     * @returns {string}
+     */
+    surfaceList() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.polymesh_surfaceList(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export2(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
      * The mesh as bytes, with its edges in Max's numbering.
      * @returns {Uint8Array}
      */
@@ -1024,6 +1105,23 @@ export class PolyMesh {
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var v1 = getArrayU8FromWasm0(r0, r1).slice();
             wasm.__wbindgen_export2(r0, r1 * 1, 1);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * For each triangle of [`buffers`](Self::buffers), the polygon it is part of.
+     * @returns {Uint32Array}
+     */
+    trianglePolygons() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.polymesh_trianglePolygons(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayU32FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export2(r0, r1 * 4, 4);
             return v1;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
@@ -1304,6 +1402,70 @@ export class SdfFields {
 if (Symbol.dispose) SdfFields.prototype[Symbol.dispose] = SdfFields.prototype.free;
 
 /**
+ * What a closed mesh gave: its signed distance, or how many edges keep it from being closed.
+ */
+export class SdfSolid {
+    static __wrap(ptr) {
+        const obj = Object.create(SdfSolid.prototype);
+        obj.__wbg_ptr = ptr;
+        SdfSolidFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        SdfSolidFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_sdfsolid_free(ptr, 0);
+    }
+    /**
+     * Edges between faces wound against each other.
+     * @returns {number}
+     */
+    get against() {
+        const ret = wasm.sdfsolid_against(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * The middle of the first of them.
+     * @returns {Float64Array}
+     */
+    get at() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.sdfsolid_at(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayF64FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export2(r0, r1 * 8, 8);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Edges with a face on one side only.
+     * @returns {number}
+     */
+    get open() {
+        const ret = wasm.sdfsolid_open(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * The field (once), when the mesh was closed.
+     * @returns {SdfField | undefined}
+     */
+    take() {
+        const ret = wasm.sdfsolid_take(this.__wbg_ptr);
+        return ret === 0 ? undefined : SdfField.__wrap(ret);
+    }
+}
+if (Symbol.dispose) SdfSolid.prototype[Symbol.dispose] = SdfSolid.prototype.free;
+
+/**
  * A field's surface, as geo's `surfaceNets`.
  */
 export class SdfSurface {
@@ -1559,6 +1721,33 @@ export function polyOperations() {
 }
 
 /**
+ * `b` put on `a` (0), cut out of it (1) or crossed with it (2), run together over `soft`: geo's `combineFields`.
+ * @param {SdfField} a
+ * @param {SdfField} b
+ * @param {number} op
+ * @param {number} soft
+ * @returns {SdfField}
+ */
+export function sdfCombineFields(a, b, op, soft) {
+    _assertClass(a, SdfField);
+    _assertClass(b, SdfField);
+    const ret = wasm.sdfCombineFields(a.__wbg_ptr, b.__wbg_ptr, op, soft);
+    return SdfField.__wrap(ret);
+}
+
+/**
+ * A field held at a shorter reach: geo's `narrowField`.
+ * @param {SdfField} field
+ * @param {number} reach
+ * @returns {SdfField}
+ */
+export function sdfNarrowField(field, reach) {
+    _assertClass(field, SdfField);
+    const ret = wasm.sdfNarrowField(field.__wbg_ptr, reach);
+    return SdfField.__wrap(ret);
+}
+
+/**
  * Signed distance to shapes and a field per channel: geo's `shapesFields`. `records` holds the shapes,
  * `SHAPE_STRIDE` (15) numbers each (kind, then its constructor's numbers); `values` their channel values, `channels`
  * a shape; `clip` six numbers (min then max) or none. The distance first, then each channel.
@@ -1591,6 +1780,23 @@ export function sdfShapesFields(records, values, channels, voxel, band, smooth, 
     } finally {
         wasm.__wbindgen_add_to_stack_pointer(16);
     }
+}
+
+/**
+ * Signed distance to a closed mesh (nine numbers a triangle), geo's `solidField`; `clip` six numbers or none.
+ * @param {Float64Array} tris
+ * @param {number} voxel
+ * @param {number} band
+ * @param {Float64Array} clip
+ * @returns {SdfSolid}
+ */
+export function sdfSolidField(tris, voxel, band, clip) {
+    const ptr0 = passArrayF64ToWasm0(tris, wasm.__wbindgen_export);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passArrayF64ToWasm0(clip, wasm.__wbindgen_export);
+    const len1 = WASM_VECTOR_LEN;
+    const ret = wasm.sdfSolidField(ptr0, len0, voxel, band, ptr1, len1);
+    return SdfSolid.__wrap(ret);
 }
 
 /**
@@ -1737,8 +1943,8 @@ export function start() {
 }
 
 /**
- * The last panic's message and place, once (cleared on reading): what a call that trapped with "unreachable" died of
- * (2026-12-13: a Chamfer's panic reached its panel as "unreachable", the message only in the console).
+ * The last panic's message and place, once (cleared on reading): what a call that trapped with "unreachable" died of,
+ * whose own error says no more than that.
  * @returns {string | undefined}
  */
 export function takePanic() {
@@ -1804,6 +2010,9 @@ const SdfFieldFinalization = (typeof FinalizationRegistry === 'undefined')
 const SdfFieldsFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_sdffields_free(ptr, 1));
+const SdfSolidFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_sdfsolid_free(ptr, 1));
 const SdfSurfaceFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_sdfsurface_free(ptr, 1));
@@ -1832,6 +2041,11 @@ function dropObject(idx) {
 function getArrayF32FromWasm0(ptr, len) {
     ptr = ptr >>> 0;
     return getFloat32ArrayMemory0().subarray(ptr / 4, ptr / 4 + len);
+}
+
+function getArrayF64FromWasm0(ptr, len) {
+    ptr = ptr >>> 0;
+    return getFloat64ArrayMemory0().subarray(ptr / 8, ptr / 8 + len);
 }
 
 function getArrayI32FromWasm0(ptr, len) {

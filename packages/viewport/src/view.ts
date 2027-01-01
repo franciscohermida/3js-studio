@@ -65,6 +65,8 @@ export class View {
    */
   surfaceLook: string | null = null;
   edgedFaces = false;
+  /** Whether its surfaces take the shadows the scene's lights cast (Max's Lighting and Shadows > Shadows): the host draws them (Viewports.onViewDraw). */
+  shadows = true;
   /** The point the view looks at and orbits around. */
   readonly target = new Vector3();
   /** How far the home grid reaches from the origin: the perspective camera sees that far. */

@@ -1,6 +1,6 @@
 {
   "name": "@open-formats/geo",
-  "version": "0.3.17",
+  "version": "0.3.20",
   "license": "MIT OR Apache-2.0",
   "private": true,
   "type": "module",
@@ -13,8 +13,8 @@
     "type-check": "tsrs --noEmit -p tsconfig.json"
   },
   "devDependencies": {
-    "@types/node": "^26.6.5",
-    "tsrs": "7.1.0",
+    "@types/node": "^26.6.12",
+    "tsrs": "7.1.1",
     "typescript": "7.1.2"
   }
 }

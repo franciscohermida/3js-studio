@@ -6,9 +6,18 @@ export type ActionHandler = () => unknown;
 
 export class Actions {
   #handlers = new Map<string, ActionHandler>();
+  #when = new Map<string, () => boolean>();
 
-  register(id: string, handler: ActionHandler): void {
+  /** `when`: whether there is anything for it to act on now; a menu leaves it out, or greys it, otherwise. */
+  register(id: string, handler: ActionHandler, when?: () => boolean): void {
     this.#handlers.set(id, handler);
+    if (when) this.#when.set(id, when);
+    else this.#when.delete(id);
+  }
+
+  /** Whether a menu has it to offer now. */
+  offers(id: string): boolean {
+    return this.has(id) && (this.#when.get(id)?.() ?? true);
   }
 
   has(id: string): boolean {

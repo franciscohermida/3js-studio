@@ -1,10 +1,11 @@
 // The scripting API as typed tools: what MCP and WebMCP list. Each takes JSON and returns JSON, working on the document
 // only, so it runs the same in the page and in a shared scene's Durable Object; the page adds tools of its own that need
 // a browser (selection, views, rendering).
-import { documentProblem } from "@3js-studio/scene";
+import { editProblem, limitProblems } from "@3js-studio/scene";
+import { type ModifierSpec, modifierParameters } from "@open-formats/three-modifiers/parameters";
 
-import { MODELLING_GUIDE, modifierCatalogue, SCRIPT_REFERENCE } from "./catalogue.ts";
-import { type Editable, withSwitches, objectParameters, objectTypes, ScriptError, Studio } from "./index.ts";
+import { MODELLING_GUIDE, modifierCatalogue, REFERENCE_CALLS, SCRIPT_REFERENCE, SCRIPT_TOPICS } from "./catalogue.ts";
+import { type Editable, nearestName, withObjectSwitches, withSwitches, objectParameters, objectTypes, ScriptError, Studio } from "./index.ts";
 
 type Schema = Record<string, unknown>;
 
@@ -24,20 +25,23 @@ const SCALE = vec3("Scale [x, y, z], 1 for none.");
 const object = (properties: Schema, required: string[] = []): Schema => ({ type: "object", properties, required });
 const NODE: Schema = { type: "string", description: "The object's name or id." };
 
+/** The object a tool names: a node, or one that a placed scene exposes. */
+const part = (s: Studio, name: unknown) => s.node(String(name)) ?? (String(name).includes("/") ? s.inside(String(name)) : s.need(String(name)));
+
 export const TOOLS: ToolDef[] = [
   {
     name: "list_scene",
-    description: "Everything in the scene: objects with place, parameters, modifiers and material; layers; materials; animation.",
+    description: "Everything in the scene: objects with place, parameters, modifiers and material; layers; materials; animation. A placed scene lists what it `exposes`: objects inside it that you can move from here, each by the names to it (\"Desk/Lamp\"), with what it is. `ikHandle` on an object says that it moves an arm, and which parts turn: put it somewhere with transform_object's `worldPos`.",
     inputSchema: object({}),
     writes: false,
     run: (s) => s.summary(),
   },
   {
     name: "get_object",
-    description: "One object in detail.",
+    description: "One object in detail; or one that a placed scene exposes, by the names to it (\"Desk/Lamp\").",
     inputSchema: object({ node: NODE }, ["node"]),
     writes: false,
-    run: (s, a) => s.need(String(a.node)).summary(),
+    run: (s, a) => part(s, a.node).summary(),
   },
   {
     name: "list_object_types",
@@ -48,22 +52,31 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: "script_reference",
-    description: "The script API in brief, for run_script, with how a 3ds Max modeller builds; or a topic: \"objects\" (every type studio.create takes), \"modifiers\" (every modifier by purpose), or one object or modifier type (its settings).",
+    description: "The script API in brief, for run_script, with how a 3ds Max modeller builds; or a topic: \"objects\" (every type studio.create takes), \"modifiers\" (every modifier by purpose), one object or modifier type (its settings), or one call by its name (\"line\", \"text\", \"graph\", \"unwrap\", \"bake\", \"clone\": what it takes).",
     inputSchema: object({ topic: { type: "string" } }),
     writes: false,
     run: (_s, a) => {
       const topic = typeof a.topic === "string" ? a.topic.trim() : "";
       if (!topic) return { api: SCRIPT_REFERENCE, guide: MODELLING_GUIDE };
-      if (topic === "objects") return objectTypes();
-      if (topic === "modifiers") return modifierCatalogue();
-      // A type by its name in any case ("Loft", "extrude"); an unknown one says what there is.
-      const lower = topic.toLowerCase();
-      const modifier = modifierCatalogue(lower) as { error?: string };
-      if (!modifier.error) return modifier;
-      const objects = objectTypes() as string[];
-      const object = objects.find((o) => o.toLowerCase() === lower);
-      if (object) return objectParameters(object);
-      throw new ScriptError(`There is no topic ${topic}. Topics: none (the API in brief), "objects", "modifiers", or a type: an object (${objects.join(", ")}) or a modifier (script_reference "modifiers" lists them).`);
+      // By its name in any case, as the panel labels it ("Unwrap UVW") or as a script calls it ("studio.text").
+      const plain = (name: string) => name.toLowerCase().replace(/^(studio|handle|node)\./, "").replace(/[^a-z0-9]/g, "");
+      const asked = plain(topic);
+      const modifiers = modifierParameters as Record<string, ModifierSpec>;
+      const objects = objectTypes();
+      if (asked === "objects") return objects;
+      if (asked === "modifiers") return modifierCatalogue();
+      const names = [...new Set([...Object.keys(modifiers), ...objects, ...Object.keys(SCRIPT_TOPICS), ...REFERENCE_CALLS.keys()])];
+      const name = names.find((n) => plain(n) === asked) ?? Object.keys(modifiers).find((m) => plain(modifiers[m]!.label) === asked);
+      if (name) {
+        // A call that is a modifier's name too (material, boolean) answers with both.
+        const said = REFERENCE_CALLS.get(name);
+        const about = SCRIPT_TOPICS[name] ?? (said && { call: name, said });
+        if (Object.hasOwn(modifiers, name)) return { ...about, ...modifierCatalogue(name) };
+        if (objects.includes(name)) return SCRIPT_TOPICS[name] ? { ...about, parameters: objectParameters(name) } : objectParameters(name);
+        return about;
+      }
+      const near = asked ? [...new Set([nearestName(asked, names), ...names.filter((n) => plain(n).includes(asked) || (asked.length > 3 && plain(n).startsWith(asked.slice(0, 3))))])].filter((n) => n !== null).slice(0, 5) : [];
+      throw new ScriptError(`There is no topic ${topic}.${near.length ? ` The nearest: ${near.map((n) => `"${n}"`).join(", ")}.` : ""} Topics: none (the API in brief), "objects", "modifiers", a call (${Object.keys(SCRIPT_TOPICS).map((t) => `"${t}"`).join(", ")}, or another the brief names), or a type: an object (${objects.join(", ")}) or a modifier (script_reference "modifiers" lists them).`);
     },
   },
   {
@@ -87,7 +100,11 @@ export const TOOLS: ToolDef[] = [
     description: "Makes a primitive, shape, light or camera. `params` are the type's parameters; a shape is lines until a modifier such as extrude makes it a mesh. Sizes are in scene units.",
     inputSchema: object({ type: { type: "string" }, name: { type: "string" }, pos: POS, rotation: ROT, scale: SCALE, wirecolor: { type: "string", description: "#rrggbb" }, params: { type: "object" } }, ["type"]),
     writes: true,
-    run: (s, a) => s.create(String(a.type), { ...(a.params as object), ...(a.name ? { name: String(a.name) } : {}), ...(a.pos ? { pos: a.pos as never } : {}), ...(a.rotation ? { rotation: a.rotation as never } : {}), ...(a.scale ? { scale: a.scale as never } : {}), ...(a.wirecolor ? { wirecolor: String(a.wirecolor) } : {}) }).summary(),
+    run: (s, a) => {
+      const { params, switched } = withObjectSwitches(String(a.type), (a.params as Record<string, unknown>) ?? {});
+      const made = s.create(String(a.type), { ...params, ...(a.name ? { name: String(a.name) } : {}), ...(a.pos ? { pos: a.pos as never } : {}), ...(a.rotation ? { rotation: a.rotation as never } : {}), ...(a.scale ? { scale: a.scale as never } : {}), ...(a.wirecolor ? { wirecolor: String(a.wirecolor) } : {}) });
+      return { ...made.summary(), ...(switched.length && { turnedOn: switched }) };
+    },
   },
   {
     name: "create_line",
@@ -98,18 +115,60 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: "transform_object",
-    description: "Places an object: any of pos, rotation and scale; `move` adds an offset to where it stands.",
-    inputSchema: object({ node: NODE, pos: POS, move: vec3("An offset to move it by."), rotation: ROT, scale: SCALE }, ["node"]),
+    description: "Places an object: any of pos, rotation and scale; `move` adds an offset to where it stands. Also one that a placed scene exposes, by the names to it (\"Desk/Lamp\"): its place is under its parent in that scene, in this scene's units; it is kept on that placement, and the placed file stays as it is. pos and rotation are in its parent's frame; `worldPos` and `worldRotation` are where it stands in the scene, whatever it is linked to. An IK handle (`ikHandle` in list_scene) brings its arm along when moved, each joint within its limits, and turns the head alone when rotated: read `worldPos` in the answer, which stops short where the arm can't reach.",
+    inputSchema: object({ node: NODE, pos: POS, move: vec3("An offset to move it by."), rotation: ROT, scale: SCALE, worldPos: vec3("Where it should stand in the scene."), worldRotation: vec3("How it should be turned in the scene, Euler degrees.") }, ["node"]),
     writes: true,
     run: (s, a) =>
       s.step("Transform", () => {
-        const n = s.need(String(a.node));
+        const n = part(s, a.node);
         if (a.pos) n.pos = a.pos as never;
         if (a.move) n.move(a.move as never);
         if (a.rotation) n.rotation = a.rotation as never;
         if (a.scale) n.scale = a.scale as never;
+        if (a.worldPos) n.worldPos = a.worldPos as never;
+        if (a.worldRotation) n.worldRotation = a.worldRotation as never;
         return n.summary();
       }),
+  },
+  {
+    name: "ik_handle",
+    description: "Makes a handle to move an arm by: `node` is the part at its end (a lamp's head, a hand), or a part with a joint of its own (a drawer), whose joints up the chain it finds (the `joint` tool gives a part one). It is a helper linked under the part, exposed so that a scene placing this one can move it too. From then on transform_object moves it: `worldPos` brings the arm along, keeping the way the end points, and `worldRotation` turns the head alone. `joints`: how many it turns, counted from it (all, unless given); `at`: a point of the part to stand at, in its own frame (the wrist, unless given); `name`. `here: true` makes `node` itself the handle and adds no object (a lamp's own light); `remove: true` makes it one no longer.",
+    inputSchema: object({ node: NODE, name: { type: "string" }, joints: { type: "number" }, at: vec3("A point of the part, in its own frame."), here: { type: "boolean" }, remove: { type: "boolean" } }, ["node"]),
+    writes: true,
+    run: (s, a) => {
+      const n = s.need(String(a.node));
+      const joints = typeof a.joints === "number" ? { joints: a.joints } : {};
+      if (a.remove === true) n.handle = null;
+      else if (a.here === true || n.handle) n.handle = { ...joints };
+      else return n.createHandle({ ...joints, ...(typeof a.name === "string" && { name: a.name }), ...(Array.isArray(a.at) && { at: a.at as never }) }).summary();
+      return n.summary();
+    },
+  },
+  {
+    name: "placed_object",
+    description: "Changes an object that a placed scene exposes, from this scene: `object` the names to it (\"Desk/Lamp\", \"Desk/Lamp/Bulb\"), as list_scene has them under `exposes`. `hidden` hides or shows it; `values` sets inputs of its own where it is a placed scene; `revert` puts it back as its own scene has it (true for all of it, or one thing its `changed` names: \"position\", \"hidden\", an input). transform_object moves it. Kept on this placement alone; what an input of the placed scene sets is refused, naming the input (set that with drive).",
+    inputSchema: object({ object: { type: "string" }, hidden: { type: "boolean" }, values: { type: "object" }, revert: { type: ["boolean", "string"] } }, ["object"]),
+    writes: true,
+    run: (s, a) =>
+      s.step("Placed Object", () => {
+        const o = s.inside(String(a.object));
+        if (a.revert) o.revert(typeof a.revert === "string" ? a.revert : undefined);
+        if (typeof a.hidden === "boolean") o.hidden = a.hidden;
+        if (a.values) o.values = a.values as Record<string, unknown>;
+        return o.summary();
+      }),
+  },
+  {
+    name: "expose_object",
+    description: "Exposes an object of this scene to whoever places it, who can then move, turn, scale or hide it there (and set its inputs, where it is a placed scene): a lamp on a desk, a drawer, a light, a point where a cable ends. `name`: what it goes by there (its own name unless given), `kind`: what sort of thing it is, in your own words, `doc`: one sentence on what it is and what moving it means. `remove: true` takes it off the list. What isn't exposed moves only with the whole.",
+    inputSchema: object({ node: NODE, name: { type: "string" }, kind: { type: "string" }, doc: { type: "string" }, remove: { type: "boolean" } }, ["node"]),
+    writes: true,
+    run: (s, a) => {
+      const n = s.need(String(a.node));
+      if (a.remove === true) n.unexpose();
+      else n.expose({ ...(typeof a.name === "string" && { name: a.name }), ...(typeof a.kind === "string" && { kind: a.kind }), ...(typeof a.doc === "string" && { doc: a.doc }) });
+      return { node: n.name, exposed: n.exposed };
+    },
   },
   {
     name: "set_parameters",
@@ -119,8 +178,10 @@ export const TOOLS: ToolDef[] = [
     run: (s, a) =>
       s.step("Modify", () => {
         const n = s.need(String(a.node));
-        for (const [name, value] of Object.entries(a.params as object)) n.param(name, value);
-        return n.summary();
+        const { type, params: now } = n.summary();
+        const { params, switched } = withObjectSwitches(String(type), a.params as Record<string, unknown>, now);
+        n.params = params;
+        return { ...n.summary(), ...(switched.length && { turnedOn: switched }) };
       }),
   },
   {
@@ -135,14 +196,17 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: "set_modifier",
-    description: "Changes a modifier's settings, by its id or its type (the topmost of that type).",
-    inputSchema: object({ node: NODE, modifier: { type: "string" }, params: { type: "object" } }, ["node", "modifier", "params"]),
+    description: "Changes a modifier's settings, by its id or its type (the topmost of that type), or turns it off and on.",
+    inputSchema: object({ node: NODE, modifier: { type: "string" }, params: { type: "object" }, enabled: { type: "boolean", description: "false turns it off, as the light bulb in the stack: the object is as if it weren't there, its settings kept. true turns it on again." } }, ["node", "modifier"]),
     writes: true,
     run: (s, a) => {
       const n = s.need(String(a.node));
-      const type = n.modifiers.find((m) => m.id === a.modifier || m.type === a.modifier)?.type ?? String(a.modifier);
-      const { params, switched } = withSwitches(type, a.params as Record<string, unknown>);
-      return { ...n.modify(String(a.modifier), params).summary(), ...(switched.length && { turnedOn: switched }) };
+      const m = n.modifiers.find((x) => x.id === a.modifier) ?? n.modifiers.filter((x) => x.type === a.modifier).at(-1);
+      if (a.params === undefined && a.enabled === undefined) throw new ScriptError("set_modifier takes params, enabled or both.");
+      const { params, switched } = withSwitches(m?.type ?? String(a.modifier), (a.params as Record<string, unknown>) ?? {}, m?.params);
+      if (a.params !== undefined) n.modify(String(a.modifier), params);
+      if (a.enabled !== undefined) n.enableModifier(String(a.modifier), a.enabled as boolean);
+      return { ...n.summary(), ...(switched.length && { turnedOn: switched }) };
     },
   },
   {
@@ -151,6 +215,25 @@ export const TOOLS: ToolDef[] = [
     inputSchema: object({ node: NODE, modifier: { type: "string" } }, ["node", "modifier"]),
     writes: true,
     run: (s, a) => s.need(String(a.node)).deleteModifier(String(a.modifier)),
+  },
+  {
+    name: "create_cable",
+    description: "Makes a Cable: a lead, a cord or a hose between two points, which finds its way and lies on what is there (a desk, the floor, a book, another cable) or hangs free, and never goes through anything. `from` and `to` are where its ends leave from, each along its point's Z: a Point helper, a point or part that a placed scene exposes (\"Lamp/Lead\", \"Video Plug/Lead\"), or any object's pivot. `length` in scene units, or `slack` in percent over the shortest way (20 unless given); too short, it is drawn taut and said. `passesBy` names points it goes by, in order, `held: true` where a clip or a hook carries it. `thickness` across, `stiffness` 0 (a chain) to 1 (a mains lead), `hold` how far its plugs keep it straight, `drop` another way it might have fallen (0, 1, 2 …). It settles by itself and again whenever an end or something it lies on moves; the answer's `cables` says how it lies, what it lies on, where it is taut and where it couldn't be laid. set_parameters changes it.",
+    inputSchema: object({ from: { type: "string" }, to: { type: "string" }, name: { type: "string" }, length: { type: "number" }, slack: { type: "number" }, thickness: { type: "number" }, stiffness: { type: "number", minimum: 0, maximum: 1 }, drop: { type: "integer", minimum: 0 }, hold: { type: "number" }, passesBy: { type: "array", items: { anyOf: [{ type: "string" }, object({ point: { type: "string" }, held: { type: "boolean" } }, ["point"])] } } }, ["from", "to"]),
+    writes: true,
+    run: (s, a) => {
+      const { passesBy, name, ...settings } = a;
+      if (settings.length !== undefined && settings.slack !== undefined) throw new ScriptError("A cable goes by its length or by its slack: give one.");
+      const made = s.create("cable", { ...settings, ...(passesBy !== undefined && { via: passesBy }), ...(name !== undefined && { name: String(name) }) });
+      return { id: made.id, name: made.name };
+    },
+  },
+  {
+    name: "stand_on",
+    description: "Stands an object on a point, which it then follows wherever it goes, turned as it is: a cup on a tray, a plug in a socket. `point` is any object, or a point or part that a placed scene exposes (\"Tray/Rim\", \"Monitor/Video socket\"); null lets it go, where it is. `keep: true` leaves it where it is now and has it go with the point from there. Moved afterwards, it keeps its new distance. Where its point has gone it stays where it was, and list_scene says so under `standsOn`. Two that would follow each other are refused.",
+    inputSchema: object({ node: NODE, point: { type: ["string", "null"] }, keep: { type: "boolean" } }, ["node", "point"]),
+    writes: true,
+    run: (s, a) => s.need(String(a.node)).standOn(a.point === null ? null : String(a.point), { keep: a.keep === true }).summary(),
   },
   {
     name: "aim_at",
@@ -201,7 +284,7 @@ export const TOOLS: ToolDef[] = [
   {
     name: "create_material",
     description:
-      'Makes a material, by default type "physical" (Physical Material: baseColor and emitColor as "#rrggbb", baseWeight, metalness and roughness from 0 to 1, ior, transparency for glass, emission, bump, cutout), and assigns it to `nodes` if given. `maps` feeds settings from texture maps, by setting name: { baseColor: { type: "noise", params: { color1, color2, size, levels, phase, uTiling, vTiling } } }; types are noise, gradient (color1-3, center, gradientType "Linear" or "Radial"), checker (color1, color2) and bitmap (asset, an image\'s content hash); or the name of a map made before.',
+      'Makes a material, by default type "physical" (Physical Material: baseColor and emitColor as "#rrggbb", baseWeight, metalness and roughness from 0 to 1, ior, transparency for glass, emission, bump, cutout), and assigns it to `nodes` if given. `maps` feeds settings from texture maps, by setting name: { baseColor: { type: "noise", params: { color1, color2, size, levels, phase, uTiling, vTiling } } }; types are noise, gradient (color1-3, center, gradientType "Linear" or "Radial"), checker (color1, color2) and bitmap (asset, an image\'s content hash); or the name of a map made before. A Multi/Sub-Object (type "multi", params { count }) takes materials there, by name: { slot1: "Steel", slot2: "Glass" }, one for each material ID.',
     inputSchema: object({ type: { type: "string" }, name: { type: "string" }, params: { type: "object" }, maps: { type: "object" }, nodes: { type: "array", items: { type: "string" } } }),
     writes: true,
     run: (s, a) =>
@@ -295,10 +378,11 @@ export const toolByName = (name: string): ToolDef | undefined => TOOLS.find((t) 
 export function runTool(tool: ToolDef, model: Editable, args: Record<string, unknown>): unknown {
   const studio = new Studio(model);
   let out: unknown;
+  const past = tool.writes ? limitProblems(model.doc) : new Map<string, number>();
   model.transact(tool.name.replaceAll("_", " "), () => {
     out = tool.run(studio, args);
     // Taken back whole if it would leave the document broken, here as in a shared scene.
-    const problem = tool.writes ? documentProblem(model.doc) : null;
+    const problem = tool.writes ? editProblem(model.doc, past) : null;
     if (problem) throw new ScriptError(`That would break the scene: ${problem}.`);
   });
   return out ?? { ok: true };

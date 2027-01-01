@@ -1,5 +1,5 @@
 // The site's limits on shared scenes' files. R2 has no quota per bucket, and anyone with an address can upload
-// (accounts come later), so every new file is counted twice:
+// (sharing asks for no account), so every new file is counted twice:
 // - against three shares of a UTC day: the whole site's (the ceiling), the uploading address's (an IPv6 address by its
 //   /64, which one machine usually holds whole), and the room's, so one client can't spend the whole day for everyone;
 // - against what the bucket may hold in all, the bytes stored by rooms, which a room's deletion gives back
@@ -9,7 +9,6 @@
 // it all, so every upload in the world goes through one place: a few bytes of storage, one call per upload. Its calls run
 // one at a time (input gates), so a check and its count can't interleave. Once a day it counts the bucket's rooms/
 // afresh, which corrects whatever the running count missed (a Worker stopped between a put and its settle).
-// A stopgap until files need sign-in (boa's platform workscope, "Accounts, files and storage").
 import { DurableObject } from "cloudflare:workers";
 
 /** The defaults when wrangler.jsonc's vars don't say: a day's 5 GB for the site, 500 MB an address, 1 GB a room; 100 GB stored. */
@@ -103,11 +102,15 @@ export class UploadBudget extends DurableObject<Env> {
     return null;
   }
 
-  /** The put under `key` is done: kept, or not (its bytes didn't match its hash), when what it counted is given back. */
-  async settle(key: string, kept: boolean): Promise<void> {
+  /**
+   * The put under `key` is done: kept, or not (its bytes didn't match its hash), when what it counted is given back.
+   * False when the file isn't to stay: not kept, or its room's scene was deleted while it was on its way.
+   */
+  async settle(key: string, kept: boolean): Promise<boolean> {
     const p = this.#pending.get(key);
     this.#pending.delete(key);
-    if (kept || !p) return;
+    const stays = kept && !!(await this.ctx.storage.get<boolean>(`r:${key.split("/")[1]}`));
+    if (stays || !p) return stays;
     await this.#day();
     const keys = Object.values(dayKeys(p.from));
     const counts = (await this.ctx.storage.get<Count>(keys)) as Map<string, Count>;
@@ -117,17 +120,23 @@ export class UploadBudget extends DurableObject<Env> {
       if (count) next[k] = { ...count, used: Math.max(0, count.used - p.bytes) };
     }
     await this.ctx.storage.put(next);
+    return false;
   }
 
   /**
    * The rooms that hold a scene, kept here (r:<id>, untouched by a new day) so an upload is checked without waking a
    * room, or making one for a made-up id: a room says so when it takes its scene or wakes holding one, and takes it
-   * back before it deletes its files.
+   * back before it deletes its files. Those that held one are kept too (g:<id>), for `known`.
    */
   async holding(room: string, holds: boolean): Promise<void> {
-    if (holds) {
-      if (!(await this.ctx.storage.get<boolean>(`r:${room}`))) await this.ctx.storage.put(`r:${room}`, true);
-    } else await this.ctx.storage.delete(`r:${room}`);
+    const [now, before] = holds ? [`r:${room}`, `g:${room}`] : [`g:${room}`, `r:${room}`];
+    if (!(await this.ctx.storage.get<boolean>(now))) await this.ctx.storage.put(now, true);
+    await this.ctx.storage.delete(before);
+  }
+
+  /** Whether `room` holds a scene or once did: asking the room itself would make one of any address asked about. */
+  async known(room: string): Promise<boolean> {
+    return (await this.ctx.storage.get<boolean>([`r:${room}`, `g:${room}`])).size > 0;
   }
 
   /** What a room's deletion freed. */
@@ -174,8 +183,11 @@ const budget = (env: Env) => env.UPLOAD_BUDGET.get(env.UPLOAD_BUDGET.idFromName(
  * done (settleUpload), kept or not.
  */
 export const spendUpload = (env: Env, key: string, bytes: number, from: From) => budget(env).spend(key, bytes, from, limitsOf(env));
+/** False when the file isn't to stay: whoever put it deletes it. */
 export const settleUpload = (env: Env, key: string, kept: boolean) => budget(env).settle(key, kept);
 /** Whether `room` holds a scene, as the upload check knows it. */
 export const roomHolding = (env: Env, room: string, holds: boolean) => budget(env).holding(room, holds);
+/** Whether `room` holds a scene or once did. */
+export const roomKnown = (env: Env, room: string) => budget(env).known(room);
 /** Gives back the bytes of files a room deleted. */
 export const releaseStored = (env: Env, bytes: number) => budget(env).release(bytes);

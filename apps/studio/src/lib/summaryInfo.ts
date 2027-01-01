@@ -8,7 +8,8 @@ import { unzipSync } from "three/addons/libs/fflate.module.js";
 import * as THREE from "three";
 import { ref } from "vue";
 
-import { actions, model, nodeIdOf, sceneView } from "./studio.ts";
+import { isCopyWire } from "./sceneView.ts";
+import { actions, model, sceneView } from "./studio.ts";
 
 export interface SummaryObject {
   id: string;
@@ -56,19 +57,16 @@ const KIND_LABELS: Record<string, string> = {
 function drawnBy(id: string): { triangles: number; vertices: number } {
   let triangles = 0;
   let vertices = 0;
-  const seen = new Set<THREE.Object3D>();
   const count = (o: THREE.Object3D) => {
     const mesh = o as THREE.Mesh;
-    if (seen.has(o) || !mesh.isMesh || !mesh.visible) return;
-    seen.add(o);
+    if (!mesh.isMesh || !mesh.visible || isCopyWire(mesh)) return;
     const position = mesh.geometry?.getAttribute("position");
     if (!position) return;
     const copies = (mesh as unknown as THREE.InstancedMesh).isInstancedMesh ? (mesh as unknown as THREE.InstancedMesh).count : 1;
     triangles += ((mesh.geometry.index ? mesh.geometry.index.count : position.count) / 3) * copies;
     vertices += position.count * copies;
   };
-  for (const part of sceneView.partsOf(id)) count(part);
-  sceneView.groupOf(id)?.traverse((o) => o.userData.generatedBy && nodeIdOf(o) === id && count(o));
+  for (const part of sceneView.drawnFor(id)) count(part);
   return { triangles: Math.round(triangles), vertices };
 }
 

@@ -12,6 +12,9 @@ import { ref, shallowRef, watch } from "vue";
 
 import { LAYER, makeMarker } from "@3js-studio/viewport";
 
+import { broughtWith } from "./follows.ts";
+import { carriedWith } from "./ikHandles.ts";
+import { isInside } from "./inside.ts";
 import { actions, model, nodeIdOf, selected, viewports, world } from "./studio.ts";
 
 export type SnapMode = "2d" | "2.5d" | "3d";
@@ -175,6 +178,7 @@ function nearestOnScreen(skip: Set<string>, skipPoints: THREE.Vector3[], ownPoin
     if (!node) return true;
     return snapOptions.value.frozen ? !node.hidden : isPickable(model.doc, node);
   };
+  const moved = movedParts(skip);
   // The object being edited is skipped (it changes under the drag); its parts that stay put are given instead.
   if (targets.has("vertex")) for (const own of ownPoints) consider(own, "vertex");
   v.scene.traverse((o) => {
@@ -182,7 +186,7 @@ function nearestOnScreen(skip: Set<string>, skipPoints: THREE.Vector3[], ownPoin
     const isEdges = o instanceof THREE.LineSegments && o.layers.isEnabled(LAYER.edges);
     if ((!isMesh && !isEdges) || !o.visible || o.userData.helper) return;
     const id = nodeIdOf(o);
-    if (!id || skip.has(id) || !nodeShown(id)) return;
+    if (!id || skip.has(id) || moved.has(o) || !nodeShown(id)) return;
     for (let p2: THREE.Object3D | null = o; p2; p2 = p2.parent) if (!p2.visible) return;
     const geometry = (o as THREE.Mesh).geometry as THREE.BufferGeometry;
     if (!geometry.boundingSphere) geometry.computeBoundingSphere();
@@ -253,6 +257,9 @@ function nearestOnScreen(skip: Set<string>, skipPoints: THREE.Vector3[], ownPoin
   return null;
 }
 
+/** What moves with the objects moved inside placements: the rest of the placement stays put, and is snapped to. */
+const movedParts = (skip: Set<string>): Set<THREE.Object3D> => new Set([...skip].filter(isInside).flatMap((id) => carriedWith(id).parts));
+
 const raycaster = new THREE.Raycaster();
 /** The nearest surface the ray meets, not one being moved (nor, given `moving`, a face with a vertex being moved). */
 function faceUnder(ray: THREE.Ray, skip: Set<string>, moving?: (w: THREE.Vector3) => boolean): THREE.Intersection | null {
@@ -262,11 +269,12 @@ function faceUnder(ray: THREE.Ray, skip: Set<string>, moving?: (w: THREE.Vector3
   raycaster.ray.copy(ray);
   raycaster.layers.set(LAYER.content);
   const hits = raycaster.intersectObject(v.scene, true);
+  const moved = movedParts(skip);
   return (
     hits.find((h) => {
       if (!(h.object instanceof THREE.Mesh) || h.object.userData.helper) return false;
       const id = nodeIdOf(h.object);
-      if (!id || skip.has(id)) return false;
+      if (!id || skip.has(id) || moved.has(h.object)) return false;
       if (moving && h.face) {
         const g = (h.object as THREE.Mesh).geometry.getAttribute("position");
         if ([h.face.a, h.face.b, h.face.c].some((i) => moving(corner.fromBufferAttribute(g, i).applyMatrix4(h.object.matrixWorld)))) return false;
@@ -338,10 +346,11 @@ export function snapPoint(p: THREE.Vector3, skip = new Set<string>(), skipPoints
  * Axis Constraints, only along the dragged axes. A mesh's sub-objects give the points being moved (`moving`): the rest
  * of the object stays a target. A spline's give the knots that stay put (`own`) in place of the object, whose drawing
  * (an Extrude's above it, say) changes under the drag: before, its own knots were never a target (2026-12-11).
+ * Answers whether something was snapped to.
  */
-export function snapProxy(proxy: THREE.Object3D, draggedAxis: string | null, { moving = [], own = null }: { moving?: THREE.Vector3[]; own?: THREE.Vector3[] | null } = {}): void {
-  const target = snapPoint(proxy.position, new Set(moving.length && !own ? [] : selected.value), moving, own ?? []);
-  if (!target || !draggedAxis) return;
+export function snapProxy(proxy: THREE.Object3D, draggedAxis: string | null, { moving = [], own = null }: { moving?: THREE.Vector3[]; own?: THREE.Vector3[] | null } = {}): boolean {
+  const target = snapPoint(proxy.position, new Set(moving.length && !own ? [] : [...selected.value, ...selected.value.flatMap((id) => carriedWith(id).nodes), ...broughtWith(selected.value)]), moving, own ?? []);
+  if (!target || !draggedAxis) return false;
   const allowed = draggedAxis.toLowerCase();
   const delta = target.clone().sub(proxy.position).applyQuaternion(proxy.quaternion.clone().invert());
   if (snapOptions.value.useAxisConstraints && allowed !== "xyz") {
@@ -351,13 +360,17 @@ export function snapProxy(proxy: THREE.Object3D, draggedAxis: string | null, { m
   }
   proxy.position.add(delta.applyQuaternion(proxy.quaternion));
   proxy.updateMatrixWorld(true);
+  return true;
 }
+
+/** The one ring Rotate has on a jointed part, whose joint is its constraint (transform.ts); null where there is none. */
+export const jointRing = shallowRef<"x" | "y" | "z" | null>(null);
 
 /** Shows only the handles the axis constraint allows, and the gizmo's snapping steps. */
 export function applyToGizmo(): void {
   const controls = viewports.value?.gizmo.controls;
   if (!controls) return;
-  const c = axisConstraint.value;
+  const c = jointRing.value ?? axisConstraint.value;
   controls.showX = !c || c.includes("x");
   controls.showY = !c || c.includes("y");
   controls.showZ = !c || c.includes("z");
@@ -365,10 +378,11 @@ export function applyToGizmo(): void {
   controls.showYZ = !c || c === "yz";
   controls.showXZ = !c || c === "zx";
   controls.showXYZE = !c;
-  // A press on what Move takes drags it under the same constraint; with none, under the constraint or handle used last
-  // (Max's constraint follows the handle, Move's and Scale's alike), XY until one is.
-  if (c) viewports.value!.grabAxis = { x: "X", y: "Y", z: "Z", xy: "XY", yz: "YZ", zx: "XZ" }[c];
-  viewports.value!.followLastAxis = !c;
+  // A press on what Move takes, or anywhere with the selection locked, drags it under the same constraint; with none, by
+  // the handle used last (Max's constraint follows the handle). Move also keeps a constraint let go.
+  const held = c && { x: "X", y: "Y", z: "Z", xy: "XY", yz: "YZ", zx: "XZ" }[c];
+  viewports.value!.heldAxis = held;
+  if (held) viewports.value!.grabAxis.translate = held;
   controls.rotationSnap = angleSnap.value ? THREE.MathUtils.degToRad(snapOptions.value.angle) : null;
   controls.scaleSnap = percentSnap.value ? snapOptions.value.percent / 100 : null;
   viewports.value?.requestRender();

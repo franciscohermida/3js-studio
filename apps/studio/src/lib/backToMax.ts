@@ -3,7 +3,7 @@
 // work. What Max has no way to take (an Edit Poly's recorded steps, a Boolean's operands) is left out and said so in the
 // Listener as the script runs. Materials and maps go across as Max's own classes, by the names the document already uses.
 import { fromBytes } from "@3js-studio/poly";
-import { baseObjectOf, wiredId, type LengthUnit, type MapRecord, type MaterialRecord, RENDER_SETUP_DEFAULTS, type SceneDocument, type SceneNode, type SceneObject, sampleTrack, trackId, unitsOf } from "@3js-studio/scene";
+import { baseObjectOf, cableShape, isCable, wiredId, type LengthUnit, type MapRecord, type MaterialRecord, RENDER_SETUP_DEFAULTS, type SceneDocument, type SceneNode, type SceneObject, playedAt, trackId, unitsOf } from "@3js-studio/scene";
 
 /** The scene's unit as Max's System Unit names it. */
 const MAX_UNIT: Record<LengthUnit, string> = { mm: "#millimeters", cm: "#centimeters", m: "#meters", km: "#kilometers", in: "#inches", ft: "#feet" };
@@ -11,7 +11,7 @@ import { modifierParameters } from "@open-formats/three-modifiers";
 import * as THREE from "three";
 
 import { fileName, importedBaseOf, model, problem, actions } from "./studio.ts";
-import { specOf } from "@3js-studio/materials";
+import { breaksUp, specOf } from "@3js-studio/materials";
 
 const PRIMITIVES: Record<string, string> = { box: "Box", cone: "Cone", sphere: "Sphere", geosphere: "GeoSphere", cylinder: "Cylinder", tube: "Tube", torus: "Torus", pyramid: "Pyramid", teapot: "Teapot", plane: "Plane" };
 const SHAPES: Record<string, string> = { rectangle: "Rectangle", circle: "Circle", ellipse: "Ellipse", arc: "Arc", donut: "Donut", ngon: "NGon", star: "Star", helix: "Helix", egg: "Egg", wrectangle: "WalledRectangle", channel: "Channel", angle: "Angle", tee: "Tee", wideflange: "WideFlange" };
@@ -48,7 +48,7 @@ function matrix3(doc: SceneDocument, node: SceneNode, at?: Parameters<typeof loc
     const out: NonNullable<Parameters<typeof localOf>[1]> = {};
     for (const part of ["position", "rotation", "scale"] as const) {
       const track = doc.animation?.tracks[trackId(`node:${p.id}/transform/${part}`)];
-      if (track) out[part] = sampleTrack(track, frame) as number[];
+      if (track) out[part] = playedAt(doc, track, frame) as number[];
     }
     return out;
   };
@@ -110,6 +110,7 @@ function mapScript(doc: SceneDocument, map: MapRecord, made: Map<string, string>
   const tiling = `${name}.coords.U_Tiling = ${num(Number(p.uTiling ?? 1))}; ${name}.coords.V_Tiling = ${num(Number(p.vTiling ?? 1))}`;
   if (map.type === "bitmap") {
     lines.push(`${name} = Bitmaptexture name:${str(map.name)} filename:${str(String(p.path ?? map.name))}`, tiling, `${name}.coords.U_Offset = ${num(Number(p.uOffset ?? 0))}; ${name}.coords.V_Offset = ${num(Number(p.vOffset ?? 0))}; ${name}.coords.W_Angle = ${num(Number(p.angle ?? 0))}`, `${name}.coords.U_Tile = ${Number(p.uTile ?? 1) !== 0}; ${name}.coords.V_Tile = ${Number(p.vTile ?? 1) !== 0}`);
+    if (breaksUp(map)) lines.push(`warn ${str(`${map.name}: Max's Bitmap has no Break Up Tiling, so it repeats: an OSL Map with Max's RandomTilingBitmap does the like, in patches of its own`)}`);
   } else if (map.type === "checker") lines.push(`${name} = Checker name:${str(map.name)} color1:${color(p.color1)} color2:${color(p.color2)}`, tiling);
   else if (map.type === "noise") lines.push(`${name} = Noise name:${str(map.name)} color1:${color(p.color1)} color2:${color(p.color2)} size:${num(Number(p.size ?? 25))} levels:${num(Number(p.levels ?? 3))} phase:${num(Number(p.phase ?? 0))}`);
   else if (map.type === "gradient") lines.push(`${name} = Gradient name:${str(map.name)} color1:${color(p.color1)} color2:${color(p.color2)} color3:${color(p.color3)} color2Pos:${num(Number(p.center ?? 0.5))} gradientType:${p.gradientType === "Radial" ? 1 : 0}`);
@@ -200,6 +201,13 @@ function objectScript(doc: SceneDocument, object: SceneObject, variable: string,
     const p = base.params;
     lines.push(`${variable} = text text:${str(String(p.text ?? ""))} size:${num(Number(p.size ?? 100))} kerning:${num(Number(p.kerning ?? 0))} leading:${num(Number(p.leading ?? 0))} italic:${p.italic ? "true" : "false"} font:${str(p.bold ? "Arial Bold" : "Arial")} steps:${num(Number(p.steps ?? 6))}`);
     if (p.alignment && p.alignment !== "left") lines.push(`warn ${str(`${label}: Text's alignment (${String(p.alignment)}) is set by hand in Max`)}`);
+  } else if (isCable(base) && base.kind === "shape") {
+    // Max has no cable: its line as it lies, as thick as it is.
+    const line = cableShape(base.params).splines[0]?.knots ?? [];
+    lines.push(`${variable} = splineShape()`);
+    if (line.length > 1) lines.push(`addNewSpline ${variable}`, ...line.map((k) => `addKnot ${variable} 1 #corner #line ${point(k.point)}`));
+    else lines.push(`warn ${str(`${label}: it hasn't settled, so it has no line`)}`);
+    lines.push(`updateShape ${variable}`, `${variable}.render_renderable = true`, `${variable}.render_displayRenderMesh = true`, `${variable}.render_mapcoords = true`, `${variable}.render_thickness = ${num(Number(base.params.thickness ?? 0))}`, `${variable}.render_sides = ${num(Number(base.params.sides ?? 8))}`);
   } else if (base.kind === "shape") lines.push(`${variable} = make ${str(SHAPES[base.type] ?? "Rectangle")} ${properties(base.params, { steps: "steps", optimize: "optimize" })}`);
   else if (base.kind === "spline") {
     lines.push(`${variable} = splineShape()`);
@@ -266,7 +274,7 @@ function objectScript(doc: SceneDocument, object: SceneObject, variable: string,
     const m = doc.modifiers[id];
     if (!m) continue;
     // A Loft is Max's compound object, not a modifier, and MAXScript can't make one ("Not creatable"): left as its path,
-    // said (a review, 2026-12-07: Loft taken for a modifier class stopped the script there).
+    // said (Loft taken for a modifier class stopped the script there).
     if ((m.type as string) === "loft") {
       lines.push(`warn ${str(`${label}: its Loft is a compound object Max makes by hand (Create > Compound Objects > Loft, Get Shape), so only its path is carried over`)}`);
       continue;
@@ -290,6 +298,26 @@ function objectScript(doc: SceneDocument, object: SceneObject, variable: string,
       continue;
     }
     lines.push(`addMod ${variable} ${str(cls)} ${properties(m.params)} ${m.enabled}`);
+  }
+}
+
+/**
+ * Each Camera Map's camera, once the nodes are made (Max's map takes the node itself, found by id or name as the views find it),
+ * and what its map needs from a person: the depth its ZBuffer Mask reads, and a frame shaped as the picture.
+ */
+function cameraMapsScript(doc: SceneDocument, maps: Map<string, string>, nodes: Map<string, string>, lines: string[]): void {
+  for (const [id, variable] of maps) {
+    const map = doc.maps?.[id];
+    if (map?.type !== "cameraMap") continue;
+    const ref = String(map.params.camera ?? "");
+    const node = doc.nodes[ref] ?? Object.values(doc.nodes).find((n) => n.name === ref);
+    const camera = node?.object && doc.objects[node.object]?.base.kind === "camera" ? nodes.get(node.id) : undefined;
+    if (camera) lines.push(`try (${variable}.camera = ${camera}) catch (warn ${str(`${map.name}: Max didn't take its camera ${node!.name}: pick it by hand`)})`);
+    else lines.push(`warn ${str(`${map.name}: ${ref ? `there is no camera ${ref} in the scene` : "it has no camera"}, so it projects nothing until one is picked`)}`);
+    lines.push(`warn ${str(`${map.name}: Max's Camera Map has no Outside colour, and takes its frame from the render's size: set its Aspect Ratio to Attached Bitmap for the picture's own shape`)}`);
+    const beyond = map.maps.outside ? doc.maps?.[wiredId(map.maps.outside).id] : undefined;
+    if (beyond) lines.push(`warn ${str(`${map.name}: the map in its Outside, ${beyond.name}, is left out with what is wired into it`)}`);
+    if (Number(map.params.useZBuffer)) lines.push(`warn ${str(`${map.name}: its ZBuffer Mask is on but Max reads the depth from a file: render ${camera ? node!.name : "its camera"}'s view to an .rpf or .rla with Z on, and pick it as the map's ZBuffer Mask`)}`);
   }
 }
 
@@ -368,6 +396,7 @@ export function maxScriptOf(doc: SceneDocument): string {
     if (layer && layer.id !== "0") lines.push(`(local l = LayerManager.getLayerFromName ${str(layer.name)}; if l == undefined then l = LayerManager.newLayerFromName ${str(layer.name)}; if l != undefined then l.addNode ${variable})`);
   });
   for (const node of nodes) if (node.parent && made.has(node.parent)) lines.push(`${made.get(node.id)}.parent = ${made.get(node.parent)}`);
+  cameraMapsScript(doc, maps, made, lines);
   // What aims at something: Max's own target where the class has one; the turn is already right where it hasn't.
   for (const node of nodes) if (node.lookAt && made.has(node.lookAt)) lines.push(`try (${made.get(node.id)}.target = ${made.get(node.lookAt)}) catch ()`);
 
@@ -389,7 +418,7 @@ export function maxScriptOf(doc: SceneDocument): string {
         const frames = [...new Set(own.flatMap((t) => t.keys.map((k) => k.t)))].sort((x, y) => x - y);
         for (const frame of frames) {
           const at: Parameters<typeof localOf>[1] = {};
-          for (const t of own) at![t.path.split("/").pop() as "position"] = sampleTrack(t, frame) as number[];
+          for (const t of own) at![t.path.split("/").pop() as "position"] = playedAt(doc, t, frame) as number[];
           lines.push(`with animate on at time ${num(frame)} ${variable}.transform = ${matrix3(doc, node, at, frame)}`);
         }
       }

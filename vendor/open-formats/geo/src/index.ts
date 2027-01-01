@@ -19,6 +19,7 @@ export * from "./growth.ts";
 export * from "./strands.ts";
 export * from "./walk.ts";
 export * from "./volumes.ts";
+export * from "./solid.ts";
 export * from "./fields.ts";
 export * from "./measure.ts";
 export * from "./topology.ts";

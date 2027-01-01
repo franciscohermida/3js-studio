@@ -1,0 +1,341 @@
+{
+  "format": "3js-studio.scene",
+  "v": 1,
+  "nodes": {
+    "body": {
+      "id": "body",
+      "name": "body",
+      "parent": null,
+      "object": "body",
+      "layer": "0",
+      "wireColor": "#d6a35c",
+      "transform": {"position":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]},
+      "material": "lampbox-wood"
+    },
+    "cut-well": {
+      "id": "cut-well",
+      "name": "cut-well",
+      "parent": "body",
+      "object": "cut-well",
+      "layer": "0",
+      "wireColor": "#d6a35c",
+      "transform": {"position":[0,0.012,0],"rotation":[0,0,0,1],"scale":[1,1,1]},
+      "hidden": true
+    },
+    "lining": {
+      "id": "lining",
+      "name": "lining",
+      "parent": "body",
+      "object": "lining",
+      "layer": "0",
+      "wireColor": "#d6a35c",
+      "transform": {"position":[0,0.0119,0],"rotation":[0,0,0,1],"scale":[1,1,1]},
+      "material": "lampbox-lining"
+    },
+    "lid": {
+      "id": "lid",
+      "name": "lid",
+      "parent": "body",
+      "object": "lid",
+      "layer": "0",
+      "wireColor": "#d6a35c",
+      "transform": {"position":[0,0.1005,-0.08],"rotation":[0,0,0,1],"scale":[1,1,1]},
+      "objectOffset": {"position":[0,-0.08,0],"rotation":[0,0,0,1],"scale":[1,1,1]},
+      "material": "lampbox-wood"
+    },
+    "lid-plate": {
+      "id": "lid-plate",
+      "name": "lid-plate",
+      "parent": "lid",
+      "object": "lid-plate",
+      "layer": "0",
+      "wireColor": "#d6a35c",
+      "transform": {"position":[0,0.0202,0.08],"rotation":[0,0,0,1],"scale":[1,1,1]},
+      "material": "lampbox-brass"
+    },
+    "latch": {
+      "id": "latch",
+      "name": "latch",
+      "parent": "lid",
+      "object": "latch",
+      "layer": "0",
+      "wireColor": "#d6a35c",
+      "transform": {"position":[0,0.012,0.1625],"rotation":[0,0,0,1],"scale":[1,1,1]},
+      "objectOffset": {"position":[0,0,-0.026],"rotation":[0,0,0,1],"scale":[1,1,1]},
+      "material": "lampbox-brass"
+    },
+    "hinge-left": {
+      "id": "hinge-left",
+      "name": "hinge-left",
+      "parent": "body",
+      "object": "hinge-left",
+      "layer": "0",
+      "wireColor": "#d6a35c",
+      "transform": {"position":[-0.09,0.1005,-0.083],"rotation":[0,0,-0.707107,0.707107],"scale":[1,1,1]},
+      "material": "lampbox-brass"
+    },
+    "hinge-right": {
+      "id": "hinge-right",
+      "name": "hinge-right",
+      "parent": "body",
+      "object": "hinge-right",
+      "layer": "0",
+      "wireColor": "#d6a35c",
+      "transform": {"position":[0.05,0.1005,-0.083],"rotation":[0,0,-0.707107,0.707107],"scale":[1,1,1]},
+      "material": "lampbox-brass"
+    },
+    "post": {
+      "id": "post",
+      "name": "post",
+      "parent": "body",
+      "object": "post",
+      "layer": "0",
+      "wireColor": "#d6a35c",
+      "transform": {"position":[0,0.0135,0],"rotation":[0,0,0,1],"scale":[1,1,1]},
+      "material": "lampbox-brass"
+    },
+    "bulb": {
+      "id": "bulb",
+      "name": "bulb",
+      "parent": "body",
+      "object": "bulb",
+      "layer": "0",
+      "wireColor": "#d6a35c",
+      "transform": {"position":[0,0.06,0],"rotation":[0,0,0,1],"scale":[1,1,1]},
+      "material": "lampbox-bulb"
+    },
+    "jewel": {
+      "id": "jewel",
+      "name": "jewel",
+      "parent": "body",
+      "object": "jewel",
+      "layer": "0",
+      "wireColor": "#d6a35c",
+      "transform": {"position":[0.085,0.07,0.08],"rotation":[0,0,0,1],"scale":[1,1,1]},
+      "material": "lampbox-jewel"
+    },
+    "switch-plate": {
+      "id": "switch-plate",
+      "name": "switch-plate",
+      "parent": "body",
+      "object": "switch-plate",
+      "layer": "0",
+      "wireColor": "#d6a35c",
+      "transform": {"position":[0.085,0.042,0.08],"rotation":[0.707107,0,0,0.707107],"scale":[1,1,1]},
+      "material": "lampbox-brass"
+    },
+    "switch": {
+      "id": "switch",
+      "name": "switch",
+      "parent": "body",
+      "object": "switch",
+      "layer": "0",
+      "wireColor": "#d6a35c",
+      "transform": {"position":[0.085,0.042,0.081],"rotation":[0.857167,0,0,0.515038],"scale":[1,1,1]},
+      "material": "lampbox-brass"
+    },
+    "lamplight": {
+      "id": "lamplight",
+      "name": "lamplight",
+      "parent": "bulb",
+      "object": "lamplight",
+      "layer": "0",
+      "wireColor": "#ffe08a",
+      "transform": {"position":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]}
+    }
+  },
+  "objects": {
+    "body": {
+      "id": "body",
+      "base": {"kind":"primitive","type":"box","params":{"length":0.16,"width":0.24,"height":0.1,"lengthSegs":1,"widthSegs":1,"heightSegs":1}},
+      "modifiers": ["body-chamfer","body-boolean"]
+    },
+    "cut-well": {
+      "id": "cut-well",
+      "base": {"kind":"primitive","type":"box","params":{"length":0.136,"width":0.216,"height":0.1,"lengthSegs":1,"widthSegs":1,"heightSegs":1}},
+      "modifiers": []
+    },
+    "lining": {
+      "id": "lining",
+      "base": {"kind":"primitive","type":"box","params":{"length":0.1355,"width":0.2155,"height":0.002,"lengthSegs":1,"widthSegs":1,"heightSegs":1}},
+      "modifiers": []
+    },
+    "lid": {
+      "id": "lid",
+      "base": {"kind":"primitive","type":"box","params":{"length":0.16,"width":0.24,"height":0.02,"lengthSegs":1,"widthSegs":1,"heightSegs":1}},
+      "modifiers": ["lid-chamfer"]
+    },
+    "lid-plate": {
+      "id": "lid-plate",
+      "base": {"kind":"primitive","type":"cylinder","params":{"radius":0.018,"height":0.0015,"heightSegs":1,"capSegs":1,"sides":48,"smooth":true}},
+      "modifiers": []
+    },
+    "latch": {
+      "id": "latch",
+      "base": {"kind":"primitive","type":"box","params":{"length":0.004,"width":0.026,"height":0.03,"lengthSegs":1,"widthSegs":1,"heightSegs":1}},
+      "modifiers": ["latch-chamfer"]
+    },
+    "hinge-left": {
+      "id": "hinge-left",
+      "base": {"kind":"primitive","type":"cylinder","params":{"radius":0.0045,"height":0.04,"heightSegs":1,"capSegs":1,"sides":32,"smooth":true}},
+      "modifiers": []
+    },
+    "hinge-right": {
+      "id": "hinge-right",
+      "base": {"kind":"primitive","type":"cylinder","params":{"radius":0.0045,"height":0.04,"heightSegs":1,"capSegs":1,"sides":32,"smooth":true}},
+      "modifiers": []
+    },
+    "post": {
+      "id": "post",
+      "base": {"kind":"primitive","type":"cylinder","params":{"radius":0.008,"height":0.03,"heightSegs":1,"capSegs":1,"sides":32,"smooth":true}},
+      "modifiers": []
+    },
+    "bulb": {"id":"bulb","base":{"kind":"primitive","type":"sphere","params":{"radius":0.02,"segments":32,"smooth":true}},"modifiers":[]},
+    "jewel": {"id":"jewel","base":{"kind":"primitive","type":"sphere","params":{"radius":0.0055,"segments":32,"smooth":true}},"modifiers":[]},
+    "switch-plate": {
+      "id": "switch-plate",
+      "base": {"kind":"primitive","type":"cylinder","params":{"radius":0.011,"height":0.002,"heightSegs":1,"capSegs":1,"sides":32,"smooth":true}},
+      "modifiers": []
+    },
+    "switch": {
+      "id": "switch",
+      "base": {"kind":"primitive","type":"cylinder","params":{"radius":0.0032,"height":0.016,"heightSegs":1,"capSegs":1,"sides":32,"smooth":true}},
+      "modifiers": ["switch-chamfer"]
+    },
+    "lamplight": {"id":"lamplight","base":{"kind":"light","type":"omniLight","params":{"enabled":true,"color":"#ffb566","intensity":0}},"modifiers":[]}
+  },
+  "modifiers": {
+    "body-chamfer": {"id":"body-chamfer","type":"chamfer","params":{"amount":0.004,"segments":3,"limitEffect":true,"useMinAngle":true,"minAngle":35},"enabled":true},
+    "body-boolean": {"id":"body-boolean","type":"boolean","params":{"operands":[{"id":"cut-well","operation":"subtract"}]},"enabled":true},
+    "lid-chamfer": {"id":"lid-chamfer","type":"chamfer","params":{"amount":0.004,"segments":3,"limitEffect":true,"useMinAngle":true,"minAngle":35},"enabled":true},
+    "latch-chamfer": {"id":"latch-chamfer","type":"chamfer","params":{"amount":0.0012,"segments":2,"limitEffect":true,"useMinAngle":true,"minAngle":35},"enabled":true},
+    "switch-chamfer": {"id":"switch-chamfer","type":"chamfer","params":{"amount":0.001,"segments":2,"limitEffect":true,"useMinAngle":true,"minAngle":35},"enabled":true}
+  },
+  "layers": {"0":{"id":"0","name":"0 (default)","parent":null,"hidden":false,"frozen":false,"renderable":true}},
+  "currentLayer": "0",
+  "units": "m",
+  "materials": {
+    "lampbox-wood": {"id":"lampbox-wood","name":"Wood","type":"openPBR","params":{"base_color":"#5b3420","specular_roughness":0.42},"maps":{}},
+    "lampbox-lining": {"id":"lampbox-lining","name":"Lining","type":"openPBR","params":{"base_color":"#7d1f2a","specular_roughness":0.95},"maps":{}},
+    "lampbox-brass": {"id":"lampbox-brass","name":"Brass","type":"openPBR","params":{"base_color":"#c39a4a","base_metalness":1,"specular_roughness":0.28},"maps":{}},
+    "lampbox-bulb": {
+      "id": "lampbox-bulb",
+      "name": "Bulb",
+      "type": "openPBR",
+      "params": {"base_color":"#e9e2d2","specular_roughness":0.15,"emission_color":"#ffb566","emission_luminance":0},
+      "maps": {}
+    },
+    "lampbox-jewel": {
+      "id": "lampbox-jewel",
+      "name": "Jewel",
+      "type": "openPBR",
+      "params": {"base_color":"#6e1410","specular_roughness":0.08,"emission_color":"#ff3a1c","emission_luminance":0},
+      "maps": {}
+    }
+  },
+  "animation": {
+    "start": 0,
+    "end": 36,
+    "fps": 30,
+    "tracks": {
+      "node:latch|transform|rotation": {"path":"node:latch/transform/rotation","keys":[{"t":0,"v":[0,0,0,1]},{"t":9,"v":[-0.608761,0,0,0.793353]}]},
+      "node:lid|transform|rotation": {"path":"node:lid/transform/rotation","keys":[{"t":7,"v":[0,0,0,1]},{"t":36,"v":[-0.788011,0,0,0.615661]}]}
+    },
+    "clips": [{"name":"open","start":0,"end":36}]
+  },
+  "asset": {
+    "exposed": [],
+    "interface": {
+      "inputs": [
+        {"key":"press","label":"Press the latch","doc":"Opens the lid when it is shut, and shuts it when it is open.","type":"trigger","click":["lid"]},
+        {"key":"flip","label":"Flip the switch","doc":"Turns the lamp inside on or off.","type":"trigger","click":["switch","switch-plate","jewel"]},
+        {
+          "key": "lidOpen",
+          "label": "Lid open",
+          "doc": "How far the lid is open: the latch lifts first, then the lid.",
+          "type": "number",
+          "default": 0,
+          "min": 0,
+          "max": 1,
+          "drives": [{"clip":"open"}]
+        },
+        {
+          "key": "lamp",
+          "label": "Lamp",
+          "doc": "How brightly the lamp inside shines. The red jewel on the front and the switch follow it.",
+          "type": "number",
+          "default": 0,
+          "min": 0,
+          "max": 1,
+          "drives": [
+            {"path":"object:lamplight/base/params/intensity","stops":[{"at":0,"value":0},{"at":1,"value":0.11}]},
+            {"path":"material:lampbox-bulb/params/emission_luminance","stops":[{"at":0,"value":0},{"at":1,"value":5}]},
+            {"path":"material:lampbox-jewel/params/emission_luminance","stops":[{"at":0,"value":0},{"at":1,"value":4}]},
+            {"path":"node:switch/transform/rotation","stops":[{"at":0,"value":[0.857167,0,0,0.515038]},{"at":1,"value":[0.515038,0,0,0.857167]}]}
+          ]
+        },
+        {
+          "key": "lampColor",
+          "label": "Lamp colour",
+          "doc": "The colour the lamp shines in.",
+          "type": "color",
+          "default": "#ffb566",
+          "drives": [{"path":"object:lamplight/base/params/color"},{"path":"material:lampbox-bulb/params/emission_color"}]
+        },
+        {
+          "key": "wood",
+          "label": "Wood",
+          "doc": "What the box and its lid are made of.",
+          "type": "choice",
+          "default": "walnut",
+          "options": ["walnut","oak","painted"],
+          "drives": [
+            {
+              "path": "material:lampbox-wood/params/base_color",
+              "stops": [{"at":"walnut","value":"#5b3420"},{"at":"oak","value":"#b98a55"},{"at":"painted","value":"#27504a"}]
+            }
+          ]
+        },
+        {
+          "key": "lidFitted",
+          "label": "Lid fitted",
+          "doc": "Whether the box has its lid at all.",
+          "type": "boolean",
+          "default": true,
+          "drives": [
+            {"path":"node:lid/hidden","stops":[{"at":true,"value":false},{"at":false,"value":true}]},
+            {"path":"node:lid-plate/hidden","stops":[{"at":true,"value":false},{"at":false,"value":true}]},
+            {"path":"node:latch/hidden","stops":[{"at":true,"value":false},{"at":false,"value":true}]}
+          ]
+        },
+        {
+          "key": "edges",
+          "label": "Edges",
+          "doc": "How rounded the wood's edges are, in metres. It changes the geometry, so it is cooked: for when the box is placed, not for every frame.",
+          "type": "number",
+          "default": 0.004,
+          "min": 0.001,
+          "max": 0.009,
+          "step": 0.0005,
+          "drives": [{"path":"modifier:body-chamfer/params/amount"},{"path":"modifier:lid-chamfer/params/amount"}]
+        }
+      ],
+      "parts": [
+        {
+          "key": "lid",
+          "label": "Lid",
+          "start": "closed",
+          "states": [{"name":"closed","values":{"lidOpen":0}},{"name":"open","values":{"lidOpen":1}}],
+          "moves": [{"on":"press","from":"closed","to":"open","seconds":1.3},{"on":"press","from":"open","to":"closed","seconds":1}]
+        },
+        {
+          "key": "light",
+          "label": "Lamp",
+          "start": "off",
+          "states": [{"name":"off","values":{"lamp":0}},{"name":"on","values":{"lamp":1}}],
+          "moves": [{"on":"flip","from":"off","to":"on","seconds":0.25},{"on":"flip","from":"on","to":"off","seconds":0.4}]
+        }
+      ]
+    }
+  }
+}

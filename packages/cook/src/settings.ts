@@ -2,14 +2,22 @@
 // setting the engine doesn't have. The engine passes them over and takes its default, so a slip in a hand-written or
 // generated document builds something else without a word; the cooker says them in `problems`, as the script API
 // refuses them. A leaf: it imports no studio.ts (docs/embedding.md).
-import { objectSpec, type SceneDocument } from "@3js-studio/scene";
+import { CABLE, objectSpec, type SceneDocument } from "@3js-studio/scene";
+import type { Modifier } from "@open-formats/three-modifiers";
 import { type ModifierSpec, modifierParameters } from "@open-formats/three-modifiers/parameters";
 
 /** What a modifier record holds beside the engine's table: a Boolean's operands, Edit Poly's steps, Conform's targets, Loft's shapes and deformation curves. */
 const BESIDE_TABLE = new Set(["operands", "ops", "coords", "faces", "targets", "before", "selection"]);
-const LOFT_BESIDE = new Set(["shapes", "scaleX", "scaleY", "twist", "teeterX", "teeterY", "bevel"]);
-/** A Boolean's switches, read by the engine's Boolean but not in its table (`clean`, `selectSeam`: a false "has no" on a test model, 2026-12-14). */
-const BOOLEAN_BESIDE = new Set(["clean", "selectSeam"]);
+/** What the engine reads of one kind of modifier and its table leaves out: shapes, picked nodes, lists, a section's own sizes. */
+const OF_TYPE: { [T in Modifier["type"]]?: readonly (keyof Extract<Modifier, { type: T }>)[] } = {
+  array: ["referenceSplineNode"],
+  boolean: ["clean", "selectSeam"],
+  chamfer: ["edges"],
+  loft: ["shapes", "scaleX", "scaleY", "twist", "teeterX", "teeterY", "bevel"],
+  pathdeform: ["path", "pathNode"],
+  sweep: ["sectionSize", "customSection"],
+  unwrap: ["vertices"],
+};
 
 /** Each setting no one reads, said by the node that holds it. */
 export function unknownSettings(doc: SceneDocument): string[] {
@@ -25,7 +33,8 @@ export function unknownSettings(doc: SceneDocument): string[] {
       const spec = objectSpec(base.type);
       if (spec) {
         const known = new Set(spec.parameters.map((p) => p.name));
-        const wrong = Object.keys(base.params).filter((k) => !known.has(k));
+        // What a cable passes by and the line it was laid by are no fields of its panel.
+        const wrong = Object.keys(base.params).filter((k) => !known.has(k) && !(base.type === CABLE && (k === "via" || k === "laid")));
         if (wrong.length) out.push(`${namesOf(object.id)}: a ${base.type} has no ${wrong.join(", ")} (it has ${[...known].join(", ")}); left at its default`);
       }
     }
@@ -34,7 +43,8 @@ export function unknownSettings(doc: SceneDocument): string[] {
       const spec = m && (modifierParameters as Record<string, ModifierSpec | undefined>)[m.type];
       if (!m || !spec) continue;
       const known = new Set(spec.parameters.map((p) => p.name));
-      const wrong = Object.keys(m.params).filter((k) => !known.has(k) && !BESIDE_TABLE.has(k) && !(m.type === "loft" && LOFT_BESIDE.has(k)) && !(m.type === "boolean" && BOOLEAN_BESIDE.has(k)));
+      const beside = new Set<string>((OF_TYPE as Record<string, readonly string[] | undefined>)[m.type]);
+      const wrong = Object.keys(m.params).filter((k) => !known.has(k) && !BESIDE_TABLE.has(k) && !beside.has(k));
       if (wrong.length) out.push(`${namesOf(object.id)}: ${spec.label} has no ${wrong.join(", ")}; left at its default`);
     }
   }

@@ -20,5 +20,7 @@ export const graphHooks: {
   /** Shows a graph object's node in the views (null: its output) and an attribute as colour (null: its material). */
   show?: (object: Id, node: Id | null, attribute: string | null) => void;
   /** Each node's stats and the problems, as the editor shows them (the output's chain, or a node's). */
-  stats?: (object: Id, node: Id | null) => unknown;
+  stats?: (object: Id, node: Id | null) => Promise<unknown>;
+  /** Waits, at most about `limit` milliseconds, for the graphs that cook off the page (signed volumes) to be drawn: whether they are. */
+  drawn?: (limit: number) => Promise<boolean>;
 } = {};

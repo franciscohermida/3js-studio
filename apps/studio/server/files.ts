@@ -1,5 +1,5 @@
 // What a shared scene's files may be, and an image fetched for an agent, which has no way to upload one itself.
-import { addressKey, settleUpload, spendUpload } from "./uploadBudget.ts";
+import { addressKey, NO_SCENE, settleUpload, spendUpload } from "./uploadBudget.ts";
 
 /**
  * A room's files are kept under its id, `rooms/<room>/<hash>`: deleted with the room (nothing expires by age), counted per
@@ -111,6 +111,9 @@ export async function fetchImage(env: Env, room: string, caller: string, address
     await settleUpload(env, stored, false);
     return { problem: `it couldn't be stored (${error instanceof Error ? error.message : String(error)})` };
   }
-  await settleUpload(env, stored, true);
+  if ((await settleUpload(env, stored, true)) === false) {
+    await env.FILES.delete(stored);
+    return { problem: NO_SCENE };
+  }
   return { key, name };
 }

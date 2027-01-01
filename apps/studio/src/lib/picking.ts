@@ -3,10 +3,11 @@
 // meanwhile. A right click or Esc cancels it (studio.ts). A leaf, so the tools that pick don't import
 // each other for it.
 import type { Id } from "@3js-studio/scene";
+import type { ToolHit } from "@3js-studio/viewport";
 import { ref, shallowRef } from "vue";
 
 /** The tool waiting for an object to be clicked (undefined: a click on nothing), or null. */
-export const pickingTarget = shallowRef<((id: Id | undefined) => void) | null>(null);
+export const pickingTarget = shallowRef<((id: Id | undefined, hit?: ToolHit) => void) | null>(null);
 /** What the status bar says while a tool waits for a pick. */
 export const pickPrompt = ref("");
 

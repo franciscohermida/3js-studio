@@ -10,7 +10,7 @@
 // the first part of the run, as growth is, so the loops form instead of crumpling. A seeded unevenness of growth round
 // the edge makes the loops uneven; the same seed gives the same frill.
 //
-// Tried and dropped (2026-12-06): folding resisted only between immediate neighbours gave sharp pleats running from the
+// Tried and dropped: folding resisted only between immediate neighbours gave sharp pleats running from the
 // root, the accordion again; curvature smoothing alone let every column fold, a fine zigzag.
 
 import { type Mesh, computeNormals } from "./mesh.ts";
@@ -34,7 +34,7 @@ export interface RuffleOptions {
    * How growth rises from the root (0) to the edge (1), as a share of the whole. Default r^2.5: the folds near the edge, a
    * wavy hem on a smooth skirt, as on a lettuce leaf. Full growth just past the root gathers the whole strip there, a
    * pleated collar with deep rounded folds from root to edge: `r => Math.min(1, r / 0.35)` with growth 3, bend 0.7, vary
-   * 0.1, 160 × 10 points and a narrow width gave a frilled chain 12 to 15 tubes round (2026-12-06).
+   * 0.1, 160 × 10 points and a narrow width gave a frilled chain 12 to 15 tubes round.
    */
   profile?: (r: number) => number;
   /** Bending stiffness, 0 to 1: low gives many tight loops, high a few broad ones. Default 0.15: 11 to 13 loops on a frill (a 0.47 m root, 0.14 m wide, growth 4, the default grid). The count

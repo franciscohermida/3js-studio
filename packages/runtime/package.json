@@ -1,0 +1,29 @@
+{
+  "name": "@3js-studio/runtime",
+  "version": "0.1.0",
+  "license": "MIT OR Apache-2.0",
+  "private": true,
+  "type": "module",
+  "description": "A 3js Studio scene in a game, driven by what it publishes: a three.js object with inputs to set, events to send, states to read and clips to play. Needs three.js and the cooker, and nothing of the editor",
+  "exports": {
+    ".": "./src/index.ts",
+    "./controls": "./src/controls.ts",
+    "./parts": "./src/parts.ts"
+  },
+  "scripts": {
+    "type-check": "tsrs --noEmit"
+  },
+  "dependencies": {
+    "@3js-studio/cook": "workspace:*",
+    "@3js-studio/scene": "workspace:*"
+  },
+  "peerDependencies": {
+    "three": ">=0.188.0"
+  },
+  "devDependencies": {
+    "@types/three": "catalog:",
+    "three": "catalog:",
+    "tsrs": "catalog:",
+    "typescript": "catalog:"
+  }
+}

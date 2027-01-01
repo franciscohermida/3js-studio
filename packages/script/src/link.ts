@@ -2,7 +2,7 @@
 // new parent. Plain 4×4 matrices (column-major, as three.js keeps them), so the script package needs no three.js. A
 // parent scaled unevenly and turned can't hold every child exactly as a position, rotation and scale; the nearest is kept,
 // as in Max.
-import type { Quat, SceneDocument, Transform, Vec3 } from "@3js-studio/scene";
+import { metresPerUnit, type Quat, type SceneDocument, type SceneOf, scenesTo, type Transform, type Vec3 } from "@3js-studio/scene";
 
 type M = number[];
 
@@ -43,6 +43,7 @@ function invert(m: M): M {
   ];
 }
 
+/** As three.js's Matrix4 does (MIT, packages/scene/THIRD-PARTY-NOTICES.md). */
 function decompose(m: M): Transform {
   const len = (o: number) => Math.hypot(m[o]!, m[o + 1]!, m[o + 2]!);
   let sx = len(0);
@@ -79,4 +80,28 @@ function worldOf(doc: SceneDocument, id: string | null): M {
 /** The transform that keeps `id` where it is in the world once its parent is `parent` (null: the scene). */
 export function keepWorld(doc: SceneDocument, id: string, parent: string | null): Transform {
   return decompose(multiply(invert(worldOf(doc, parent)), worldOf(doc, id)));
+}
+
+/** Max's object space in the document's axes, and back. */
+const MAX: M = [1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1];
+/**
+ * Where something stands in the open scene, whatever carries it: a node, or an exposed object by its id through the scenes
+ * placed ("<placement>|<object>"). `under` is the place under its own parent, in its own scene's unit, of one that stands
+ * somewhere else. Null where it isn't there.
+ */
+export function standsIn(doc: SceneDocument, sceneOf: SceneOf | undefined, id: string): { at: Transform; under(world: Partial<Transform>): Transform } | null {
+  const scenes = scenesTo(doc, sceneOf, id);
+  const last = scenes?.at(-1);
+  if (!scenes || !last) return null;
+  let m: M = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  scenes.slice(0, -1).forEach(({ doc: outer, node }, k) => {
+    m = multiply(m, worldOf(outer, node));
+    const offset = outer.nodes[node]!.objectOffset;
+    if (offset) m = multiply(multiply(multiply(m, MAX), compose(offset)), invert(MAX));
+    const unit = metresPerUnit(scenes[k + 1]!.doc) / metresPerUnit(outer);
+    m = multiply(m, compose({ position: [0, 0, 0], rotation: [0, 0, 0, 1], scale: [unit, unit, unit] }));
+  });
+  m = multiply(m, worldOf(last.doc, last.doc.nodes[last.node]!.parent));
+  const at = decompose(multiply(m, compose(last.doc.nodes[last.node]!.transform)));
+  return { at, under: (world) => decompose(multiply(invert(m), compose({ ...at, ...world }))) };
 }

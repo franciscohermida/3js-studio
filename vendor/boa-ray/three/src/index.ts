@@ -177,6 +177,37 @@ export function encodeHdr(width: number, height: number, rgb: Float32Array): Uin
   return out;
 }
 
+/** A hemisphere light as the dome lights with it: which way its sky is, and its two colours times its intensity. */
+type Hemisphere = { up: THREE.Vector3; sky: THREE.Color; ground: THREE.Color };
+
+/**
+ * Hemisphere lights, and the ambient light beside them, as one environment image: each light's sky colour in
+ * the half it points to and its ground colour in the other, so a surface gets the light three gives it and a
+ * mirror shows both halves. The brightest channel is 1 and `peak` carries the rest, so an intensity changes a
+ * number of the scene and not the image. Top row first, in three's equirectangular layout.
+ */
+function hemisphereImage(ambient: THREE.Color, lights: Hemisphere[]) {
+  // Pointing straight up or down, as three's own default does, every column is the same
+  const upright = lights.every((l) => Math.abs(l.up.y) > 0.99999);
+  const [width, height] = upright ? [4, 256] : [512, 256];
+  const rgb = new Float32Array(3 * width * height);
+  const dir = new THREE.Vector3();
+  const c = new THREE.Color();
+  let peak = 0;
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      const theta = (0.5 - (y + 0.5) / height) * Math.PI;
+      const phi = ((x + 0.5) / width - 0.5) * 2 * Math.PI;
+      dir.set(Math.cos(theta) * Math.cos(phi), Math.sin(theta), Math.cos(theta) * Math.sin(phi));
+      c.copy(ambient);
+      for (const l of lights) c.add(dir.dot(l.up) > 0 ? l.sky : l.ground);
+      rgb.set([c.r, c.g, c.b], 3 * (y * width + x));
+      peak = Math.max(peak, c.r, c.g, c.b);
+    }
+  if (peak > 0) for (let i = 0; i < rgb.length; i++) rgb[i]! /= peak;
+  return { width, height, rgb, peak };
+}
+
 /** Turns three.js scenes into boa-ray's input, remembering the bitmaps it has already encoded. */
 export class BoaRayExporter {
   // Encoded bitmaps by texture: the version encoded and the file
@@ -289,7 +320,7 @@ export class BoaRayExporter {
         const normalMap = m.normalMap ? bitmap(m.normalMap, m.type) : null;
         if (normalMap) p.push(`bump_map=${normalMap}`, "bump_type=1", `bump_amount=${num(m.normalScale.x)}`);
         else if (m.bumpMap) {
-          // A height map: three's bumpScale as V-Ray's amount (the two scale the slope differently: not matched yet)
+          // A height map: three's bumpScale as the bump's amount, though the two don't scale a slope alike
           const bump = bitmap(m.bumpMap, m.type);
           if (bump) {
             p.push(`bump_map=${bump}`, "bump_type=0", `bump_amount=${num(m.bumpScale)}`);
@@ -393,6 +424,7 @@ export class BoaRayExporter {
     let lights = 0;
     let dome: string | null = null;
     const ambient = new THREE.Color(0, 0, 0);
+    const hemispheres: Hemisphere[] = [];
     const meshes: THREE.Mesh[] = [];
     scene.traverseVisible((o) => {
       if ((o as THREE.Mesh).isMesh) {
@@ -407,8 +439,11 @@ export class BoaRayExporter {
         ambient.add(l.color.clone().multiplyScalar(l.intensity));
       } else if ((o as THREE.HemisphereLight).isHemisphereLight) {
         const l = o as THREE.HemisphereLight;
-        ambient.add(l.color.clone().add(l.groundColor).multiplyScalar(l.intensity / 2));
-        warnings.add("HemisphereLight is rendered as an even dome of its average colour");
+        const [sky, ground] = [l.color, l.groundColor].map((c) => c.clone().multiplyScalar(l.intensity)) as [THREE.Color, THREE.Color];
+        // three's sky is where the light stands, seen from the origin; standing there, or with one colour, it is an ambient light
+        const up = new THREE.Vector3().setFromMatrixPosition(l.matrixWorld);
+        if (up.lengthSq() === 0 || sky.equals(ground)) ambient.add(sky.add(ground).multiplyScalar(0.5));
+        else hemispheres.push({ up: up.normalize(), sky, ground });
       } else if ((o as THREE.PointLight).isPointLight || (o as THREE.SpotLight).isSpotLight || (o as THREE.DirectionalLight).isDirectionalLight) {
         // three's intensities carry over: candela for point and spot lights (falloff in metres), lux
         // for a directional light. Spots and directional lights shine down their −Z at their target
@@ -486,15 +521,15 @@ export class BoaRayExporter {
 
     // The environment: an equirectangular map becomes the dome
     const env = scene.environment;
+    // boa-ray's dome maps directions to the image as three's equirectangular lookup does, once mirrored
+    // in its Y (Z_UP's −Z); a rotation (three's environmentRotation) turns the lookup
+    const domePlacement = (rotation: THREE.Matrix4) =>
+      new THREE.Matrix4().makeScale(1, -1, 1).multiply(Z_UP).multiply(rotation).multiply(Z_UP.clone().invert()).invert();
     if (env && env.mapping === THREE.EquirectangularReflectionMapping) {
       const file = await this.file(env, warnings);
       if (file) {
         dome = "dome";
-        // boa-ray's dome maps directions to the image as three's equirectangular lookup does, once mirrored
-        // in its Y (Z_UP's −Z); three's environmentRotation turns the lookup
-        const rotation = new THREE.Matrix4().makeRotationFromEuler(scene.environmentRotation);
-        const toDome = new THREE.Matrix4().makeScale(1, -1, 1).multiply(Z_UP).multiply(rotation).multiply(Z_UP.clone().invert());
-        const placement = toDome.clone().invert();
+        const placement = domePlacement(new THREE.Matrix4().makeRotationFromEuler(scene.environmentRotation));
         const visible = scene.background === env;
         out.push(
           `BitmapBuffer dome_file { file="${file.name}"; color_space=${env.colorSpace === THREE.SRGBColorSpace ? 2 : 0}; }`,
@@ -509,10 +544,22 @@ export class BoaRayExporter {
     } else if (env) {
       warnings.add("only equirectangular environment maps are rendered (a PMREM or cube map is left out)");
     }
-    if (dome && ambient.getHex() !== 0) warnings.add("an ambient or hemisphere light beside an environment map is left out");
+    if (dome && (ambient.getHex() !== 0 || hemispheres.length)) warnings.add("an ambient or hemisphere light beside an environment map is left out");
+    // three takes an ambient or hemisphere light's colour as irradiance (lights_pars_begin), which the surface
+    // divides by π; a dome's colour is radiance. Written as it was, the light came out π times too bright
+    const sky = !dome && hemispheres.length ? hemisphereImage(ambient, hemispheres) : null;
+    if (sky && sky.peak > 0) {
+      const file = this.hemisphereFile(sky);
+      out.push(
+        `BitmapBuffer dome_file { file="${file.name}"; color_space=0; }`,
+        `UVWGenEnvironment dome_uv { mapping_type="spherical"; }`,
+        `TexBitmap dome_tex { bitmap=dome_file; uvwgen=dome_uv; }`,
+        `LightDome dome { transform=${transform(domePlacement(new THREE.Matrix4()))}; use_dome_tex=1; dome_tex=dome_tex; dome_spherical=1; intensity=${num(sky.peak / Math.PI)}; color=Color(1, 1, 1); invisible=1; }`,
+      );
+      use(file);
+      dome = "dome";
+    }
     if (!dome && ambient.getHex() !== 0) {
-      // three takes an ambient light's colour as irradiance (lights_pars_begin), which the surface
-      // divides by π; a dome's colour is radiance. Written as it was, the light came out π times too bright
       out.push(`LightDome dome { use_dome_tex=0; dome_spherical=1; intensity=1; color=${col(ambient.clone().multiplyScalar(1 / Math.PI))}; invisible=1; }`);
       dome = "dome";
     }
@@ -533,6 +580,17 @@ export class BoaRayExporter {
   // File names sent to the renderer already
   private sent = new Set<string>();
 
+  /** A hemisphere image's file, the same one while the image stays the same. */
+  private hemisphereFile({ width, height, rgb }: { width: number; height: number; rgb: Float32Array }): BoaRayFile {
+    const bytes = encodeHdr(width, height, rgb);
+    const known = this.encoded.get("hemisphere");
+    if (known && known.file.bytes.length === bytes.length && known.file.bytes.every((b, i) => b === bytes[i])) return known.file;
+    const version = (known?.version ?? 0) + 1;
+    const file = { name: `hemisphere_${version}.hdr`, bytes };
+    this.encoded.set("hemisphere", { version, file });
+    return file;
+  }
+
   /** A texture's pixels as a file boa-ray decodes: PNG for 8-bit images, Radiance HDR for float data. Cached by version. */
   private async file(tex: THREE.Texture, warnings: Set<string>): Promise<BoaRayFile | null> {
     const cached = this.encoded.get(tex.uuid);
@@ -548,7 +606,7 @@ export class BoaRayExporter {
       const half = tex.type === THREE.HalfFloatType;
       const byte = tex.type === THREE.UnsignedByteType;
       // Values as stored: an sRGB texture's are decoded by boa-ray's reader, from the BitmapBuffer's color_space=2 (decoding
-      // them here as well made a three.js scene's checker darker and greyer, 2026-12-12)
+      // them here as well would darken them)
       for (let i = 0; i < width * height; i++)
         for (let c = 0; c < 3; c++) {
           const v = data.data[channels * i + Math.min(c, channels - 1)]!;

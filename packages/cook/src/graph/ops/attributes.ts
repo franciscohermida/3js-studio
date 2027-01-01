@@ -1,7 +1,7 @@
 // The Attributes operators (the editor's category of that name). Part of packages/cook's procedural graphs (graph.ts
 // re-exports them; docs/graphs.md).
 import { type Value } from "@3js-studio/scene";
-import { compileExpression } from "../../expression.ts";
+import { attributeNamed, compileExpression } from "../../expression.ts";
 import { deleteAttributes, groupBy, promoteAttribute, renameAttribute, type Comparison, type Domain, beadCurves, veinWeb, visibleFrom, networkRadius, geodesicDistance, attributeNoise, attributeRandomize, Geometry, PointGrid, volumeOf, attributeTransfer, withNormals, type Meaning } from "@open-formats/geo";
 import { type GraphOperator } from "../types.ts";
 import { num, int, str, bool, clamp, bounds, splitTopLevel, first } from "../util.ts";
@@ -114,7 +114,7 @@ export const ATTRIBUTES: GraphOperator[] = [
     inputs: ["Geometry"],
     houdini: "Attribute Wrangle (one line of arithmetic)",
     blender: "Math nodes into Store Named Attribute",
-    summary: "A point attribute from an expression of the others: max(0.04, exp(1.05 * wander) * (1 - 0.5 * crease)), distance < 0.3, normal.z > 0.6 ? 2 : 1. Names are point attributes (P and N stand for position and normal; .x .y .z for a component), with ptnum, npoints, pi, the usual operators and min, max, clamp, abs, exp, log, pow, sqrt, sin, cos, lerp, fit, smoothstep, and rand(x, seed), noise(x, y, z, seed), fbm(x, y, z, octaves, seed) for randomness. Several expressions split by commas write a vector (P.x - centre.x, P.y - centre.y, P.z - centre.z), and an attribute named with a component (motion.w, motion[3]) writes only that part of it, made with Size parts when it isn't there yet. As a group, a point is in it where the value isn't 0.",
+    summary: "A point attribute from an expression of the others: max(0.04, exp(1.05 * wander) * (1 - 0.5 * crease)), distance < 0.3, normal.z > 0.6 ? 2 : 1. Names are point attributes (P and N stand for position and normal, read or written; .x .y .z for a component), with ptnum, npoints, pi, the usual operators and min, max, clamp, abs, exp, log, pow, sqrt, sin, cos, length(P) or length(x, y, z), lerp, fit, smoothstep, and rand(x, seed), noise(x, y, z, seed), fbm(x, y, z, octaves, seed) for randomness. Several expressions split by commas write a vector (P.x - centre.x, P.y - centre.y, P.z - centre.z), and an attribute named with a component (motion.w, motion[3]) writes only that part of it, made with Size parts when it isn't there yet. As a group, a point is in it where the value isn't 0.",
     params: [
       { name: "attribute", label: "Attribute", kind: "string", default: "value" },
       { name: "expression", label: "Expression", kind: "string", default: "0" },
@@ -136,12 +136,17 @@ export const ATTRIBUTES: GraphOperator[] = [
       const asGroup = bool(p, "group");
       // "motion.w" or "motion[3]": one component of a vector attribute.
       const target = /^(.+?)(?:\.([xyzwrgb])|\[(\d)\])$/.exec(str(p, "attribute", "value") || "value");
-      const name = target ? target[1]! : str(p, "attribute", "value") || "value";
+      const written = target ? target[1]! : str(p, "attribute", "value") || "value";
+      // P and N are the position and the normal; a group of that name is one of its own.
+      const name = asGroup ? written : attributeNamed(written);
+      const place = name === "position" || name === "normal";
       const component = target ? (target[2] ? ({ x: 0, y: 1, z: 2, w: 3, r: 0, g: 1, b: 2 } as Record<string, number>)[target[2]]! : Number(target[3])) : 0;
       const had = g.get("point", name);
-      const size = target ? Math.max(had?.size ?? 0, int(p, "size", 1), component + parts.length) : Math.max(parts.length, asGroup ? 1 : int(p, "size", 1));
+      const size = target ? Math.max(place ? 3 : (had?.size ?? 0), int(p, "size", 1), component + parts.length) : Math.max(parts.length, asGroup ? 1 : int(p, "size", 1));
       if (asGroup && parts.length > 1) throw new Error("a group takes one expression");
       if (asGroup && target) throw new Error(`a group is a whole attribute: name it without ".${target[2] ?? target[3]}"`);
+      if (place && asGroup) throw new Error(`"${name}" is what the points have already: name the group something else`);
+      if (place && size !== 3) throw new Error(`the ${name} has 3 parts: give three expressions split by commas, or write one part (${name}.z)`);
       if (size > 4) throw new Error(`"${name}" would have ${size} parts; 4 at most`);
       const out = asGroup
         ? g.add("point", name, { group: true })

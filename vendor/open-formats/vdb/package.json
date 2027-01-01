@@ -11,8 +11,8 @@
     "type-check": "tsrs --noEmit -p tsconfig.json"
   },
   "devDependencies": {
-    "@types/node": "^26.6.5",
-    "tsrs": "7.1.0",
+    "@types/node": "^26.6.12",
+    "tsrs": "7.1.1",
     "typescript": "7.1.2"
   }
 }

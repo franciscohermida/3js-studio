@@ -4,9 +4,14 @@
 // view baked beside one live as the comparison. lib/bake/recipes.ts runs it, as `studio.bake` and the `bake` tool do.
 import { BUILT_IN_RECIPES, type BakeOutput, type BakeRecipe } from "@3js-studio/scene";
 import { computed, ref, watch } from "vue";
+import WaitingLight from "./WaitingLight.vue";
 import { baking } from "../lib/bake/light.ts";
 import { allRecipes, bakeWindowOpen, deleteRecipe, duplicateRecipe, runRecipe, saveRecipe, selectedRecipe } from "../lib/bake/recipes.ts";
 import { recipeHooks } from "../lib/script.ts";
+import { lightSaid } from "../lib/program/bakes.ts";
+import { programJobs, programRenders } from "../lib/program/program.ts";
+import { farText, isOver, isUnderWay, leftText, openQueue, stopRenderThere } from "../lib/program/queue.ts";
+import { place } from "../lib/program/installed.ts";
 import { docVersion, model, problem, selected } from "../lib/studio.ts";
 import ToolWindow from "./ToolWindow.vue";
 
@@ -22,6 +27,18 @@ const objects = computed(() => {
 });
 const result = ref("");
 watch(selectedRecipe, () => (result.value = ""));
+/** The one handed to the local program last, while it is there. */
+const handed = ref("");
+const there = computed(() => programJobs.value.find((j) => j.id === handed.value) ?? null);
+const thereSays = computed(() => {
+  const job = there.value;
+  if (!job) return "";
+  if (job.state === "waiting") return `Waits in line${job.before ? `, behind ${job.before === 1 ? "one other" : `${job.before} others`}` : ""}${job.passes ? `, its ${job.passes} passes kept` : ""}. You can close this ${place}.${job.why ? ` ${job.why}` : ""}`;
+  if (isUnderWay(job)) return `${job.state === "preparing" ? "Reads the scene" : ["Baking", farText(job), leftText(job)].filter(Boolean).join(", ")}. You can close this ${place}.`;
+  if (job.state === "failed") return `It couldn't be baked: ${job.why}`;
+  if (job.state === "stopped") return "Stopped: nothing changed.";
+  return [job.saved ? lightSaid.value : "", `${job.passes} passes in ${Math.round(job.seconds)} s.`, ...job.notes].filter(Boolean).join(" ");
+});
 
 const SIZES = [256, 512, 1024, 2048, 4096];
 const KINDS: Record<BakeOutput["kind"], string> = { lightmap: "Lightmap", complete: "Complete", occlusion: "Ambient occlusion", material: "Material to textures" };
@@ -30,6 +47,8 @@ const ELEMENTS = [
   ["roughness", "Roughness"],
   ["metalness", "Metalness"],
   ["emission", "Emission"],
+  ["normal", "Normal"],
+  ["height", "Height"],
 ] as const;
 
 /** One setting of one output of the scene's own recipe changed, kept at once. */
@@ -63,10 +82,12 @@ function remove() {
 }
 
 async function bake() {
-  result.value = "";
+  result.value = lightSaid.value = "";
   try {
-    const r = await runRecipe([...selected.value], recipe.value.id, recipeHooks());
-    const what = r.made.map((m) => (m.material ? `the material ${m.material}` : m.kind === "occlusion" && m.target === "vertices" ? "occlusion per vertex" : KINDS[m.kind].toLowerCase())).join(", ");
+    const r = await runRecipe([...selected.value], recipe.value.id, recipeHooks(), "person");
+    handed.value = r.made.find((m) => m.job)?.job ?? "";
+    if (r.made.every((m) => m.job)) return;
+    const what = r.made.filter((m) => !m.job).map((m) => (m.material ? `the material ${m.material}${m.height ? `, its height black at ${m.height.black} m and white at ${m.height.white} m` : ""}` : m.kind === "occlusion" && m.target === "vertices" ? "occlusion per vertex" : KINDS[m.kind].toLowerCase())).join(", ");
     result.value = `Baked ${what} for ${r.objects.length === 1 ? r.objects[0] : `${r.objects.length} objects`} in ${(r.ms / 1000).toFixed(1)} s${r.unwrapped ? ", unwrapped together on channel " + recipe.value.channel + " first" : ""}.${r.warnings?.length ? ` ${r.warnings.join(" ")}` : ""}`;
   } catch (error) {
     problem.value = error instanceof Error ? error.message : String(error);
@@ -77,6 +98,7 @@ const progress = computed(() => (baking.value ? Math.round((100 * baking.value.s
 
 <template>
   <ToolWindow v-if="bakeWindowOpen" name="bake" title="Bake" :width="340" @close="bakeWindowOpen = false">
+    <WaitingLight />
     <div class="space-y-3 p-3">
       <section class="space-y-1">
         <div class="grid grid-cols-[minmax(0,5.5rem)_minmax(0,1fr)] items-baseline gap-x-2">
@@ -148,7 +170,7 @@ const progress = computed(() => (baking.value ? Math.round((100 * baking.value.s
             </label>
             <label v-if="'samples' in o && !(o.kind === 'lightmap' && o.engine === 'traced')" class="grid grid-cols-[minmax(0,5.5rem)_minmax(0,1fr)] items-center gap-x-2">
               <span class="text-muted">Samples</span>
-              <input type="number" min="1" max="256" class="h-6 w-full rounded-[3px] border border-rule bg-sunken px-1.5" :value="o.samples" @change="change(k, { samples: Math.round(Number(($event.target as HTMLInputElement).value)) } as never)" />
+              <input type="number" min="1" max="1024" class="h-6 w-full rounded-[3px] border border-rule bg-sunken px-1.5" :value="o.samples" @change="change(k, { samples: Math.round(Number(($event.target as HTMLInputElement).value)) } as never)" />
             </label>
             <template v-if="o.kind === 'occlusion'">
               <label class="grid grid-cols-[minmax(0,5.5rem)_minmax(0,1fr)] items-center gap-x-2">
@@ -195,6 +217,14 @@ const progress = computed(() => (baking.value ? Math.round((100 * baking.value.s
         <div v-if="baking" class="h-1 overflow-hidden rounded-full bg-sunken"><div class="h-full bg-accent" :style="{ width: `${progress}%` }" /></div>
         <button v-if="baking?.cancel" type="button" class="h-6 w-full rounded-[3px] border border-rule hover:bg-hover" @click="baking.cancel()">Stop</button>
         <p v-if="result" class="text-muted">{{ result }}</p>
+        <div v-if="thereSays" class="space-y-1.5" role="status">
+          <p :class="there?.state === 'failed' ? 'text-red-300' : 'text-muted'">{{ thereSays }}</p>
+          <div v-if="there && !isOver(there)" class="flex gap-1.5">
+            <button type="button" class="h-6 rounded-[3px] border border-rule px-2 hover:bg-hover" @click="stopRenderThere(there.id)">Stop</button>
+            <button type="button" class="h-6 rounded-[3px] border border-rule px-2 hover:bg-hover" @click="openQueue">Render Queue</button>
+          </div>
+        </div>
+        <p v-else-if="programRenders && recipe.outputs.some((o) => o.kind === 'lightmap' && o.engine === 'traced')" class="text-faint">Path traced light is baked in the Render Queue, and goes on with this {{ place }} closed.</p>
         <p class="text-faint">See it in a view's shading menu: Baked, Baked Light Only, Occlusion or Complete. One view baked beside one live is the comparison.</p>
       </section>
     </div>

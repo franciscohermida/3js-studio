@@ -4,7 +4,7 @@ import { readFile, stat } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { copyObject, deleteRemoteObject, listRemote, putObject } from "./client.ts";
 import { etagMd5, sameHash } from "./hash.ts";
-import { runSync } from "./sync.ts";
+import { exitCode, runSync } from "./sync.ts";
 import { loadState } from "./state.ts";
 import type { SyncOptions } from "./types.ts";
 
@@ -116,6 +116,12 @@ async function buildSyncOptions(values: ParsedArgs["values"]): Promise<SyncOptio
     console.error("Missing required flag: --local=<path>");
     process.exit(2);
   }
+  // A number that isn't one starts no workers: nothing transfers, and the run ends as a success.
+  const concurrency = Number(values.concurrency ?? 16);
+  if (!Number.isInteger(concurrency) || concurrency < 1) {
+    console.error(`--concurrency must be a whole number from 1, not "${values.concurrency}".`);
+    process.exit(2);
+  }
 
   const { baseUrl, token } = resolveEndpoint(values);
 
@@ -148,7 +154,7 @@ async function buildSyncOptions(values: ParsedArgs["values"]): Promise<SyncOptio
     apply: values.apply ?? false,
     delete: values.delete ?? false,
     verbose: values.verbose ?? false,
-    concurrency: Math.max(1, Number(values.concurrency ?? 16)),
+    concurrency,
     baseline,
     state: values.state ? await loadState(resolve(values.state)) : undefined,
     statePath: values.state ? resolve(values.state) : undefined,
@@ -283,6 +289,11 @@ async function cmdRename(values: ParsedArgs["values"], positionals: string[]): P
     console.error("Usage: boa-r2-sync rename <old-key> <new-key>");
     process.exit(2);
   }
+  // Copy then delete, on one key, would delete the object.
+  if (from === to) {
+    console.log(`${from} already has that name, nothing to do.`);
+    return;
+  }
   const { baseUrl, token } = resolveEndpoint(values);
   await copyObject(baseUrl, from, to, { token });
   await deleteRemoteObject(baseUrl, from, { token });
@@ -366,16 +377,21 @@ SYNC-ONLY (default subcommand)
                           copy of everything while the guard reports nothing. A key the file has
                           never seen falls back to the baseline, so a first run costs nothing and
                           bootstraps the rest. Safe to delete; you lose only the distinction.
+                          A file it knows that was deleted from the bucket isn't sent again. To fill
+                          an emptied bucket, delete the state file first.
   --pull                  Reverse direction (remote → local). Default: push.
   --apply                 Execute the plan. Default: dry-run.
   --delete                Also remove destination-only entries. Requires --apply.
                           Keys named in the baseline are never deleted — the record says they belong.
-  --concurrency=<n>       Parallel transfer pool (default: 16)
+  --concurrency=<n>       Parallel transfer pool, a whole number from 1 (default: 16)
   --verbose               Per-file output instead of prefix-grouped summary.
 
 EXIT CODES
   0  clean   1  a transfer failed   2  bad usage/config   3  changed on both sides, nothing chosen
   4  verify: the record and the bucket disagree
+  5  a push held back a file you have an older copy of, or one deleted from the bucket since.
+     Everything else was sent. Sort those out and push again before recording the bucket.
+     Files only missing here don't count.
 
 AUTH
   - Localhost dev: no token needed if R2_SYNC_BEARER_TOKENS is unset on the worker.
@@ -423,14 +439,26 @@ export async function run(): Promise<void> {
         return;
     }
   }
+  // Without this, any other word fell through to the sync, whose default is a push: `pull --apply` pushed.
+  if (sub !== undefined) {
+    console.error(
+      `Unknown subcommand "${sub}".` +
+        (sub === "pull"
+          ? " To pull, use the flag: --pull."
+          : sub === "push"
+            ? " A push is the default: leave it out."
+            : "") +
+        " See --help.",
+    );
+    process.exit(2);
+  }
 
   // Default: directory sync (backwards-compatible with the original CLI).
-  const result = await runSync(await buildSyncOptions(values));
-  if (result.failed > 0) process.exit(1);
-  // A divergence is unfinished business even when every transfer succeeded, so it must not report
-  // success — otherwise a scripted `sync && scan` would carry on and commit a record of a bucket
-  // that nobody has agreed on yet.
-  if (result.plan.diverged.length > 0) process.exit(3);
+  const code = exitCode(await runSync(await buildSyncOptions(values)));
+  if (code === 5) {
+    console.error(`\nFiles were held back (above): this folder is not what the bucket holds, so don't record it yet.`);
+  }
+  if (code) process.exit(code);
 }
 
 // This file is the bin entry — always run. The previous

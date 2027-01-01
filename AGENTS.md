@@ -49,6 +49,8 @@ seen: no clients, private projects, people's words or local paths. A reason is w
 - The engine and the renderer are copies in `vendor/`, from their own repositories: a change to them is made there.
 - `pnpm type-check` is the type gate: wrangler types, then tsrs (TypeScript 7.1's checker) for the app, its `.vue`
   files through Vue's content mapper (`tsconfig.vue.json`), the packages and the Worker.
+- A change someone using the studio would notice gets a line under Next in [CHANGELOG.md](CHANGELOG.md), in the same branch: what it does and
+  where to find it, in their words.
 - Ask before adding a dependency.
 - The dev server is `pnpm dev`, on port 8440, and runs the Worker too. Use the one already running
   rather than starting a second.

@@ -34,6 +34,7 @@ import {
   visibleChannels,
 } from "../lib/curveEditor.ts";
 import { useFloatingWindow } from "../lib/floatingWindow.ts";
+import { keyTaken } from "../lib/popups.ts";
 import { docVersion } from "../lib/studio.ts";
 import Spinner from "./Spinner.vue";
 import WindowResize from "./WindowResize.vue";
@@ -313,7 +314,7 @@ useEventListener(
   window,
   "keydown",
   (event: KeyboardEvent) => {
-    if (!curveEditorOpen.value || !active.value || (event.target as HTMLElement).closest?.("input, textarea, select")) return;
+    if (!curveEditorOpen.value || !active.value || keyTaken(event, editor.value) || (event.target as HTMLElement).closest?.("input, textarea, select")) return;
     if (event.key === "Delete" || event.key === "Backspace") {
       event.stopPropagation();
       event.preventDefault();

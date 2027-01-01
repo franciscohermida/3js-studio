@@ -81,7 +81,7 @@ export class Evaluated {
 
 /**
  * Operands of a Boolean taken as one, for one kernel call where there would be one each
- * (2026-12-20: 33 vents cut one after another took 0.5 to 5 s, in one Boolean 84 to 167 ms). Each is placed as it is
+ * (33 vents cut one after another took 0.5 to 5 s, in one Boolean 84 to 167 ms). Each is placed as it is
  * added, and only while its box meets none of the others', so the group is pieces apart, which the kernel takes
  * without its self-intersection scan. Each operand keeps its polygons' materials, smoothing and maps.
  */
@@ -205,11 +205,23 @@ export class PolyMesh {
      */
     operandNote(operation: string, operand: PolyMesh, result: PolyMesh): string | undefined;
     /**
+     * For each polygon, the place of its surface in that list, from 1; 0 for none.
+     */
+    polygonSurfaces(): Uint32Array;
+    /**
      * A 3ds Max primitive built as Max builds it, from settings as JSON (`{ "type": "box",
      * "length": 25, … }`; see `Primitive::from_json`). Shaded by its smoothing groups, as Max
      * shades it.
      */
     static primitive(settings: string): PolyMesh;
+    /**
+     * How far it is from `original`, and how many of its sharp edges it kept, as JSON.
+     */
+    qualityAgainst(original: PolyMesh): string;
+    /**
+     * How good the mesh is as a mesh, as JSON (`open_formats_geometry::quality`).
+     */
+    quality(): string;
     /**
      * What it picks at its level (border: the whole borders' edges; element: the whole elements'
      * polygons).
@@ -243,9 +255,19 @@ export class PolyMesh {
      */
     shapeLines(): Float32Array;
     /**
+     * The exact surfaces its polygons are on, as JSON ([`SurfaceMarks::list_json`]); `[]` when none is known.
+     *
+     * [`SurfaceMarks::list_json`]: open_formats_geometry::surface::SurfaceMarks::list_json
+     */
+    surfaceList(): string;
+    /**
      * The mesh as bytes, with its edges in Max's numbering.
      */
     toBytes(): Uint8Array;
+    /**
+     * For each triangle of [`buffers`](Self::buffers), the polygon it is part of.
+     */
+    trianglePolygons(): Uint32Array;
     /**
      * [`with_operand`](Self::with_operand) as a Boolean modifier runs it for an editor: the result passes up the seam
      * (the edges where the operands' surfaces meet) as an edge selection, for a Chamfer above to take, as Max's
@@ -327,6 +349,31 @@ export class SdfFields {
 }
 
 /**
+ * What a closed mesh gave: its signed distance, or how many edges keep it from being closed.
+ */
+export class SdfSolid {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * The field (once), when the mesh was closed.
+     */
+    take(): SdfField | undefined;
+    /**
+     * Edges between faces wound against each other.
+     */
+    readonly against: number;
+    /**
+     * The middle of the first of them.
+     */
+    readonly at: Float64Array;
+    /**
+     * Edges with a face on one side only.
+     */
+    readonly open: number;
+}
+
+/**
  * A field's surface, as geo's `surfaceNets`.
  */
 export class SdfSurface {
@@ -372,11 +419,26 @@ export function noiseVolume(size: number, period: number, kind: string, octaves:
 export function polyOperations(): string;
 
 /**
+ * `b` put on `a` (0), cut out of it (1) or crossed with it (2), run together over `soft`: geo's `combineFields`.
+ */
+export function sdfCombineFields(a: SdfField, b: SdfField, op: number, soft: number): SdfField;
+
+/**
+ * A field held at a shorter reach: geo's `narrowField`.
+ */
+export function sdfNarrowField(field: SdfField, reach: number): SdfField;
+
+/**
  * Signed distance to shapes and a field per channel: geo's `shapesFields`. `records` holds the shapes,
  * `SHAPE_STRIDE` (15) numbers each (kind, then its constructor's numbers); `values` their channel values, `channels`
  * a shape; `clip` six numbers (min then max) or none. The distance first, then each channel.
  */
 export function sdfShapesFields(records: Float64Array, values: Float64Array, channels: number, voxel: number, band: number, smooth: number, clip: Float64Array): SdfFields;
+
+/**
+ * Signed distance to a closed mesh (nine numbers a triangle), geo's `solidField`; `clip` six numbers or none.
+ */
+export function sdfSolidField(tris: Float64Array, voxel: number, band: number, clip: Float64Array): SdfSolid;
 
 /**
  * `field`'s surface at `iso` (naive Surface Nets), with normals when asked, and each of `samples` read at every vertex.
@@ -414,8 +476,8 @@ export function simplifyTriangles(positions: Float32Array, attributes: Float32Ar
 export function start(): void;
 
 /**
- * The last panic's message and place, once (cleared on reading): what a call that trapped with "unreachable" died of
- * (2026-12-13: a Chamfer's panic reached its panel as "unreachable", the message only in the console).
+ * The last panic's message and place, once (cleared on reading): what a call that trapped with "unreachable" died of,
+ * whose own error says no more than that.
  */
 export function takePanic(): string | undefined;
 
@@ -431,6 +493,7 @@ export interface InitOutput {
     readonly __wbg_polymesh_free: (a: number, b: number) => void;
     readonly __wbg_sdffield_free: (a: number, b: number) => void;
     readonly __wbg_sdffields_free: (a: number, b: number) => void;
+    readonly __wbg_sdfsolid_free: (a: number, b: number) => void;
     readonly __wbg_sdfsurface_free: (a: number, b: number) => void;
     readonly conformLandings: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
     readonly conformsurface_landings: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
@@ -477,8 +540,11 @@ export interface InitOutput {
     readonly polymesh_modContext: (a: number, b: number) => void;
     readonly polymesh_note: (a: number, b: number) => void;
     readonly polymesh_operandNote: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly polymesh_polygonSurfaces: (a: number, b: number) => void;
     readonly polymesh_polygons: (a: number) => number;
     readonly polymesh_primitive: (a: number, b: number, c: number) => void;
+    readonly polymesh_quality: (a: number, b: number) => void;
+    readonly polymesh_qualityAgainst: (a: number, b: number, c: number) => void;
     readonly polymesh_selectionIndices: (a: number, b: number) => void;
     readonly polymesh_selectionLevel: (a: number, b: number) => void;
     readonly polymesh_selectionWeights: (a: number, b: number) => void;
@@ -486,11 +552,16 @@ export interface InitOutput {
     readonly polymesh_shapeFromEdges: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly polymesh_shapeJson: (a: number, b: number) => void;
     readonly polymesh_shapeLines: (a: number, b: number) => void;
+    readonly polymesh_surfaceList: (a: number, b: number) => void;
     readonly polymesh_toBytes: (a: number, b: number) => void;
+    readonly polymesh_trianglePolygons: (a: number, b: number) => void;
     readonly polymesh_vertices: (a: number) => number;
     readonly polymesh_withOperand: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly polymesh_withOperandSeam: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
+    readonly sdfCombineFields: (a: number, b: number, c: number, d: number) => number;
+    readonly sdfNarrowField: (a: number, b: number) => number;
     readonly sdfShapesFields: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => void;
+    readonly sdfSolidField: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly sdfSurfaceNets: (a: number, b: number, c: number, d: number) => number;
     readonly sdfTrianglesField: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly sdffield_background: (a: number) => number;
@@ -506,6 +577,10 @@ export interface InitOutput {
     readonly sdffields_push: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly sdffields_pushField: (a: number, b: number) => void;
     readonly sdffields_take: (a: number, b: number) => number;
+    readonly sdfsolid_against: (a: number) => number;
+    readonly sdfsolid_at: (a: number, b: number) => void;
+    readonly sdfsolid_open: (a: number) => number;
+    readonly sdfsolid_take: (a: number) => number;
     readonly sdfsurface_indices: (a: number, b: number) => void;
     readonly sdfsurface_normals: (a: number, b: number) => void;
     readonly sdfsurface_positions: (a: number, b: number) => void;

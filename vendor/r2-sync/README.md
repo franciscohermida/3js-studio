@@ -79,9 +79,13 @@ sync.
 ```jsonc
 // package.json
 "scripts": {
-  "r2": "boa-r2-sync --env-file=.dev.vars --port=9000"
+  "r2": "boa-r2-sync --env-file=.dev.vars --port=9000 --state=./.r2-sync-state.json"
 }
 ```
+
+Add `.r2-sync-state.json` to the app's `.gitignore`: it is this machine's memory, and without it an old folder
+overwrites newer files ([`--state`](#--state-the-half-a-shared-record-cannot-supply)). An app that commits a record
+passes it as `--baseline` too ([The record](#the-record-writerecord)).
 
 Then:
 
@@ -146,8 +150,11 @@ build); see `src/vite.ts`.
 | `boa-r2-sync upload <file> [key]` | Upload one file. Default key: `images/<basename>` |
 | `boa-r2-sync delete <key>` | Delete one object |
 | `boa-r2-sync copy <from> <to>` | Server-side copy (object kept at both keys) |
-| `boa-r2-sync rename <from> <to>` | Copy + delete (R2 has no atomic rename) |
+| `boa-r2-sync rename <from> <to>` | Copy + delete (R2 has no atomic rename). Does nothing when both names are the same |
 | `boa-r2-sync verify --baseline=<p>` | Hold the committed record against the bucket and report every disagreement |
+
+Any other word is refused (exit code 2). There is no `pull` or `push` subcommand: a push is the default, a pull is the
+`--pull` flag.
 
 ## Endpoint flags (any subcommand)
 
@@ -171,7 +178,7 @@ The CLI refuses to hit an https URL without a token (typo guard).
 | `--pull` | off | Reverse direction (remote → local) |
 | `--apply` | off | Execute the plan (default is dry-run) |
 | `--delete` | off | Also remove destination-only. Requires `--apply` |
-| `--concurrency=<n>` | `16` | Parallel transfer pool size |
+| `--concurrency=<n>` | `16` | Parallel transfer pool size, a whole number from 1 |
 | `--verbose` | off | Per-file output instead of prefix-grouped summary |
 
 ## Security model
@@ -225,14 +232,17 @@ what you actually mean to delete, in the open:
 pnpm r2:pull                       # remote → local. Now local ⊇ remote.
 rm -rf public-r2/experiences/old-thing/     # prune locally, where you can see it
 pnpm exec boa-r2-sync --port=<p> --local=./public-r2 --apply --delete
-pnpm r2:scan                       # regenerate the committed manifests
+node scripts/scan-public-r2.ts --prune   # the host's record script: drop their lines too
 ```
 
-**Order matters, and it is easy to get wrong.** A host's `r2:push` usually runs
-`r2:scan` at the end, and `r2:scan` rebuilds the committed key manifest *from the
-mirror*. So if you pull first and scan before pruning, the stale keys you just
-downloaded get written into the manifest as though the app referenced them.
-Prune locally **before** anything scans.
+**Order matters, and it is easy to get wrong.** The record script writes down what is
+in the mirror. So if you pull first and run it (or `r2:push`, which ends with it)
+before pruning, the stale keys you just downloaded get written into the record as
+though the app referenced them. Prune locally **before** anything writes the record.
+
+`--prune` makes the record the mirror and nothing else, so it needs the complete mirror
+of the first step. Without it, a recorded file missing here keeps its line
+([The record](#the-record-writerecord)).
 
 The same asymmetry is why a dry run is worth reading rather than skipping: the
 "remote-only (kept)" list is exactly what `--delete` would destroy.
@@ -256,7 +266,7 @@ third point of reference, every difference resolves:
 | source | destination | verdict | what happens |
 |---|---|---|---|
 | moved | unchanged | yours | transferred |
-| unchanged | moved | theirs | **`behind`** — held back; run the opposite direction first |
+| unchanged | moved | theirs | **`behind`** — held back; run the opposite direction first. On a push, exit code 5 when an old copy is here |
 | moved | moved, differently | a decision | **`diverged`** — held back; exit code 3 |
 | unchanged | unchanged | nothing to do | skipped |
 
@@ -275,7 +285,21 @@ If the bucket reports **no** usable fingerprint for anything, the three-way
 comparison is abandoned with a warning rather than classifying every file as
 somebody else's work — which would hold back every transfer and look like a bug.
 
-Exit codes: `0` clean · `1` a transfer failed · `2` bad usage · `3` diverged · `4` `verify` found a disagreement.
+Exit codes: `0` clean · `1` a transfer failed · `2` bad usage · `3` diverged · `4` `verify` found a disagreement ·
+`5` a push held back a file that is here in an old version, or that was deleted from the bucket since.
+
+`3` and `5` come after everything else was sent. They exist for what is chained behind the push: a host's `r2:push`
+usually ends with `&& <write the record from the local folder>`, and with an old copy in that folder the record would
+get the old fingerprint while the bucket keeps the new file. So the push stops there, and the record is written by the
+next push that holds nothing back. For `5`, the plan lists the files in two groups:
+
+- **Changed by somebody else:** pull (`--pull --apply`), then push again. A pull also downloads everything missing here;
+  in an app that keeps part of its folder on purpose, delete the old copies instead: the record keeps their lines.
+- **Deleted from the bucket:** a pull doesn't settle these. Delete your copies too, and their lines in the committed
+  record if it still names them, or publish one again with `upload`.
+
+A file that is only *missing* here doesn't count, and neither does anything a pull holds back. A dry run ends with the
+same code.
 
 ### `--state`: the half a shared record cannot supply
 
@@ -306,7 +330,9 @@ side of the comparison: **nobody wrote down which bytes this machine last saw.**
 place as the reference point:
 
 - local matches the state → this machine did not touch it → **never pushed**,
-  whatever the shared record says
+  whatever the shared record says. That includes a file deleted from the bucket
+  since: it is held back (exit code 5) until you delete your copy too, or publish
+  it again with `upload`
 - local differs from the state → authored here → pushed, exactly as before
 - remote differs from the state → changed elsewhere → held back, as before
 
@@ -314,11 +340,37 @@ A key the state has never seen falls through to the baseline, so a fresh clone
 behaves precisely as it did before the flag existed and one clean run bootstraps
 the rest. Deleting the file is safe and costs only the distinction.
 
+**To fill an emptied or new bucket again, delete the state file first.** With it,
+every file here reads as deleted from the bucket and nothing is sent; without it,
+the next push uploads the whole folder.
+
+**The first push on a machine with no state file has only the baseline to go by**, or nothing at all in
+an app without one, so an old copy here can still replace a newer file in the bucket. Before it, read what
+the dry run would replace.
+
 What it is not: a lock, a lease, or a clock. It says nothing about anyone else's
 machine and it cannot settle a real divergence — two people editing one asset
 still have to decide. It removes exactly one failure, and it is the one that
 actually happened: **being stale stops being indistinguishable from having done
 the work.**
+
+## The record: `writeRecord`
+
+The baseline is a file the host app commits, and the app's own script writes it behind the push, with
+`writeRecord` from `@boxofapps/r2-sync/record`:
+
+```ts
+await writeRecord({
+  folder: join(root, "public-r2"),
+  record: join(root, "src", "content", "r2-versions.json"), // or several files, each with the keys it holds
+  prune: process.argv.includes("--prune"),
+});
+```
+
+A recorded file that isn't in the folder **keeps its line**, and the script names it. The mirror is only as complete
+as this machine, and a push never deletes, so the file is still in the bucket. (Refusing to write instead would leave
+the files just pushed out of the record.) Once a file has left the bucket, its line goes by hand, or with `--prune` on
+a machine whose folder is complete.
 
 ## `verify` — is the record still true?
 

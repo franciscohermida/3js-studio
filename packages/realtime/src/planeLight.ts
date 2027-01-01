@@ -1,18 +1,18 @@
-// The lamps' direct light on a flat plane (the water at Z 0), worked out on the GPU into a texture whenever the lamps or what
+// The lamps' direct light on a flat plane (a water at Z 0), worked out on the GPU into a texture whenever the lamps or what
 // shadows them move, and read by the surface's shader: a bake that stays live. A lamp's shadow through a gap is soft by as much
 // as the lamp's light, as seen from each point, is cut by the gap's edges: here many rays from each texel to points spread over
 // the lamp (where its lobe sends light toward the texel, and over its whole rectangle for its plain share), each stopped or
 // not by the occluders, weighted as the light they carry. On a flat plane a texel's light is exact up to its rays' count and
 // the texel's size; a rippled surface reads it with its own normal against the lamp's direction (waterSurface.ts).
 //
-// The same WGSL as the shaders' (filmLamps.ts FL_SOURCE): one source of how a lamp lights and what stops it.
-import { FL_SOURCE } from "./shaders/filmLamps.ts";
-import { type LampTable, PASS_ORDER, RECORD_TEXELS } from "./lamps.ts";
+// The same WGSL as the shaders' (lampShading.ts FL_SOURCE): one source of how a lamp lights and what stops it.
+import { FL_SOURCE } from "./shaders/lampShading.ts";
+import { type LampTable, RECORD_TEXELS } from "./lamps.ts";
 
 export interface PlaneLightOptions {
   /** Texels across and along. */
   size: [number, number];
-  /** The plane's area in the shot's space: x0, y0, x1, y1 (metres). */
+  /** The plane's area in the lamps' space: x0, y0, x1, y1 (metres). */
   extent: [number, number, number, number];
   /** The passes it holds, one texture each (their light in linear RGB irradiance). */
   passes: string[];
@@ -170,8 +170,8 @@ export class PlaneLight {
   }
 
   /**
-   * Works the light out again when `key` changes (the frame's door and levels): returns whether it did. Its cost is in the
-   * frames the door or a lamp moves, nothing in the others.
+   * Works the light out again when `key` changes (what moves, and the lamps' levels): returns whether it did. Its cost is in the
+   * frames a lamp or what shadows it moves, nothing in the others.
    */
   update(table: LampTable, key: string, encoder: GPUCommandEncoder, timestampWrites?: GPUComputePassTimestampWrites): boolean {
     if (!this.#targets) return false;
@@ -217,5 +217,3 @@ export class PlaneLight {
     this.#u.destroy();
   }
 }
-
-export { PASS_ORDER };

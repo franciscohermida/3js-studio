@@ -16,6 +16,9 @@ import { framesOf, framesPath, gridOf } from "./simulator.ts";
 import { windowOpen } from "./state.ts";
 
 const handle = useTemplateRef<HTMLElement>("handle");
+/** It takes the focus as it opens, as a ToolWindow does, so Escape closes it. */
+const root = useTemplateRef<HTMLElement>("root");
+watch(root, (el) => el?.focus());
 const { style, startResize, raise } = useFloatingWindow("mist-window", handle, { x: 380, y: 110, width: 420, height: 560 }, { width: 320, height: 300 }, () => windowOpen.value);
 
 /** The simulator shown: the one selected, else the one chosen here, else the scene's first. */
@@ -90,10 +93,13 @@ const going = computed(() => !!run.value?.running);
 <template>
   <div
     v-if="windowOpen"
+    ref="root"
+    tabindex="-1"
     class="fixed flex flex-col overflow-hidden rounded-[4px] border border-rule bg-panel text-[12px] text-ink shadow-xl"
     :style="style"
     role="dialog"
     aria-label="Mist"
+    @keydown.esc.stop="windowOpen = false"
     @pointerdown="raise"
     @focusin="raise"
   >
@@ -132,7 +138,7 @@ const going = computed(() => !!run.value?.running);
             <button type="button" class="h-7 flex-1 rounded-[3px] border border-rule bg-raised font-semibold hover:bg-hover disabled:opacity-40" :disabled="!!why || busy || going" :title="canResume ? 'Goes on from the last frame kept, else from the start' : 'From the air\'s first frame'" @click="act('start')">
               {{ canResume ? "Go On" : "Start" }}
             </button>
-            <button type="button" class="h-7 flex-1 rounded-[3px] border border-rule bg-raised hover:bg-hover disabled:opacity-40" :disabled="!!why || busy || going" title="Clears the range's frames and begins again" @click="act('over')">Start Over</button>
+            <button type="button" class="h-7 flex-1 rounded-[3px] border border-rule bg-raised hover:bg-hover disabled:opacity-40" :disabled="!!why || busy || going" title="Clears every frame made before and begins again" @click="act('over')">Start Over</button>
             <button type="button" class="h-7 flex-1 rounded-[3px] border border-rule bg-raised hover:bg-hover disabled:opacity-40" :disabled="!going || busy" @click="act('stop')">Stop</button>
           </div>
           <p v-if="problem" class="text-danger">{{ problem }}</p>

@@ -1,5 +1,5 @@
 // Max's Standard Primitives as data: each one's parameters with Max's labels and defaults
-// (reference/max-docs/modeling/creating-geometry/geometric-primitives/standard-primitives), and how
+// (as its documentation lists them, under Geometric Primitives), and how
 // it is made with the mouse. The specs have the shape of @open-formats/three-modifiers'
 // ParameterSpec, so one panel draws modifier and primitive settings alike. Lengths are scene units.
 
@@ -9,9 +9,10 @@ export interface PrimitiveParameter {
   /**
    * `file`: a file on this computer, named as a project path (`assets/volumes/steam.####.vdb`) or a full one, chosen with
    * Browse in the studio's file dialog; `files` says which kinds it takes. `map`: a slot a map is wired into, the map's id in
-   * the scene's maps (empty for none), picked and edited as a material's map slot is (a Fog Volume's Density Map).
+   * the scene's maps (empty for none), picked and edited as a material's map slot is (a Fog Volume's Density Map). `point`: a
+   * place another object gives, picked in the scene: its node's id, or the ids on the way to one inside a placed scene (follows.ts).
    */
-  kind: "number" | "integer" | "boolean" | "choice" | "color" | "asset" | "text" | "file" | "map";
+  kind: "number" | "integer" | "boolean" | "choice" | "color" | "asset" | "text" | "file" | "map" | "point";
   /**
    * What a `map` slot feeds, which says the maps that fit it and the renderers that read it: `density`, a volume's density
    * at each point of space, which takes 3D maps (it has no UVs).

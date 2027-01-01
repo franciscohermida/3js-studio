@@ -7,11 +7,13 @@
 // through ParameterField's `map` kind. The slot holds the map's id; each change is one undo step.
 import { specOf } from "@3js-studio/materials";
 import type { Id } from "@3js-studio/scene";
+import { TriangleAlert } from "@lucide/vue";
 import { useEventListener } from "@vueuse/core";
-import { computed, ref, useTemplateRef } from "vue";
+import { computed, ref, useTemplateRef, watch } from "vue";
 
 import { bringIntoView, editorOpen } from "../lib/materials/editor.ts";
 import { copiedMap, copyMap, fitsSlot, makeForSlot, MAP_DROP, mapProblem, pastable, pasteCopy, placeInSpace, type SlotUse, spaceFixOf, typeProblem } from "../lib/materials/mapSlots.ts";
+import { missingText, missingUnder } from "../lib/materials/missing.ts";
 import { docVersion, model } from "../lib/studio.ts";
 import MapBrowser from "./MapBrowser.vue";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "./ui/context-menu/index.ts";
@@ -28,8 +30,10 @@ const text = computed(() => (map.value ? `${map.value.name} (${typeLabel(map.val
 const tip = computed(() => {
   if (!map.value) return `${props.label}: none. Click to choose a map; right-click to paste one.`;
   const why = mapProblem(props.use, map.value);
-  return `${props.label}: ${text.value}. Click to edit it in the Slate Material Editor; right-click for Copy, Paste, Clear.${why ? `\n\nRenders as even fog: ${why}` : ""}`;
+  return `${props.label}: ${text.value}. Click to edit it in the Slate Material Editor; right-click for Copy, Paste, Clear.${why ? `\n\nRenders as even fog: ${why}` : ""}${missing.value ? `\n\n${missing.value}` : ""}`;
 });
+/** The images not found, of the map or of a map wired into it. */
+const missing = computed(() => (map.value ? [missingText(map.value.id), missingUnder(model.doc, map.value.maps)].filter(Boolean).join("\n") : ""));
 const unread = computed(() => !!map.value && !!mapProblem(props.use, map.value));
 
 /** The slot set to a map (or none) as one undo step named for what happened, with whatever made the map in it. */
@@ -110,6 +114,9 @@ function refuse(why: string) {
 }
 /** A copy offered for a dropped map a surface wears that is on the UVs: the slot takes it only once asked to. */
 const offer = ref<{ map: Id; text: string; button: string } | null>(null);
+/** The offer takes the focus as it comes, so Escape turns it down. */
+const offered = useTemplateRef<HTMLElement>("offered");
+watch(offered, (el) => el?.focus());
 function take(id: Id) {
   const record = model.doc.maps?.[id];
   if (!record || id === props.value) return;
@@ -153,7 +160,7 @@ const item = "text-[12px]";
           ref="root"
           type="button"
           class="h-6 min-w-0 flex-1 truncate rounded-[3px] border px-2 text-center hover:bg-hover data-[drop-hover]:bg-hover data-[drop-hover]:ring-1 data-[drop-hover]:ring-sodium"
-          :class="[hover ? 'bg-hover ring-1 ring-sodium' : 'bg-sunken', map ? '' : 'text-muted', unread ? 'italic' : '']"
+          :class="[hover ? 'bg-hover ring-1 ring-sodium' : 'bg-sunken', map ? '' : 'text-muted', unread ? 'italic' : '', missing ? 'border-[#c05746]' : '']"
           :aria-label="label"
           :title="tip"
           data-map-slot
@@ -164,7 +171,7 @@ const item = "text-[12px]";
           @dragleave="hover = false"
           @drop.prevent="onDrop"
         >
-          {{ text }}
+          <TriangleAlert v-if="missing" class="mr-1 inline size-3 text-[#e08a78]" role="img" aria-label="An image isn't found" />{{ text }}
         </button>
       </ContextMenuTrigger>
       <ContextMenuContent class="min-w-44 text-[12px]">
@@ -193,9 +200,12 @@ const item = "text-[12px]";
     </ContextMenu>
     <div
       v-if="offer"
+      ref="offered"
+      tabindex="-1"
       class="absolute top-full right-0 z-20 mt-1 grid w-64 gap-1.5 rounded-[3px] border border-sodium/60 bg-raised px-2 py-1.5 text-[11px] shadow-[0_6px_16px_rgb(0_0_0/0.4)]"
       role="dialog"
       :aria-label="`${label}: a map on the UVs`"
+      @keydown.esc.stop="offer = null"
     >
       <p>{{ offer.text }} The surface's map stays as it is.</p>
       <div class="flex justify-end gap-1.5">

@@ -28,6 +28,8 @@ export interface KeyBinding {
   action: string;
   /** A chord such as "Ctrl+Shift+Z", "Alt+W", "F3" or "Z": modifiers first, then one key. */
   keys: string;
+  /** Goes on running while the keys are held; any other binding runs once a press. */
+  repeat?: boolean;
 }
 
 export interface Keymap {
@@ -105,6 +107,8 @@ export interface CreateCategory {
 export interface PanelLayouts {
   profile: string;
   modifiers: Record<string, PanelGroup[]>;
+  /** An object's own settings shown greyed until a condition holds (an Ellipse's Thickness until Outline is on), by object type: its panel lists them in the type's order. */
+  objects: Record<string, Record<string, PanelCondition>>;
   /** The Create panel: categories, their subcategories, and each one's object types in order. */
   create: { categories: CreateCategory[] };
 }

@@ -1,34 +1,51 @@
 // Scripting in the page: the MAXScript Listener's window (F11) runs what you type with `studio` in hand, and the
 // Macro Recorder prints what you do. WebMCP offers the same tools to an agent in the browser, plus what only a
 // browser can do: the selection, the time, a look at the views, running any action.
-import { type BakeRecipe, documentProblem, metresPerUnit, newId } from "@3js-studio/scene";
+import { type BakeRecipe, cablesOf, codeInputs, editProblem, limitProblems, metresPerUnit, MOST_OWN_INPUTS, MOST_WIRED_INPUTS, newId, wiresProblem } from "@3js-studio/scene";
 import { eulerToQuat, runTool, ScriptError, Studio, type ToolDef, TOOLS } from "@3js-studio/script";
+import { placedScenes } from "./generatorTypes.ts";
+import { tipOf } from "./ikHandles.ts";
 import { RUN_SCRIPT_DESCRIPTION } from "@3js-studio/script/agent-text";
+import { GUIDE_TOOL, readGuide } from "@3js-studio/script/guide";
 import { CheckedStudio, type TypeSpec } from "@3js-studio/script/checked";
+import { until } from "@vueuse/core";
 import { computed, ref, shallowRef } from "vue";
 
 import { currentTime, goToTime } from "./animation.ts";
-import { addAsset } from "./materials/assets.ts";
+import { addAsset, assetOf } from "./materials/assets.ts";
+import { missingReport, missingText, missingUnder } from "./materials/missing.ts";
+import { answerBy, stillCompiling } from "./lookCompile.ts";
 import * as THREE from "three";
 import { actions, docVersion, model, problem, sceneView, selected, selection, viewports } from "./studio.ts";
 import { graphHooks } from "./graphState.ts";
-import { graphCache } from "@3js-studio/cook";
-import { catalog, catalogOf, catalogTree, codeMapProblem, DEFAULT_MATERIAL, materialSpecs, specOf, TAGS } from "@3js-studio/materials";
+import { graphCache, graphPieces } from "@3js-studio/cook";
+import { catalog, catalogOf, catalogTree, checkCodeMap, codeMapDrawn, codeMapProblem, codeOf, DEFAULT_MATERIAL, isBitmap, LIBRARY, mapsUnder, materialSpecs, problemText, rayRefuses, settingsFor, TAGS } from "@3js-studio/materials";
 import { loadModifiers, modifierParameters } from "@open-formats/three-modifiers";
-import { agentTools, almostTouching, checkingOneStep, geometryReport, materialsUnready } from "./agentTools.ts";
+import { isCopyWire } from "./sceneView.ts";
+import { agentTools, almostTouching, ASKED_AT, checkingOneStep, geometryReport, materialsUnready } from "./agentTools.ts";
+import { fetchWithoutCookie, pathInside } from "./sceneAddresses.ts";
+import { noLonger } from "./png.ts";
 import { materialsSettled, redrawn, sceneArrived } from "./settled.ts";
+import { recordOf } from "./surfaceLook.ts";
 import { autoLayoutSet } from "./uvEditor.ts";
+import { opening } from "./opening.ts";
 import { beforeReload } from "./reloadOnChange.ts";
+import { glbExporting, makeGlb } from "./glbExport.ts";
 import { createShapeFromEdges } from "./createShape.ts";
 import { attachShapes } from "./splines.ts";
 import { bakeLight, type BakeLightOptions, clearBake } from "./bake/light.ts";
-import { bakeMaterial, type BakeElement } from "./bake/material.ts";
+import { BAKE_ELEMENTS, type BakeElement, bakeMaterial, type BakeMaterialOptions, type MaterialBake, wearable } from "./bake/material.ts";
 import { allRecipes, type RecipeHooks, runRecipe } from "./bake/recipes.ts";
 import { agent, agentCalled, READS, stepOf } from "./agentLink.ts";
+import { AGENT_SAVES, contents, holds, SAVE_IT } from "./keeping.ts";
 import { fromBytes } from "@3js-studio/poly";
 import { FOOTSTEPS_TOOL } from "./footsteps.ts";
 import { onPluginTools, PLUGIN_TOOL, pluginTools } from "./plugins/plugins.ts";
 import { type PageTool, registerPageTools } from "@boxofapps/page-mcp";
+import { INSTALLED } from "./program/installed.ts";
+import { type DiskPlace, type DiskScene, diskScene, readScene } from "./project/disk.ts";
+import { programOffered } from "./program/program.ts";
+import { cablesSettled, cablesTold, layAgain } from "./cables.ts";
 import { LENT_TOOLS } from "./sync/protocol.ts";
 
 export const listenerOpen = ref(false);
@@ -61,18 +78,41 @@ export function typeSpecs(): TypeSpec[] {
 
 /** What a script holds: the API, and what the page adds to it. Materials and maps are checked by CheckedStudio. */
 export class PageStudio extends CheckedStudio {
-  /** A Code Map whose function can't be drawn is refused with why (codeMap.ts), as an unknown setting is. */
+  /**
+   * A script's calls are followed by a look at the whole document (runInPage). One straight from the tab isn't, nor one a script
+   * without an await of its own makes later (from a promise it started).
+   */
+  protected override get checkedAtEnd(): boolean {
+    return inScriptStep || awaitedScripts > 0;
+  }
+  /**
+   * A Code Map whose text says it can't be drawn is refused with its line and why (codeMap.ts), as an unknown setting is.
+   * What only the compiler finds comes with the answer (codeMapReport).
+   */
   override map(type: string, options: { name?: string; params?: Record<string, unknown>; maps?: Record<string, string> } = {}): string {
     if (type === "code" && typeof options.params?.code === "string") {
       const problem = codeMapProblem(options.params.code);
-      if (problem) throw new ScriptError(problem);
+      if (problem) throw new ScriptError(problemText(options.params.code, problem));
     }
     return super.map(type, options);
+  }
+  /** Each map as the scene has it, and `problem` on one that draws without its image; a material says it of the maps wired under it. */
+  override maps(): (ReturnType<CheckedStudio["maps"]>[number] & { problem?: string })[] {
+    return super.maps().map((m) => {
+      const problem = missingText(m.id, false);
+      return problem ? { ...m, problem } : m;
+    });
+  }
+  override materials(): (ReturnType<CheckedStudio["materials"]>[number] & { problem?: string })[] {
+    return super.materials().map((m) => {
+      const problem = missingUnder(this.doc, m.maps);
+      return problem ? { ...m, problem } : m;
+    });
   }
   override setMap(which: string, params: Record<string, unknown> = {}, maps: Record<string, string | null> = {}): string {
     if (typeof params.code === "string") {
       const problem = codeMapProblem(params.code);
-      if (problem) throw new ScriptError(problem);
+      if (problem) throw new ScriptError(problemText(params.code, problem));
     }
     return super.setMap(which, params, maps);
   }
@@ -98,7 +138,7 @@ export class PageStudio extends CheckedStudio {
       const stack = object && sceneView.stackOf(object.id);
       if (!object || !stack) throw new Error(`${handle.name} has no drawn mesh to unwrap yet: unwrap it in a call after the one that built it.`);
       // The drawn stack as the document has it: one this script changed isn't drawn yet, and its levels would be read
-      // against the wrong mesh (a review, 2026-12-08).
+      // against the wrong mesh.
       if (stack.modifiers.length !== object.modifiers.length) throw new Error(`${handle.name}'s modifiers changed in this script and aren't drawn yet: unwrap it in a later call.`);
       // Where it stands, so a set shares one density in the world (its object space: the node's place and offset).
       const space = sceneView.groupOf(handle.id)?.children[0];
@@ -163,7 +203,7 @@ export class PageStudio extends CheckedStudio {
    * Bakes the light these objects receive into one lightmap on map channel 2 (unwrap them together for baking first:
    * `unwrap([…], { mode: "lightmap", channel: 2 })`, in an earlier call): the bounce off other surfaces, gathered from a
    * grid of light probes, with the lights' direct light left live (`light: "all"` bakes it too). `size` in texels
-   * (1024), `samples` (64, at most 256), `probesPerMetre` (2), `bounces` (2). Resolves to the lightmap's asset key once
+   * (1024), `samples` (64, at most 1024), `probesPerMetre` (2), `bounces` (2). Resolves to the lightmap's asset key once
    * written to each object's `bake`; the views draw it (View > Show Baked Lighting). Bake again after moving lights or
    * objects; `clearBake` takes it off.
    */
@@ -173,31 +213,16 @@ export class PageStudio extends CheckedStudio {
   }
   /**
    * Bakes these objects' materials into textures on their bake UVs (map channel 2; unwrap them together for baking
-   * first, in an earlier call): base colour, roughness and metalness (`elements` adds "emission"), each a PNG as the material computes it
-   * at the surface (procedural graphs included). With `apply` (the default), a new OpenPBR material of plain bitmaps
-   * reading channel 2 is made and given to them. Resolves to the material's name (or the images' keys without apply).
+   * first, in an earlier call): base colour, roughness and metalness (`elements` adds "emission", "normal" and "height"), each a PNG
+   * as the material computes it at the surface (procedural graphs included). With `apply` (the default), a new OpenPBR material of
+   * plain bitmaps reading that channel is made and given to them. With `tile`, a material's name in the objects' place: a flat square
+   * that repeats, and no object. Resolves to the material's name (or the images' keys without apply); with a normal, a height, a
+   * tile or a `folder` to all of it (`BakedMaps`). A normal or a height alone leaves the objects in their own material.
    */
-  async bakeMaterial(
-    which: (string | { id: string; name: string })[],
-    options: { size?: number; elements?: BakeElement[]; apply?: boolean; name?: string } = {},
-  ): Promise<string | Partial<Record<BakeElement, string>>> {
-    const handles = which.map((w) => (typeof w === "string" ? this.need(w) : w));
-    const keys = await bakeMaterial(handles.map((h) => h.id), { size: options.size, elements: options.elements, channel: 2 });
-    if (options.apply === false) return keys;
-    const bitmap = (key: string | undefined) => (key ? this.map("bitmap", { params: { asset: key, mapChannel: 2 } }) : undefined);
-    const maps: Record<string, string> = {};
-    const slots: [BakeElement, string][] = [["baseColor", "base_color"], ["roughness", "specular_roughness"], ["metalness", "base_metalness"], ["emission", "emission_color"]];
-    for (const [element, slot] of slots) {
-      const id = bitmap(keys[element]);
-      if (id) maps[slot] = id;
-    }
-    const name = options.name ?? `${handles[0]!.name} Baked`;
-    // A map is the value where it is wired: the plain material path multiplies a roughness or metalness map by its setting
-    // (three's way), so those are 1 under a baked map, as the node path, which takes the map alone, reads them anyway.
-    const params = { ...(maps.specular_roughness && { specular_roughness: 1 }), ...(maps.base_metalness && { base_metalness: 1 }), ...(maps.emission_color && { emission_luminance: 1 }) };
-    const id = this.material("openPBR", { name, params, maps });
-    for (const h of handles) this.need(h.id).material = id;
-    return name;
+  async bakeMaterial(which: string | (string | { id: string; name: string })[], options: BakedMapsOptions = {}): Promise<string | Partial<Record<BakeElement, string>> | BakedMaps> {
+    const bake = await bakeMaps(this, which, options);
+    if (!options.tile && !options.folder && !options.elements?.some((e) => e === "normal" || e === "height")) return bake.material ?? bake.images;
+    return bake;
   }
   /**
    * How these objects' UVs on a map channel serve a bake (or a texture): each object's density (UV area per square
@@ -217,7 +242,8 @@ export class PageStudio extends CheckedStudio {
       let outside = 0;
       const triangles: [number, number][] = [];
       for (const part of sceneView.partsOf(handle.id)) {
-        if (!(part instanceof THREE.Mesh)) continue;
+        // Packed copies share one layout of UVs: they would only count as overlaps.
+        if (!(part instanceof THREE.Mesh) || part instanceof THREE.InstancedMesh) continue;
         const g = part.geometry as THREE.BufferGeometry;
         const uv = g.getAttribute(channel === 1 ? "uv" : `uv${channel - 1}`);
         const pos = g.getAttribute("position");
@@ -287,11 +313,13 @@ export class PageStudio extends CheckedStudio {
    * "occlusion", "occlusion-vertices", "material"), one of the scene's own, or one written out whole
    * (`{ id, name, channel: 2, outputs: [{ kind: "occlusion", target: "texture", size: 512, rays: 24, distance: 0.5 }] }`).
    * The objects are unwrapped together on the recipe's channel first when they have no UVs there. Resolves to what each
-   * output made; the views show it in their shading menu's Bake looks. `bakeRecipes()` lists the recipes.
+   * output made; the views show it in their shading menu's Bake looks. `bakeRecipes()` lists the recipes. Path traced
+   * light goes to the local program's line where renders do, and comes on the objects later: `made` then has its `job`;
+   * `{ here: true }` bakes it in the tab.
    */
-  async bake(which: (string | { id: string; name: string })[], recipe: string | BakeRecipe = "lightmap") {
+  async bake(which: (string | { id: string; name: string })[], recipe: string | BakeRecipe = "lightmap", { here = false } = {}) {
     const ids = which.map((w) => (typeof w === "string" ? this.need(w) : w).id);
-    return runRecipe(ids, recipe, recipeHooks(this));
+    return runRecipe(ids, recipe, recipeHooks(this), here ? "tab" : "agent");
   }
   /** The recipes a bake can use: the built-in ones, then the scene's own, each with its outputs. */
   bakeRecipes(): BakeRecipe[] {
@@ -317,10 +345,12 @@ export class PageStudio extends CheckedStudio {
   action(id: string) {
     if (!actions.has(id)) throw new Error(`There is no action ${id}.`);
     // An action waits for the script's step to close, so one that replaces the scene would run after the script and
-    // wipe what it made, while the script answered as if all were well (three agents lost a build to it, 2026-12-08).
+    // wipe what it made, while the script answered as if all were well.
     if (inScriptStep && (id === "file.new" || id === "file.open"))
       throw new Error(`${id} replaces the scene, and an action runs once the script has ended, so it would wipe what this script makes. Start a new scene before the script: the new_scene tool (or run_action file.new), or studio.action("${id}") in a script of its own.`);
     whenDrawn(() => {
+      // Never to the local program, which takes only what the person sends.
+      if (id === "render.production") return void import("./render/render.ts").then((r) => r.startHere());
       // An agent's New keeps the person's notes, as a script's clear() does: they are what a rebuild is for. Their File >
       // New clears them too (Max's Reset), recoverable as the last autosave.
       if (id === "file.new" && actions.run("file.newKeepingNotes")) return;
@@ -346,37 +376,121 @@ export class PageStudio extends CheckedStudio {
    * an `asset` or `image` setting takes: `dome.param("image", await studio.image("/sky.hdr"))`.
    */
   async image(url: string): Promise<string> {
-    const got = await fetch(url);
+    const got = await fetchWithoutCookie(url);
     if (!got.ok) throw new Error(`${url} answered ${got.status}.`);
     const name = decodeURIComponent(new URL(url, location.href).pathname.split("/").pop() || "image");
     return addAsset(name, got.headers.get("content-type") ?? "application/octet-stream", new Uint8Array(await got.arrayBuffer()));
   }
   eulerToQuat = eulerToQuat;
+  /**
+   * Waits until the cables have settled, and tells how each lies: `await studio.settleCables()`. Given names, those are laid
+   * again from the shortest way first (the panel's Settle Again).
+   */
+  async settleCables(which?: string | string[]) {
+    const ids = which === undefined ? [] : [which].flat().map((name) => this.need(name)).map((n) => (n.cable ? n.id : refuse(`${n.name} isn't a cable.`)));
+    if (ids.length) layAgain(ids);
+    await cablesSettled(60_000);
+    return cablesOf(this.doc).filter((n) => !ids.length || ids.includes(n.id)).map((n) => ({ name: n.name, ...this.need(n.id).cable }));
+  }
 }
+const refuse = (says: string): never => {
+  throw new ScriptError(says);
+};
+
+/** How long an agent's call waits for the cables it moved to settle, in milliseconds; those that take longer are said to be settling. */
+const CABLES_WAIT = 8000;
 
 // Made when first asked for: studio.ts imports this module, and `model` isn't there yet as it loads.
 let made: PageStudio | null = null;
+Studio.sceneOf = (file) => placedScenes.docOf(file);
+Studio.tipOf = (id) => tipOf(id);
 export const pageStudio = () => (made ??= new PageStudio(model, typeSpecs(), DEFAULT_MATERIAL));
 
 /** What a recipe needs from the script API (bake/recipes.ts): unwrapping a set, and a material of baked images. */
 export function recipeHooks(studio: PageStudio = pageStudio()): RecipeHooks {
   return {
     unwrap: (ids, channel) => void studio.unwrap(ids, { mode: "lightmap", channel }),
-    applyMaterial: (ids, keys, channel) => {
-      const bitmap = (key: string | undefined) => (key ? studio.map("bitmap", { params: { asset: key, mapChannel: channel } }) : undefined);
-      const maps: Record<string, string> = {};
-      for (const [element, slot] of [["baseColor", "base_color"], ["roughness", "specular_roughness"], ["metalness", "base_metalness"], ["emission", "emission_color"]] as const) {
-        const id = bitmap(keys[element]);
-        if (id) maps[slot] = id;
-      }
-      const first = model.doc.nodes[ids[0]!]?.name ?? "Bake";
-      // A map is the value where it is wired: the plain path multiplies a roughness or metalness map by its setting.
-      const params = { ...(maps.specular_roughness && { specular_roughness: 1 }), ...(maps.base_metalness && { base_metalness: 1 }), ...(maps.emission_color && { emission_luminance: 1 }) };
-      const id = studio.material("openPBR", { name: `${first} Baked`, params, maps });
-      for (const node of ids) studio.need(node).material = id;
-      return model.doc.materials?.[id]?.name ?? `${first} Baked`;
-    },
+    applyMaterial: (ids, bake, channel) => wearBake(studio, ids, bake, channel, `${model.doc.nodes[ids[0]!]?.name ?? "Bake"} Baked`),
   };
+}
+
+/** What `bakeMaterial` takes in a script: a bake's own options, and where what it makes goes. */
+export interface BakedMapsOptions extends BakeMaterialOptions {
+  /** Whether the objects are given a new material of the images (true); a tile has none to give it to. */
+  apply?: boolean;
+  /** The new material's name, and the files'. */
+  name?: string;
+  /** A folder's name: the images are written there too, with a record of them (`exportsWriter`). */
+  folder?: string;
+}
+/** Everything a bake made, and where it went. */
+export interface BakedMaps extends MaterialBake {
+  material?: string;
+  /** Full paths of what was written: each element's image, and the record that says what they hold. */
+  files?: Partial<Record<BakeElement | "record", string>>;
+}
+
+/** `bakeMaterial`, with all of its answer whatever was asked. `mayWear`: asked before the scene is changed, and throws where it mustn't be. */
+async function bakeMaps(studio: PageStudio, which: string | (string | { id: string; name: string })[], options: BakedMapsOptions, mayWear: () => void = () => {}): Promise<BakedMaps> {
+  const { apply = true, name, folder, ...how } = options;
+  if (options.tile && typeof which !== "string") throw new Error("A tile is baked from a material, not from objects: bakeMaterial(\"its name\", { tile: { metres: 2 } }).");
+  if (!options.tile && typeof which === "string") throw new Error("bakeMaterial takes the objects in an array, or a material's name with a tile.");
+  const material = typeof which === "string" ? recordOf("materials", which) : null;
+  const handles = typeof which === "string" ? [] : which.map((w) => (typeof w === "string" ? studio.need(w) : w));
+  const called = name ?? (material ? model.doc.materials![material]!.name : `${handles[0]?.name ?? "Bake"} Baked`);
+  const write = folder ? await exportsWriter(folder) : null;
+  const channel = how.channel ?? 2;
+  const bake = await bakeMaterial(material ?? handles.map((h) => h.id), { ...how, channel });
+  if (!material && apply) mayWear();
+  const given = !material && apply ? wearBake(studio, handles.map((h) => h.id), bake, channel, called) : null;
+  const files = write ? await writeBake(write, called, bake, how) : null;
+  return { ...(given && { material: given }), ...bake, ...(files && { files }) };
+}
+
+/** A material of a bake's images, given to the objects in one step; its name. Null where nobody is given one, and `bake.notes` says why. */
+function wearBake(studio: PageStudio, ids: string[], bake: MaterialBake, channel: number, name: string): string | null {
+  if (!wearable(bake)) {
+    if (Object.keys(bake.images).length) bake.notes.push("The objects keep their own material: one of a normal or a height alone would take their colour away. The images are the scene's assets.");
+    return null;
+  }
+  // One may have been deleted while it was baked.
+  const here = ids.filter((id) => model.doc.nodes[id]);
+  if (here.length < ids.length) bake.notes.push(`${ids.length - here.length} of the objects ${ids.length - here.length === 1 ? "was" : "were"} deleted while this was baked.`);
+  if (!here.length) return null;
+  let called = name;
+  model.transact("Bake Material", () => (called = putOn(studio, here, bake, channel, name)));
+  return called;
+}
+function putOn(studio: PageStudio, ids: string[], { images, height }: MaterialBake, channel: number, name: string): string {
+  const bitmap = (asset: string, called?: string) => studio.map("bitmap", { ...(called && { name: called }), params: { asset, mapChannel: channel } });
+  const maps: Record<string, string> = {};
+  for (const [element, slot] of [["baseColor", "base_color"], ["roughness", "specular_roughness"], ["metalness", "base_metalness"], ["emission", "emission_color"]] as const) if (images[element]) maps[slot] = bitmap(images[element]);
+  if (images.normal) maps.geometry_normal = studio.map("normalBump", { maps: { normal_map: bitmap(images.normal) } });
+  // The normal has the height in it already, so the height is wired to nothing: a map of the scene, which keeps its image in the file.
+  if (images.height && height) bitmap(images.height, `${name} height, ${height.black} to ${height.white} m`);
+  // A map is the value where it is wired: the plain material path multiplies a roughness or metalness map by its setting
+  // (three's way), so those are 1 under a baked map, as the node path, which takes the map alone, reads them anyway.
+  const params = { ...(maps.specular_roughness && { specular_roughness: 1 }), ...(maps.base_metalness && { base_metalness: 1 }), ...(maps.emission_color && { emission_luminance: 1 }) };
+  const id = studio.material("openPBR", { name, params, maps });
+  for (const node of ids) studio.need(node).material = id;
+  return model.doc.materials?.[id]?.name ?? name;
+}
+
+/** A bake's images on disk, and a .json beside them saying what each holds: a height's metres, which way a normal's green goes. */
+async function writeBake(write: (name: string, bytes: Uint8Array) => Promise<string>, called: string, bake: MaterialBake, how: BakeMaterialOptions): Promise<NonNullable<BakedMaps["files"]>> {
+  const plain = called.replace(/[^\w.-]+/g, "-").replace(/^[-.]+/, "") || "bake";
+  const files: NonNullable<BakedMaps["files"]> = {};
+  const maps: Record<string, object> = {};
+  for (const [element, key] of Object.entries(bake.images) as [BakeElement, string][]) {
+    const file = `${plain}-${element}.png`;
+    files[element] = await write(file, assetOf(key)!.bytes);
+    const holds =
+      element === "height" ? { bits: 16, ...bake.height } : element === "normal" ? { bits: how.bits ?? 8, space: "tangent", green: "up" } : { bits: 8, colorSpace: element === "baseColor" || element === "emission" ? "srgb" : "linear" };
+    maps[element] = { file, ...holds };
+  }
+  const record = { size: how.size ?? 1024, ...(how.tile && { tile: how.tile, repeats: bake.repeats, edges: bake.edges }), maps, notes: bake.notes };
+  files.record = await write(`${plain}.json`, new TextEncoder().encode(`${JSON.stringify(record, null, 2)}\n`));
+  return files;
 }
 
 function show(value: unknown): string {
@@ -426,11 +540,72 @@ function scriptConsole(logs: string[]): Pick<Console, "log" | "info" | "warn" | 
  */
 export async function runScript(code: string): Promise<void> {
   say("in", code);
+  const paths: string[] = [];
+  const off = model.onChange((changes, cause) => {
+    if (cause === "edit") for (const c of changes) paths.push(c.path);
+  });
   try {
     say("out", show(await executeScript(code)));
   } catch (error) {
     say("error", error instanceof Error ? error.message : String(error));
+  } finally {
+    off();
   }
+  for (const p of [...((await codeMapReport(paths)) ?? []), ...((await missingAfter(paths)) ?? [])]) say("error", `${p.map}: ${p.problem}`);
+}
+
+/**
+ * The code maps among the records a step changed whose function the GPU's compiler refuses, or boa-ray does: each with the
+ * line in its own text, the reason, and what is drawn meanwhile. Undefined when all of them work.
+ */
+async function codeMapReport(paths: string[]): Promise<{ map: string; problem: string; line?: number; column?: number; drawn: string }[] | undefined> {
+  const ids = new Set(paths.map((path) => /^map:([^/]+)/.exec(path)?.[1]).filter((id) => id !== undefined));
+  const out: { map: string; problem: string; line?: number; column?: number; drawn: string }[] = [];
+  // The views may not be up, or a compiler slow: an answer without it is better than none, and a caller waits 20 s for all of it.
+  const until = performance.now() + 12_000;
+  const late = <T>(value: T) => new Promise<T>((r) => setTimeout(r, Math.max(0, until - performance.now()), value));
+  for (const id of ids) {
+    const map = model.doc.maps?.[id];
+    if (map?.type !== "code") continue;
+    const code = codeOf(map);
+    const problem = await Promise.race([checkCodeMap(code), late("late" as const)]);
+    if (problem === "late") {
+      out.push({ map: map.name, problem: "Nothing wrong found so far: the graphics driver is still compiling it. A look at the map waits for it, and says what it finds.", drawn: codeMapDrawn(id) ? "the last version that worked" : "flat grey" });
+      continue;
+    }
+    if (problem) out.push({ map: map.name, problem: problemText(code, problem), ...(problem.line && { line: problem.line, column: problem.column }), drawn: codeMapDrawn(id) ? "the last version that worked" : "flat magenta" });
+    else {
+      const { askRay } = await import("./render/codeMapsInRay.ts");
+      const refused = await Promise.race([askRay(id), late(null)]);
+      const left = rayRefuses(map, code, codeInputs(map.params));
+      if (refused) out.push({ map: map.name, problem: problemText(code, refused), ...(refused.line && { line: refused.line, column: refused.column }), drawn: `as written in the views; in a boa-ray render, ${left ? "left out: what it feeds has its own value" : "magenta, or its last version that worked there"}` });
+    }
+    const past = wiresProblem(map);
+    if (past) out.push({ map: map.name, problem: past, drawn: "with the wires it reads" });
+  }
+  return out.length ? out : undefined;
+}
+
+/**
+ * The Bitmaps a step changed, or that the materials it changed or gave to an object read, that have no image: each draws grey,
+ * which passes for a choice. Undefined when all have theirs. One on nothing drawn hasn't been looked for, so isn't said.
+ */
+async function missingAfter(paths: string[]): Promise<ReturnType<typeof missingReport> | undefined> {
+  const doc = model.doc;
+  const maps = new Set<string>();
+  const under = (wires: Record<string, string> | undefined) => mapsUnder(doc, wires ?? {}).forEach((m) => maps.add(m.id));
+  for (const path of paths) {
+    const [, kind, id] = /^(map|material|node):([^/]+)/.exec(path) ?? [];
+    if (kind === "map" && id) maps.add(id);
+    if (kind === "map" && id) under(doc.maps?.[id]?.maps);
+    if (kind === "material" && id) under(doc.materials?.[id]?.maps);
+    if (kind === "node" && id && /^node:[^/]+(\/material)?$/.test(path)) under(doc.materials?.[doc.nodes[id]?.material ?? ""]?.maps);
+  }
+  if (![...maps].some((id) => doc.maps?.[id] && isBitmap(doc.maps[id]))) return undefined;
+  await redrawn();
+  await materialsSettled(3000);
+  const out = missingReport(doc, maps);
+  return out.length ? out : undefined;
 }
 
 /** Runs a script as the Listener does and returns its value; throws what went wrong. */
@@ -447,9 +622,13 @@ export async function executeScript(code: string, api: PageStudio = pageStudio()
   }
 }
 
+/** Scripts that await, running now: the document is looked at as each ends. */
+let awaitedScripts = 0;
+
 async function runInPage(code: string, api: PageStudio, logs: string[]): Promise<unknown> {
   later.length = 0;
   const out = scriptConsole(logs);
+  const past = limitProblems(model.doc);
   try {
     let result: unknown;
     // Async only when it must be: the word in a comment or a string compiles as a plain script.
@@ -459,8 +638,13 @@ async function runInPage(code: string, api: PageStudio, logs: string[]): Promise
       // failed half-way left half a model.
       const mark = model.history.mark();
       try {
-        result = await compile(code, AsyncFunction)(api, out);
-        const problem = documentProblem(model.doc);
+        awaitedScripts++;
+        try {
+          result = await compile(code, AsyncFunction)(api, out);
+        } finally {
+          awaitedScripts--;
+        }
+        const problem = editProblem(model.doc, past);
         if (problem) throw new Error(`That would break the scene: ${problem}.`);
       } catch (error) {
         if (model.inProgress) model.cancel();
@@ -479,7 +663,7 @@ async function runInPage(code: string, api: PageStudio, logs: string[]): Promise
           inScriptStep = false;
         }
         // As a shared scene would: a script that leaves the document broken is taken back whole.
-        const problem = documentProblem(model.doc);
+        const problem = editProblem(model.doc, past);
         if (problem) throw new Error(`That would break the scene: ${problem}.`);
       });
     }
@@ -583,12 +767,50 @@ const PAGE_TOOLS: ToolDef[] = [
     run: () => allRecipes(),
   },
   {
-    name: "bake",
+    name: "bake_material",
     description:
-      "Bakes objects with a recipe: `recipe` a recipe's id (bake_recipes) or one written out whole ({ id, name, channel, outputs: [{ kind: lightmap | complete | occlusion | material, … }] }). Objects without UVs on the recipe's channel are unwrapped together there first. Returns what each output made (image asset keys, a material's name) and how long it took. Look at the result with `look` on a view set to the bake's look (Baked, Baked Light Only, Occlusion, Complete), or `uv_report` for the UVs.",
-    inputSchema: { type: "object", properties: { nodes: { type: "array", items: { type: "string" } }, recipe: { type: ["string", "object"] } }, required: ["nodes"] },
+      "A material as the images a game wants, from one call: baseColor, roughness, metalness, emission, normal (tangent space, green up, the material's normal map and its bump together) and height (what its bump slot reads, 16 bits, 0 to 1; `height` in the answer gives its black and white in metres). Either `nodes`, objects laid out for it (studio.unwrap([nodes], { mode: \"lightmap\", channel: 2 }) in a call before; or `channel: 1`, their own UVs, where these don't overlap), which are given a new material of the images unless `apply` is false or only a normal or a height was asked for; or `material` with `tile`, a flat square `metres` a side with no object, to repeat: `repeats` in the answer says whether its edges meet, and `edges` how far apart they are. The square's lower left corner is the world's origin: \"wall\" (X across, Z up, facing -Y) or \"floor\" (X across, Y up), so a pattern made by place repeats when it does every `metres` along those. With `folder`, a name, the images are written to disk with a .json saying what each holds, into the tab's project's exports/<folder>/ (or the studio's scratch/exports without a project), and `files` gives their full paths: without it they are the scene's assets, by key. `notes` says what an image can't hold, and which elements the material hasn't got: read it. It answers when it is done or after `waitSeconds` (15), whichever comes first: `done` false then, and `wait: true` waits again and gives the result.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        nodes: { type: "array", items: { type: "string" }, description: "Objects, by name or id." },
+        material: { type: "string", description: "A material by name or id, with tile." },
+        tile: { type: "object", properties: { metres: { type: "number" }, shape: { enum: ["wall", "floor"] }, uvs: { type: "number", description: "What the UVs count to across it (1), for a pattern made in them." } }, required: ["metres"] },
+        elements: { type: "array", items: { enum: [...BAKE_ELEMENTS] }, description: "baseColor, roughness and metalness when left out; a tile's normal and height too." },
+        size: { type: "number", description: "Each image's side in texels (1024), up to 4096 for a tile, a normal or a height." },
+        channel: { type: "number", description: "The map channel the objects' page is on (2)." },
+        bits: { enum: [8, 16], description: "The normal map's (8): 16 where slopes are slow." },
+        range: { type: "array", items: { type: "number" }, description: "The heights drawn black and white, in metres: [-0.2, 0.2]. Found from the surface when left out." },
+        apply: { type: "boolean" },
+        name: { type: "string", description: "The new material's name, and the files'." },
+        folder: { type: "string", description: "A folder's name (letters, digits, - _ .)." },
+        waitSeconds: { type: "number" },
+        wait: { type: "boolean", description: "Wait again for the bake this tool started." },
+      },
+    },
     writes: true,
-    run: (_s, a) => pageStudio().bake((a.nodes as string[]) ?? [], (a.recipe as string | BakeRecipe | undefined) ?? "lightmap"),
+    run: async (_s, { waitSeconds, wait, nodes, material, ...options }) => {
+      if (wait && !mapsJob) throw new Error("bake_material has nothing under way to wait for: call it without wait to bake.");
+      if (!wait) {
+        if (mapsJob && !mapsJob.settled) throw new Error("A material is being baked now: bake_material with wait: true waits for it.");
+        if (!options.tile === !Array.isArray(nodes)) throw new Error("Give nodes, or a material with a tile.");
+        const job: MapsJob = { started: performance.now(), settled: false, result: Promise.resolve({ value: {} }) };
+        mapsJob = job;
+        job.result = bakeMaps(pageStudio(), (options.tile ? String(material ?? "") : nodes) as string[], options as BakedMapsOptions, () => {
+          if (agent.value.stopped) throw new Error("The user pressed Stop in 3js Studio to take over: the objects keep the material they had. Wait until they press Resume.");
+        })
+          .then((made) => ({ value: made }))
+          .catch((error: unknown) => ({ error }))
+          .finally(() => (job.settled = true));
+      }
+      const job = mapsJob!;
+      const made = await Promise.race([job.result, new Promise<null>((r) => setTimeout(() => r(null), 1000 * (typeof waitSeconds === "number" ? waitSeconds : 15)))]);
+      const seconds = Number(((performance.now() - job.started) / 1000).toFixed(1));
+      if (!made) return { done: false, seconds, next: "bake_material with wait: true waits again." };
+      if (mapsJob === job) mapsJob = null;
+      if ("error" in made) throw made.error;
+      return { done: true, seconds, ...made.value };
+    },
   },
   {
     name: "get_selection",
@@ -641,14 +863,20 @@ const PAGE_TOOLS: ToolDef[] = [
   },
   {
     name: "graph_operators",
-    description: "The operators a graph object's nodes can name (`type@version`), each with its inputs, settings and defaults, and what Houdini and Blender call it.",
-    inputSchema: { type: "object", properties: {} },
+    description: "The operators a graph object's nodes can name (`type@version`), each with its inputs, settings and defaults, and what Houdini and Blender call it. `op` gives one alone, with what it does in full.",
+    inputSchema: { type: "object", properties: { op: { type: "string", description: "One operator, by its type (volumeFromObjects)." } } },
     writes: false,
-    run: async () => (await import("@3js-studio/cook")).graphOperators.map((o) => ({ op: `${o.type}@${o.version}`, label: o.label, inputs: o.many ? "any number" : o.inputs, params: o.params.map((s) => ({ name: s.name, kind: s.kind, default: s.default, ...(s.length ? { length: true } : {}) })), houdini: o.houdini, blender: o.blender })),
+    run: async (_s, a) => {
+      const { graphOperators } = await import("@3js-studio/cook");
+      const asked = typeof a.op === "string" ? a.op.split("@")[0] : null;
+      const found = asked === null ? graphOperators : graphOperators.filter((o) => o.type === asked);
+      if (!found.length) throw new Error(`No operator is called ${asked}: graph_operators without "op" lists them all.`);
+      return found.map((o) => ({ op: `${o.type}@${o.version}`, label: o.label, ...(asked === null ? {} : { summary: o.summary }), inputs: o.many ? "any number" : o.inputs, params: o.params.map((s) => ({ name: s.name, kind: s.kind, default: s.default, ...(s.choices ? { choices: s.choices } : {}), ...(s.length ? { length: true } : {}), ...(s.shape ? { shape: s.shape } : {}) })), houdini: o.houdini, blender: o.blender }));
+    },
   },
   {
     name: "run_action",
-    description: "Runs any action of the studio's menus and keys by its id, such as render.production, edit.undo or modifiers (all of them: list_actions). file.new keeps the scene's notes (the person's review of what you rebuild), as a script's clear() does.",
+    description: "Runs any action of the studio's menus and keys by its id, such as render.production, edit.undo or modifiers (all of them: list_actions). file.new is refused while the open scene can't be kept (take it with save_scene_file, then it goes ahead), and keeps the scene's notes (the person's review of what you rebuild), as a script's clear() does.",
     inputSchema: { type: "object", properties: { action: { type: "string" } }, required: ["action"] },
     writes: true,
     run: (_s, a) => pageStudio().action(String(a.action)),
@@ -727,7 +955,7 @@ const PAGE_TOOLS: ToolDef[] = [
         let triangles = 0;
         group.traverse((o) => {
           const g = (o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined;
-          if (!(o as THREE.Mesh).isMesh || !g) return;
+          if (!(o as THREE.Mesh).isMesh || !g || isCopyWire(o)) return;
           const count = g.index ? g.index.count / 3 : (g.getAttribute("position")?.count ?? 0) / 3;
           triangles += count * ((o as THREE.InstancedMesh).isInstancedMesh ? (o as THREE.InstancedMesh).count : 1);
         });
@@ -759,7 +987,7 @@ const PAGE_TOOLS: ToolDef[] = [
         const parts: { kind: string; count: number; min: number[]; max: number[] }[] = [];
         group.traverse((o) => {
           const mesh = o as THREE.Mesh;
-          if (!mesh.isMesh || !mesh.visible || !mesh.geometry?.getAttribute("position")?.count) return;
+          if (!mesh.isMesh || !mesh.visible || isCopyWire(mesh) || !mesh.geometry?.getAttribute("position")?.count) return;
           const box = new THREE.Box3().setFromObject(mesh, true);
           const instanced = (mesh as unknown as THREE.InstancedMesh).isInstancedMesh ? (mesh as unknown as THREE.InstancedMesh).count : 0;
           const round = (v: THREE.Vector3) => v.toArray().map((c) => Math.round(c * 10000) / 10000);
@@ -850,18 +1078,19 @@ const PAGE_TOOLS: ToolDef[] = [
   {
     name: "recent_scenes",
     description:
-      "The scenes this browser keeps that no tab has open now, newest first: a tab that crashed or was closed, or a page opened afresh where one was before (its scene is kept, not lost). Each with its id, name (and `asset`, the host and file, when it held a host's asset: two hosts' \"v2\" read alike by name; `olderThanFile` when that asset's file was saved after it, so the file holds later work: open_host_asset rather than recover it), when it was last saved, how many objects and a few of their names, and whether a file holds it. `recover_scene` opens one in this tab. File > Recover Scene does the same for a person.",
+      "The scenes this browser keeps that no tab has open now, newest first: a tab that crashed or was closed, or a page opened afresh where one was before (its scene is kept, not lost). Each with its id, name (and `asset`, the host and file, when it held a host's asset: two hosts' \"v2\" read alike by name; `olderThanFile` when that asset's file was saved after it, so the file holds later work: open_host_asset rather than recover it), when it was last saved, how many objects and a few of their names (`holds` says what is in one with no objects yet), and whether a file holds it. `recover_scene` opens one in this tab. File > Recover Scene does the same for a person. When the project's folder didn't answer, a last entry with only `notListed` says so: call again to look again.",
     inputSchema: { type: "object", properties: {} },
     writes: false,
     run: async () => {
       const files = await import("./files.ts");
-      const sessions = (await files.listSessions()).filter((s) => !s.live && s.objects > 0).sort((a, b) => b.savedAt - a.savedAt);
+      const kept = await files.listKept();
+      const sessions = kept.sessions.filter((s) => !s.live && holds(s)).sort((a, b) => b.savedAt - a.savedAt);
       // An autosave of a host's asset older than the asset's file: the file holds later work, and recovering this goes back.
       const fileTimes = new Map<string, number>();
       for (const asset of new Set(sessions.slice(0, 12).flatMap((s) => (s.asset ? [s.asset] : [])))) {
         const [host, file] = asset.split(": ");
         try {
-          const response = await fetch(`/@hosts/${encodeURIComponent(host!)}/assets/${file!.split("/").map(encodeURIComponent).join("/")}`, { method: "HEAD" });
+          const response = await fetch(`/@hosts/${encodeURIComponent(host!)}/assets/${pathInside(file!)}`, { method: "HEAD" });
           const modified = response.ok ? Date.parse(response.headers.get("Last-Modified") ?? "") : NaN;
           if (Number.isFinite(modified)) fileTimes.set(asset, modified);
         } catch {
@@ -870,7 +1099,8 @@ const PAGE_TOOLS: ToolDef[] = [
       }
       // Last-Modified is to the second.
       const olderThanFile = (s: { asset?: string; savedAt: number }) => !!s.asset && (fileTimes.get(s.asset) ?? 0) > s.savedAt + 1000;
-      return sessions.slice(0, 12).map((s) => ({ id: s.id, name: s.name, ...(s.asset && { asset: s.asset }), ...(olderThanFile(s) && { olderThanFile: true }), savedAt: new Date(s.savedAt).toISOString(), objects: s.objects, sample: s.sample, unsaved: s.unsaved }));
+      const scenes = sessions.slice(0, 12).map((s) => ({ id: s.id, name: s.name, ...(s.asset && { asset: s.asset }), ...(olderThanFile(s) && { olderThanFile: true }), savedAt: new Date(s.savedAt).toISOString(), objects: s.objects, ...(!s.objects && { holds: contents(s) }), sample: s.sample, unsaved: s.unsaved }));
+      return kept.folderSilent ? [...scenes, { notListed: files.FOLDER_SILENT }] : scenes;
     },
   },
   {
@@ -883,36 +1113,49 @@ const PAGE_TOOLS: ToolDef[] = [
       const files = await import("./files.ts");
       const id = String(args.id ?? "");
       if (!(await files.listSessions()).some((s) => s.id === id)) throw new Error(`No kept scene ${id}: recent_scenes lists them.`);
-      await files.recoverSession(id);
+      if (!(await files.recoverSession(id))) throw new Error(problem.value);
       return { recovered: id, objects: Object.keys((await import("./studio.ts")).model.doc.nodes).length };
     },
   },
   {
     name: "save_scene_file",
     description:
-      "The scene as a .3js file (File > Save's own bytes), returned as base64 for the caller to write to disk: the page can't open a save dialog for an agent. Save the user's scene this way before open_scene_file replaces it. What a file doesn't hold doesn't come back when it is opened again: the undo history, the file on disk it was being saved to (Save asks for one again), and a host's asset it was open as (it comes back as a plain scene). `restoreHeld: true` says the scene shown is empty because the user's last scene couldn't be read back and is being kept: what was saved is that empty scene, not theirs.",
-    inputSchema: { type: "object", properties: {} },
+      "The scene as a .3js file (File > Save's own bytes), returned as base64 for the caller to write to disk: the page can't open a save dialog for an agent. Save the user's scene this way before open_scene_file replaces it: once you have it, a scene this browser can't keep may be replaced too, so write the file first. What a file doesn't hold doesn't come back when it is opened again: the undo history, the file on disk it was being saved to (Save asks for one again), and a host's asset it was open as (it comes back as a plain scene). `restoreHeld: true` says the scene shown is empty because the user's last scene couldn't be read back and is being kept: what was saved is that empty scene, not theirs." +
+      (INSTALLED ? " With `path`, a full path on this computer ending in .3js or .scene.json (text, for a scene that holds no meshes or images of its own), the scene is written there instead, and is that file's from then on: File > Save goes to it. A file that is there already is written over only where it is the one this scene was opened from or saved to, or with `replace: true`; ask the person before you replace another." : ""),
+    inputSchema: { type: "object", properties: INSTALLED ? { path: { type: "string", description: "Where to save it: a full path on this computer. Without it the file comes back as base64." }, replace: { type: "boolean", description: "Write over a file that is there and isn't this scene's own, or was changed since." } } : {} },
     writes: false,
-    run: async () => {
+    run: async (_s, a) => {
       const files = await import("./files.ts");
-      const bytes = await files.sceneFile();
-      return { name: `${files.baseName()}.3js`, bytes: bytes.length, ...(files.restoreHeld() && { restoreHeld: true }), base64: base64Of(bytes) };
+      if (INSTALLED && a?.disk) {
+        await files.saveForAgent(a.disk as DiskPlace, a.replace === true);
+        return { saved: (a.disk as DiskPlace).path, ...(files.fileNotice.value && { said: files.fileNotice.value }), ...(files.restoreHeld() && { restoreHeld: true }) };
+      }
+      const file = await files.sceneForAgent((bytes) => ({ bytes: bytes.length, base64: base64Of(bytes) }));
+      return { name: `${files.baseName()}.3js`, bytes: file.bytes, ...(files.restoreHeld() && { restoreHeld: true }), base64: file.base64 };
     },
   },
   {
     name: "open_scene_file",
     description:
-      "Opens a .3js or .max file given as base64 (File > Open), replacing the scene that is open, which is not asked about or kept: call save_scene_file first when it may matter. Refused while the user's last scene is being kept after it couldn't be read back (an Open lets autosave write over it), unless `overKept` is true.",
+      "Opens a .3js or .max file given as base64 (File > Open), replacing the scene that is open, without asking: its unsaved changes stay in File > Recover Scene (recent_scenes), and it isn't opened when they can't be kept (take them with save_scene_file, then it is)." +
+      (INSTALLED ? " Or give `path` alone, the file's full path on this computer (.3js, .scene.json, .max, .glb): the scenes it places and its images are then found from its folder and those above it, `notFound` lists those that weren't (the person locates them with File > Locate Files), and save_scene_file with the same path writes back to it." : ""),
     inputSchema: {
       type: "object",
-      properties: { name: { type: "string", description: "The file's name, with its extension." }, base64: { type: "string" }, overKept: { type: "boolean", description: "Open even while a scene that couldn't be read back is being kept: it is then lost." } },
-      required: ["name", "base64"],
+      properties: { ...(INSTALLED && { path: { type: "string", description: "The file's full path on this computer, in place of name and base64." } }), name: { type: "string", description: "The file's name, with its extension." }, base64: { type: "string" } },
+      ...(!INSTALLED && { required: ["name", "base64"] }),
     },
     writes: true,
     run: async (_s, a) => {
-      const { name, base64, overKept } = a as { name: string; base64: string; overKept?: boolean };
       const files = await import("./files.ts");
-      if (files.restoreHeld() && !overKept) throw new Error("The user's last scene couldn't be read back and is being kept; opening a file lets autosave write over it. Tell the user, or pass overKept.");
+      if (INSTALLED && a.disk) {
+        const scene = a.disk as DiskScene;
+        if (!(await files.openFromDisk(scene, { person: false }))) throw new Error(problem.value);
+        const { arrived, notFoundReport } = await import("./project/notFound.ts");
+        await arrived(12_000);
+        return { opened: scene.path, objects: Object.keys(model.doc.nodes).length, notFound: notFoundReport() };
+      }
+      const { name, base64 } = a as { name: string; base64: string };
+      if (!name || !base64) throw new Error(`Give ${INSTALLED ? "path, or " : ""}name and base64.`);
       const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
       await files.openFile(name, bytes);
       // openFile says what went wrong on the page and returns: the scene open is then still the one before.
@@ -923,23 +1166,28 @@ const PAGE_TOOLS: ToolDef[] = [
   {
     name: "merge_scene_file",
     description:
-      "Merges a .3js, .max, .glb or .mtlx file given as base64 into the open scene (File > Merge), keeping what is there, and returns the objects that came in (for a .mtlx, the material it made, on the selected objects). With `under`, a Point helper of that name is made and what came in is linked to it, then the helper is put at `pos` and `rotation`: the file's whole content placed as one thing, as an assembly is built from parts saved apart.",
+      "Merges a .3js, .max, .glb or .mtlx file given as base64 into the open scene (File > Merge), keeping what is there, and returns the objects that came in (for a .mtlx, the material it made, on the selected objects). With `under`, a Point helper of that name is made and what came in is linked to it, then the helper is put at `pos` and `rotation`: the file's whole content placed as one thing, as an assembly is built from parts saved apart." +
+      (INSTALLED ? " Or give `path`, the file's full path on this computer (a .scene.json too), in place of name and base64." : ""),
     inputSchema: {
       type: "object",
       properties: {
+        ...(INSTALLED && { path: { type: "string", description: "The file's full path on this computer, in place of name and base64." } }),
         name: { type: "string", description: "The file's name, with its extension." },
         base64: { type: "string" },
         under: { type: "string", description: "A name for the Point helper the merged objects are linked to." },
         pos: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3, description: "The helper's position [x, y, z], 3ds Max's axes: Z is up." },
         rotation: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3, description: "The helper's Euler angles in degrees [x, y, z]." },
       },
-      required: ["name", "base64"],
+      ...(!INSTALLED && { required: ["name", "base64"] }),
     },
     writes: true,
     run: async (studio, a) => {
-      const { name, base64, under, pos, rotation } = a as { name: string; base64: string; under?: string; pos?: [number, number, number]; rotation?: [number, number, number] };
+      const { base64, under, pos, rotation } = a as { base64: string; under?: string; pos?: [number, number, number]; rotation?: [number, number, number] };
       const files = await import("./files.ts");
-      const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+      const disk = INSTALLED ? (a.disk as DiskScene | undefined) : undefined;
+      const name = disk?.name ?? (a.name as string);
+      if (!disk && (!name || !base64)) throw new Error(`Give ${INSTALLED ? "path, or " : ""}name and base64.`);
+      const bytes = disk ? (await readScene(disk)).bytes : Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
       if (/\.mtlx$/i.test(name)) {
         const took = files.takeMaterialXFile(name, bytes);
         if (!took) throw new Error(problem.value);
@@ -1114,10 +1362,49 @@ const PAGE_TOOLS: ToolDef[] = [
   {
     name: "export_glb",
     description:
-      "The scene as a .glb (File > Export glTF: metres, Y up, stacks evaluated, hidden objects and shapes left out, UVs and images as glTF lays them, materials under their names), returned as base64 for the caller to write to disk. Images keep their own type (a JPEG stays one, others PNG); `images: \"jpeg\"` writes every image JPEG but see-through ones, `maxTextureSize` caps their longest side: for a web page.",
-    inputSchema: { type: "object", properties: { images: { enum: ["original", "jpeg"] }, maxTextureSize: { type: "number" }, nodes: { type: "array", items: { type: "string" }, description: "Only these objects (names or ids) and what is linked below them; hidden ones stay out either way." } } },
+      "The scene as a .glb (File > Export glTF: metres, Y up, stacks evaluated, hidden objects and shapes left out, UVs and images as glTF lays them, materials under their names). Maps a .glb can't hold (Code Maps, procedurals, MaterialX graphs, a Bitmap with Break Up Tiling) are drawn into images for the file alone, the scene untouched: each object gets its own page (on its own UVs where they will do, else unwrapped), a height or a normal map as a normal map. A page's size follows the object's: `texelsPerMetre` (1024, about a millimetre a texel; a hand-held thing with small print wants 2048 to 4096), up to `largestPage` (2048) a side. `pages` in the answer gives each page's size and objects; `notCarried` names each material that won't look as in the views, and why (a map that reads the view's direction or time, a slot glTF lacks): read it. `drawMaps: false` leaves those maps out, and names them. Images keep their own type (a JPEG stays one, others PNG); `images: \"jpeg\"` writes every image JPEG but see-through ones, a fifth of the size, and `maxTextureSize` caps their longest side: for a web page. With `folder`, a name, the file is written to disk, into the tab's project's exports/<folder>/ (or the studio's scratch/exports without a project), and `file` in the answer is its full path: take this for anything but a small scene. Without it the answer holds the file as `base64`. It answers when the file is made or after `waitSeconds` (15), whichever comes first: `done` false then, with how far it is; the page goes on answering meanwhile. `wait: true` waits again and gives the result; `stop: true` stops it.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        images: { enum: ["original", "jpeg"] },
+        maxTextureSize: { type: "number" },
+        nodes: { type: "array", items: { type: "string" }, description: "Only these objects (names or ids) and what is linked below them; hidden ones stay out either way." },
+        drawMaps: { type: "boolean", description: "Draw maps a .glb can't hold into images (true)." },
+        texelsPerMetre: { type: "number" },
+        largestPage: { type: "number", description: "The longest side of a drawn page, 16 to 4096 (2048)." },
+        folder: { type: "string", description: "A folder's name (letters, digits, - _ .), made in the tab's project's exports/ (the studio's scratch/exports when the tab has no project)." },
+        waitSeconds: { type: "number", description: "How long to wait for the file (15); the connection waits as long." },
+        wait: { type: "boolean", description: "Wait again for the export this tool started." },
+        stop: { type: "boolean", description: "Stop the export this tool started, and forget its result." },
+      },
+    },
     writes: false,
     run: async (_studio, args) => {
+      const waited = async (job: GlbJob) => {
+        const seconds = typeof args.waitSeconds === "number" ? args.waitSeconds : 15;
+        const made = await Promise.race([job.result, new Promise<null>((r) => setTimeout(() => r(null), 1000 * seconds))]);
+        if (!made) {
+          const { done = 0, of = 0, doing = "" } = glbExporting.value ?? {};
+          return { done: false, pagesDrawn: Math.floor(done), of, doing, seconds: Math.round((performance.now() - job.started) / 1000), next: "export_glb with wait: true waits again; with stop: true stops it." };
+        }
+        if (glbJob === job) glbJob = null;
+        if ("error" in made) throw made.error;
+        return { done: true, ...made.value };
+      };
+      if (args.stop) {
+        if (!glbJob) throw new Error("export_glb has nothing under way to stop.");
+        if (!glbJob.settled) {
+          // The agent's own: once its file is made and going to disk, the person may have started one.
+          if (glbExporting.value?.by === "agent") glbExporting.value.stop();
+          await glbJob.result;
+        }
+        glbJob = null;
+        return { stopped: true };
+      }
+      if (args.wait) {
+        if (!glbJob) throw new Error("export_glb has nothing under way to wait for: call it without wait to export.");
+        return waited(glbJob);
+      }
       const files = await import("./files.ts");
       const images = args.images === "jpeg" ? "jpeg" : "original";
       const max = Number(args.maxTextureSize);
@@ -1126,14 +1413,30 @@ const PAGE_TOOLS: ToolDef[] = [
         if (!found) throw new Error(`There is no object ${r}.`);
         return found.id;
       }) : undefined;
-      const { bytes, leftOut } = await files.glbFile({ images, ...(max > 0 && { maxTextureSize: Math.round(max) }), ...(nodes && { nodes }) });
-      return { name: `${files.baseName()}.glb`, bytes: bytes.length, animatedTracksLeftOut: leftOut, base64: base64Of(bytes) };
+      const [density, largest] = [Number(args.texelsPerMetre), Number(args.largestPage)];
+      const write = typeof args.folder === "string" && args.folder ? await exportsWriter(args.folder) : null;
+      const name = `${files.baseName()}.glb`;
+      // Asked last, with nothing waited for between here and the start: two calls at once would both go ahead.
+      if (glbJob && !glbJob.settled) throw new Error("A .glb is being exported now: export_glb with wait: true waits for it, with stop: true stops it.");
+      if (glbExporting.value) throw new Error("The person is exporting a .glb in this tab: ask again once it is done.");
+      const job: GlbJob = { started: performance.now(), settled: false, result: Promise.resolve({ value: {} }) };
+      glbJob = job;
+      job.result = makeGlb({ images, ...(max > 0 && { maxTextureSize: Math.round(max) }), ...(nodes && { nodes }), drawMaps: args.drawMaps !== false, ...(density > 0 && { texelsPerMetre: density }), ...(largest > 0 && { largestPage: Math.round(largest) }) }, "agent")
+        .then(async ({ bytes, leftOut, pages, notCarried }) => {
+          const told = { name, bytes: bytes.length, animatedTracksLeftOut: leftOut, notCarried, pages };
+          // On disk under a name any folder takes; the answer keeps the scene's.
+          if (write) return { value: { file: `${await write(`${name.slice(0, -4).replace(/[^\w.-]+/g, "-").replace(/^[-.]+/, "") || "scene"}.glb`, bytes)}`, ...told } };
+          return { value: { ...told, base64: base64Of(bytes) } };
+        })
+        .catch((error: unknown) => ({ error }))
+        .finally(() => (job.settled = true));
+      return waited(job);
     },
   },
   {
     name: "export_vrscene",
     description:
-      "The production render as boa-ray takes it (Render Setup's camera and size): the .vrscene and the files it names (bitmaps, the sky's .hdr, MaterialX documents), for rendering the same scene in boa-ray or V-Ray outside the page. With `folder`, a name, they are written to disk, into the tab's project's exports/<folder>/ (or the studio's scratch/exports without a project), and the answer gives the folder's and the scene's full paths: take this for anything but a small scene. Files the scene links (a Fog Volume's .vdb) are named in it by their full paths. `from` and `to` (and `every`) export a range of frames as one scene, which a renderer loads once: what stays the same is written once, what changes is keyed by frame, and a mesh that deforms goes as a .vrmesh for each version of it; it needs a folder. Where an object's frames are in files already (a simulation), `proxies` names them, { \"Water\": \"water.####.vrmesh\" }, # standing for the frame's digits, and its own mesh is left out. Nothing is read before the whole scene has arrived in the tab (a scene just opened lands over some seconds): a single frame waits up to 15 s, then refuses saying what is still on its way; a range waits as its job, saying `waitingFor`. A range answers when it is written or after `waitSeconds` (15), whichever comes first: `done` false then, with how far it is, and the same call with the folder alone waits again and gives the result; the page goes on answering meanwhile. `remove` deletes a folder this made, and stops its export. Without a folder the answer holds it all: the text, and each file as base64. `nodes` says which object each Node is; `bakeChannel` (2) also writes that map channel's UVs, for baking there.",
+      "The production render as boa-ray takes it (Render Setup's camera and size): the .vrscene and the files it names (bitmaps, the sky's .hdr, MaterialX documents, Code Maps' functions as boa-ray's own plugin), for rendering the same scene in boa-ray or V-Ray outside the page. With `folder`, a name, they are written to disk, into the tab's project's exports/<folder>/ (or the studio's scratch/exports without a project), and the answer gives the folder's and the scene's full paths: take this for anything but a small scene. Files the scene links (a Fog Volume's .vdb) are named in it by their full paths. `from` and `to` (and `every`) export a range of frames as one scene, which a renderer loads once: what stays the same is written once, what changes is keyed by frame, and a mesh that deforms goes as a .vrmesh for each version of it; it needs a folder. Where an object's frames are in files already (a simulation), `proxies` names them, { \"Water\": \"water.####.vrmesh\" }, # standing for the frame's digits, and its own mesh is left out. Nothing is read before the whole scene has arrived in the tab (a scene just opened lands over some seconds): a single frame waits up to 15 s, then refuses saying what is still on its way; a range waits as its job, saying `waitingFor`. A range answers when it is written or after `waitSeconds` (15), whichever comes first: `done` false then, with how far it is, and the same call with the folder alone waits again and gives the result; the page goes on answering meanwhile. `remove` deletes a folder this made, and stops its export. `without` in the answer names maps left out beside a Code Map, whose slots go at their own values, and `repeating` the Bitmaps whose Break Up Tiling couldn't go along. Without a folder the answer holds it all: the text, and each file as base64. `nodes` says which object each Node is; `bakeChannel` (2) also writes that map channel's UVs, for baking there.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1143,7 +1446,8 @@ const PAGE_TOOLS: ToolDef[] = [
         every: { type: "number", description: "Every how many frames (1)." },
         proxies: { type: "object", additionalProperties: { type: "string" } },
         bakeChannel: { type: "number" },
-        waitSeconds: { type: "number", description: "How long to wait for a range (15); the connection waits as long." },
+        forVRay: { type: "boolean", description: "For V-Ray itself, which has no Code Map: each slot one is wired to goes at its own value, and `plain` in the answer names those materials. Bake them to images first (bake_material) where they matter. A Bitmap with Break Up Tiling repeats there, named in `repeating`." },
+        waitSeconds: { type: "number", description: "How long to wait for a range, or for one frame's maps to be compiled (15); the connection waits as long." },
         remove: { type: "boolean", description: "Delete this folder, once its files have been used." },
       },
     },
@@ -1153,7 +1457,7 @@ const PAGE_TOOLS: ToolDef[] = [
       const folder = typeof args.folder === "string" ? args.folder : "";
       // The tab's project, once a reload has read it back: its exports/ takes the folder.
       const { projectReady, tabProject } = await import("./project/state.ts");
-      const { removeProjectExport, writeProjectFile } = await import("./project/resolver.ts");
+      const { removeProjectExport } = await import("./project/resolver.ts");
       await projectReady;
       const project = tabProject.value;
       const ranged = typeof args.from === "number" || typeof args.to === "number";
@@ -1185,35 +1489,37 @@ const PAGE_TOOLS: ToolDef[] = [
       if (ranged && !folder) throw new Error("A range of frames needs a folder: its name, such as \"shot-1\".");
       if (args.proxies && !ranged) throw new Error("proxies go with a range of frames: say from and to.");
       let where = "";
+      const writeTo = await exportsWriter(folder);
       const write = async (name: string, bytes: Uint8Array) => {
-        if (project) {
-          if (!/^[A-Za-z0-9_][\w.-]{0,120}$/.test(folder) || !/^[A-Za-z0-9_][\w.-]{0,120}$/.test(name)) throw new Error(`Couldn't write ${name} in "${folder}": a folder's name has letters, digits, - _ and . only.`);
-          const file = await writeProjectFile(`exports/${folder}/${name}`, bytes);
-          where = file.slice(0, file.lastIndexOf("/"));
-          return;
-        }
-        const answer = await fetch(`/@exports/${encodeURIComponent(folder)}/${encodeURIComponent(name)}`, { method: "PUT", body: bytes.slice().buffer });
-        if (!answer.ok || !answer.headers.get("content-type")?.startsWith("text/plain")) throw new Error(import.meta.env.DEV ? `Couldn't write ${name} in "${folder}" (${answer.status}): a folder's name has letters, digits, - _ and . only.` : "Writing to disk needs the studio run from its repository: leave folder out.");
-        where = await answer.text();
+        const file = await writeTo(name, bytes);
+        where = file.slice(0, file.lastIndexOf("/"));
       };
       if (ranged) {
         const { writeRange } = await import("./render/vrsceneRange.ts");
         const from = Number(args.from ?? args.to);
         const job: RangeExport = { frames: 0, of: 0, waitingFor: [], started: performance.now(), settled: false, stop: new AbortController(), result: Promise.resolve({ value: {} }) };
         rangeExports.set(folder, job);
-        job.result = writeRange({ signal: job.stop.signal, progress: (frames, of) => Object.assign(job, { frames, of }), waiting: (what) => (job.waitingFor = what), from, to: Number(args.to ?? from), ...(typeof args.every === "number" && { every: args.every }), ...(args.proxies ? { proxies: args.proxies as Record<string, string> } : {}), bakeChannel, write })
+        job.result = writeRange({ signal: job.stop.signal, progress: (frames, of) => Object.assign(job, { frames, of }), waiting: (what) => (job.waitingFor = what), from, to: Number(args.to ?? from), ...(typeof args.every === "number" && { every: args.every }), ...(args.proxies ? { proxies: args.proxies as Record<string, string> } : {}), bakeChannel, forVRay: args.forVRay === true, write })
           .then((made) => ({ value: { folder: where, scene: `${where}/scene.vrscene`, ...made } }), (error: unknown) => ({ error }))
           .finally(() => (job.settled = true));
         return waited(job);
       }
       const { vrsceneForRender } = await import("./render/render.ts");
-      const { wholeScene } = await import("./settled.ts");
-      await wholeScene(15_000, "nothing was exported");
-      const { text, files, nodes } = await vrsceneForRender(bakeChannel);
-      if (!folder) return { text, nodes, files: files.map((f) => ({ name: f.name, base64: base64Of(f.bytes) })) };
+      const { materialsSettled, wholeScene } = await import("./settled.ts");
+      const until = performance.now() + 1000 * (typeof args.waitSeconds === "number" ? args.waitSeconds : 15);
+      await wholeScene(until - performance.now(), "nothing was exported");
+      // A Code Map the compiler hasn't read yet is written plain grey, which would spoil every render made from an export right after a build.
+      const { compiling, images } = await materialsSettled(until - performance.now());
+      if (compiling || images)
+        throw new Error(
+          `Nothing was exported: ${[compiling && `${compiling} of the scene's maps and materials are still being compiled`, images && `${images} of its images are still loading`].filter(Boolean).join(", and ")}, and would be written plain grey. Ask again in a moment, or say waitSeconds.`,
+        );
+      const { text, files, nodes, plain, without, repeating } = await vrsceneForRender(bakeChannel, args.forVRay === true);
+      const left = { ...(plain?.length && { plain }), ...(without?.length && { without }), ...(repeating?.length && { repeating }) };
+      if (!folder) return { text, nodes, ...left, files: files.map((f) => ({ name: f.name, base64: base64Of(f.bytes) })) };
       for (const f of files) await write(f.name, f.bytes);
       await write("scene.vrscene", new TextEncoder().encode(text));
-      return { folder: where, scene: `${where}/scene.vrscene`, nodes, files: files.map((f) => f.name) };
+      return { folder: where, scene: `${where}/scene.vrscene`, nodes, ...left, files: files.map((f) => f.name) };
     },
   },
   {
@@ -1223,7 +1529,7 @@ const PAGE_TOOLS: ToolDef[] = [
     inputSchema: { type: "object", properties: {} },
     writes: false,
     run: async () => {
-      await (await import("./files.ts")).flushAutosave();
+      await (await import("./files.ts")).keepForReload();
       setTimeout(() => location.reload(), 200);
       return { reloading: true };
     },
@@ -1241,7 +1547,39 @@ interface RangeExport {
   stop: AbortController;
   result: Promise<{ value: object } | { error: unknown }>;
 }
-const rangeExports = new Map<string, RangeExport>();
+export const rangeExports = new Map<string, RangeExport>();
+
+/** The .glb export_glb is making, or made and not given yet. */
+interface GlbJob {
+  started: number;
+  settled: boolean;
+  result: Promise<{ value: object } | { error: unknown }>;
+}
+let glbJob: GlbJob | null = null;
+
+/** The bake bake_material is making, or made and not given yet. */
+type MapsJob = GlbJob;
+let mapsJob: MapsJob | null = null;
+
+/** Writes files to disk in a folder of exports, the tab's project's or without one the studio's scratch/exports; each gives its full path. */
+async function exportsWriter(folder: string): Promise<(name: string, bytes: Uint8Array) => Promise<string>> {
+  const { projectReady, tabProject } = await import("./project/state.ts");
+  const { writeProjectFile } = await import("./project/resolver.ts");
+  await projectReady;
+  const project = tabProject.value;
+  const plain = /^[A-Za-z0-9_][\w.-]{0,120}$/;
+  // Before anything is made for it.
+  if (folder && !plain.test(folder)) throw new Error(`"${folder}" can't be a folder here: its name has letters, digits, - _ and . only.`);
+  return async (name, bytes) => {
+    if (project) {
+      if (!plain.test(folder) || !plain.test(name)) throw new Error(`Couldn't write ${name} in "${folder}": a folder's name has letters, digits, - _ and . only.`);
+      return writeProjectFile(`exports/${folder}/${name}`, bytes);
+    }
+    const answer = await fetch(`/@exports/${encodeURIComponent(folder)}/${encodeURIComponent(name)}`, { method: "PUT", body: bytes.slice().buffer });
+    if (!answer.ok || !answer.headers.get("content-type")?.startsWith("text/plain")) throw new Error(import.meta.env.DEV ? `Couldn't write ${name} in "${folder}" (${answer.status}): a folder's name has letters, digits, - _ and . only.` : INSTALLED ? "Files are written in a project's folder, and this tab has no project open (File > New Project or Open Project, the person's to do): leave folder out." : "Writing to disk needs the studio run from its repository: leave folder out.");
+    return `${await answer.text()}/${name}`;
+  };
+}
 
 function base64Of(bytes: Uint8Array): string {
   let text = "";
@@ -1254,20 +1592,17 @@ function viewsImage(view?: unknown): string | null {
   const v = viewports.value;
   const canvas = v?.renderer.domElement;
   if (!v || !canvas) return null;
-  // One view alone, at the whole canvas (Max's Maximize Viewport, put back after): by its kind or its number.
+  // One view alone, at the whole canvas, by its kind or its number, else all four, whichever way the person has them (put back after).
   const index = typeof view === "number" ? view : typeof view === "string" ? (view === "active" ? v.active : v.views.findIndex((w) => w.kind === view)) : -1;
-  if (index < 0 || !v.views[index]) {
-    v.render();
-    return canvas.toDataURL("image/png");
-  }
+  const alone = !!v.views[index];
   const was = { active: v.active, maximized: v.maximized };
-  v.activate(index);
-  if (!v.maximized) v.toggleMaximize();
+  if (alone) v.activate(index);
+  if (v.maximized !== alone) v.toggleMaximize();
   try {
     v.render();
     return canvas.toDataURL("image/png");
   } finally {
-    if (!was.maximized) v.toggleMaximize();
+    if (v.maximized !== was.maximized) v.toggleMaximize();
     v.activate(was.active);
     v.render();
   }
@@ -1282,8 +1617,140 @@ interface OfferedTool {
   execute: (args: Record<string, unknown>) => Promise<{ content: unknown[]; isError?: boolean }>;
 }
 
-/** Every page tool, ready to offer: the scripting tools, the page's own, and a picture of the views. */
-function offeredTools(): OfferedTool[] {
+/** How a Code Map's own inputs are named, set and read, for an agent. */
+const CODE_INPUTS = `The settings after \`code\` are its function's own inputs, here the four of the one a new map has. Name yours in the function, paint: vec3f (a colour, or three numbers as they are: "0.5, 0, -1") or wear: f32, ${MOST_OWN_INPUTS} at most, and each is a setting and a map slot of the map: studio.setMap(name, { wear: 0.7 }, { paint: otherMap }). Its range is said beside it: { inputs: { wear: { label: "Wear", default: 0.5, min: 0, max: 1 } } }. studio.maps() gives each map's \`inputs\` with type, range and value. To wear one function with other values, make another map with the same code. ${MOST_WIRED_INPUTS} may be wired at once.`;
+
+/** The code maps' function library as an agent chooses from it: each by group, its call and one line on what it gives. */
+const codeLibraryList = () => ({
+  use: "Call any of these by name in a code map's function; only what it calls goes in the shader. w is how wide a pixel is in the units of the point given: px times what p was scaled by (0 for full detail). script_reference \"code:<name>\" gives one's source.",
+  ...Object.fromEntries([...new Set(LIBRARY.map((f) => f.group))].map((group) => [group, LIBRARY.filter((f) => f.group === group && !f.inner).map((f) => `${f.name}${f.signature}: ${f.about}`)])),
+});
+
+const BAKE_TOOL =
+  "Bakes objects with a recipe: `recipe` a recipe's id (bake_recipes) or one written out whole ({ id, name, channel, outputs: [{ kind: lightmap | complete | occlusion | material, … }] }). Objects without UVs on the recipe's channel are unwrapped together there first. Returns what each output made (image asset keys, a material's name) and how long it took. Look at the result with `look` and its `bake` (baked, bakedLight, occlusion, complete), or `uv_report` for the UVs.";
+const BAKE_THERE =
+  " Where the person renders in their local program, path traced light (the recipe \"lightmap-traced\", or a lightmap output with engine \"traced\") is baked there, in the one line with the renders: the answer has its name (`job`) once the scene is handed over and `waitSeconds` (15) is over, and you may change the scene from then on. `job` with waitSeconds waits for it again, as often as you like; `stop` stops it. When it is `over` and `complete`, `light` says where the light is: \"on the objects\" by itself where the scene is still as it was handed over, else `waits` says what is otherwise since, and `put`: true puts it on those it still fits. The answer gives the passes, the noise reached as a share of the light, and `warnings`: what the baker left out. `image` gives the lightmap itself, at most `size` (900) texels a side, to look for seams, leaks and blotches. `here`: true bakes in this tab instead.";
+
+/** `bake`: a recipe run on objects, and what became of the light the local program bakes. `own` as in frameWindow. */
+async function bakeTool(args: Record<string, unknown>, own: boolean) {
+  const text = (value: unknown) => ({ type: "text" as const, text: JSON.stringify(value) });
+  const nodes = args.nodes as string[] | undefined;
+  let made: Awaited<ReturnType<PageStudio["bake"]>> | null = null;
+  const asked = performance.now();
+  if (nodes?.length) made = await pageStudio().bake(nodes, (args.recipe as string | BakeRecipe | undefined) ?? "lightmap", { here: !own || !!args.here });
+  const job = nodes?.length ? made!.made.find((m) => m.job)?.job : own && typeof args.job === "string" ? args.job : undefined;
+  if (!job) {
+    if (made) return { content: [text(made)] };
+    throw new Error(`Say which objects to bake (nodes)${own && programOffered ? ", or which bake is meant (job)" : ""}.`);
+  }
+  const renders = await import("./program/agentRenders.ts");
+  const bakes = await import("./program/bakes.ts");
+  if (args.stop) await renders.stopOf(job);
+  const seconds = typeof args.waitSeconds === "number" ? args.waitSeconds : made ? 15 : 0;
+  const until = asked + 1000 * seconds;
+  const state = await renders.waited(job, (until - performance.now()) / 1000);
+  if (state.status === "gone") throw new Error(state.problem);
+  let light: string | { waits: string } | undefined;
+  if (state.complete) {
+    if (args.put) await bakes.putOn(job);
+    light = await bakes.lightOfJob(job, Math.max(until, performance.now() + 5000));
+  }
+  const shot = args.image ? await renders.pictureFor(job) : null;
+  const longest = Math.min(4096, Math.max(64, typeof args.size === "number" ? args.size : 900));
+  return {
+    content: [
+      text({ ...made, ...state, ...(light && { light }), ...(!!args.image && !shot && { warning: "There is no picture of it yet: ask again with its job and waitSeconds." }) }),
+      ...(shot ? [{ type: "image" as const, mimeType: "image/png", data: base64Of(await noLonger(shot.png, longest)) }] : []),
+    ],
+  };
+}
+
+/** `frame_window`: the frame window's corrections and renders. `own`: for the person's own agent, whose renders may go to their local program. */
+async function frameWindow(args: Record<string, unknown>, own: boolean) {
+  const text = (value: unknown) => ({ content: [{ type: "text", text: JSON.stringify(value) }] });
+  const r = await import("./render/render.ts");
+  const { display, look, setLook } = await import("./render/grade.ts");
+  const { LOOK_LAYERS } = await import("@3js-studio/scene");
+  const { denoiseQuality } = await import("./render/denoise.ts");
+  const patch = args.corrections as Record<string, Record<string, unknown>> | undefined;
+  if (patch && typeof patch === "object") {
+    for (const [k, v] of Object.entries(patch)) {
+      if (!v || typeof v !== "object") continue;
+      if (k === "display") display.value = { ...display.value, ...(v as object) };
+      else if ((LOOK_LAYERS as readonly string[]).includes(k)) setLook(k as (typeof LOOK_LAYERS)[number], v);
+    }
+  }
+  if (typeof args.renderer === "string") {
+    const { pickChoice } = await import("./render/renderers.ts");
+    r.productionRenderer.value = pickChoice(args.renderer);
+  }
+  if (args.denoise === "off" || args.denoise === "fast" || args.denoise === "high") denoiseQuality.value = args.denoise;
+  const picture = async (state: object, png: Uint8Array | null, longest = Infinity) => {
+    if (!png) return text(state);
+    if (own && typeof args.size === "number") longest = Math.min(4096, Math.max(64, args.size));
+    const small = longest < Infinity ? await noLonger(png, longest) : png;
+    return { content: [{ type: "text", text: JSON.stringify(state) }, { type: "image", mimeType: "image/png", data: base64Of(small) }] };
+  };
+  const finish = () => ({ corrections: { ...look.value, display: display.value }, denoise: denoiseQuality.value });
+  const waitSeconds = typeof args.waitSeconds === "number" ? args.waitSeconds : 120;
+  const renders = own ? await import("./program/agentRenders.ts") : null;
+  let job: string | null = null;
+  if (renders) {
+    if (args.jobs) return text({ line: await renders.lineNow(), jobs: await renders.rendersOf() });
+    const write = typeof args.folder === "string" ? await exportsWriter(args.folder) : null;
+    if (args.render) {
+      const frames = args.from === undefined && args.to === undefined ? [] : renders.framesOf(args.from ?? args.to, args.to ?? args.from, args.every ?? 1);
+      if (frames.length && !write && (args.here || !renders.agentsRenderThere())) throw new Error(`This tab renders the animation itself${programOffered ? ", as the person's local program isn't there or isn't the renderer," : ""} and keeps no frames: give a folder for them.`);
+      job = renders.begin({ frames, write, here: !!args.here });
+    } else job = typeof args.job === "string" ? args.job : await renders.lastThere();
+    if (job && renders.isThere(job)) {
+      if (args.debug) throw new Error("The local program renders with boa-ray, which has no debug view: render with three-gpu-pathtracer for one.");
+      if (args.stop) await renders.stopOf(job);
+      if (write && !args.render) await renders.writeOf(job, write);
+      // Answered once the scene may change again, or in time to say that it may not yet.
+      // Both within the one time asked for, or the caller has gone.
+      const asked = performance.now();
+      if (args.render) await renders.handedOver(job, Math.max(15, waitSeconds));
+      const state = await renders.waited(job, args.render || args.waitSeconds !== undefined ? waitSeconds - (performance.now() - asked) / 1000 : 0);
+      if (state.status === "gone") throw new Error(state.problem);
+      const shot = args.image ? await renders.pictureFor(job, args.frame) : null;
+      return await picture({ ...finish(), renderer: "boa-ray", ...state, ...(shot && { frame: shot.frame }), ...(!!args.image && !state.complete && { warning: `The render hadn't finished: ${shot ? "this is what there is of it" : "there is no image yet"}. It goes on: ask again with its job and waitSeconds.` }) }, shot?.png ?? null, 900);
+    }
+    if (args.frame !== undefined) throw new Error("This tab keeps only the frame it is at: an animation's others are in its folder.");
+    // Asked for by name, the window must still be its own.
+    if (typeof args.job === "string") renders.hereOf(args.job);
+  }
+  // The local program's render is the person's, maybe of another scene: neither shown to an agent nor stopped by one.
+  if (r.elsewhere.value && !args.render && (args.stop || args.image || args.debug)) return text("The frame window shows a render the person sent to the local program: an agent neither sees nor stops it. With render: true this tab renders the scene itself.");
+  if (args.stop && !r.elsewhere.value) r.stopRender();
+  // Not awaited: it waits for images and compiles itself, and an answer later than `waitSeconds` finds nobody.
+  if (args.render && !own) void r.startRender("production");
+  if (args.render || typeof args.job === "string") {
+    const until = Date.now() + 1000 * (args.render || args.waitSeconds !== undefined ? waitSeconds : 0);
+    const under = () => (job ? renders!.hereOf(job).under : r.status.value === "preparing" || r.status.value === "rendering");
+    while (Date.now() < until && under()) await new Promise((done) => setTimeout(done, 500));
+  }
+  const { compilingText } = await import("./render/codeMapsInRay.ts");
+  const waitsFor = compilingText();
+  const passes = r.frame.value?.passes ?? null;
+  const at = renders && (job ??= renders.lastHere()) ? renders.hereOf(job) : null;
+  const complete = r.status.value === "done" && !r.stoppedEarly.value && !at?.under && !at?.problem;
+  // An image before the render finished is its early passes: grainy, and an agent judged light and materials from it.
+  const unfinished = !!args.image && !complete && r.status.value !== "idle";
+  const state = { ...(at && { job, in: "this tab", ...at.says }), corrections: { ...look.value, display: display.value }, renderer: r.usedRenderer.value, status: r.stoppedEarly.value ? "stopped" : r.status.value, complete, over: r.status.value !== "preparing" && r.status.value !== "rendering" && !at?.under, ...(waitsFor && { waitsFor: `${waitsFor} The render begins by itself once they are; until then a picture would take many times as long.` }), problem: at?.problem || r.problem.value, warnings: r.warnings.value, passes, ofPasses: r.productionPasses.value, denoise: denoiseQuality.value, size: r.frame.value ? [r.frame.value.width, r.frame.value.height] : null, ...(unfinished && { warning: `The render hadn't finished (${passes ?? 0} of ${r.productionPasses.value} passes): ${passes ? "this image is still grainy" : "there is no image yet"}. It goes on: call frame_window again with image: true once it has had time, or render with a longer waitSeconds.` }) };
+  if (args.debug === "samples" || args.debug === "albedo" || args.debug === "normal") {
+    const shown = await r.debugView(args.debug);
+    if ("problem" in shown) return text({ ...state, debug: shown.problem });
+    return { content: [{ type: "text", text: JSON.stringify({ ...state, debug: args.debug }) }, { type: "image", mimeType: "image/png", data: shown.url.split(",")[1]! }] };
+  }
+  return await picture(state, args.image ? await r.frameToPng() : null);
+}
+
+/**
+ * Every page tool, ready to offer: the scripting tools, the page's own, and a picture of the views. `own`: for the person's own
+ * agent in their own tab, whose renders may go to their local program; a lent tab's stay in it.
+ */
+function offeredTools(own = true): OfferedTool[] {
   const text = (value: unknown) => ({ content: [{ type: "text", text: JSON.stringify(value ?? { ok: true }) }] });
   // Material topics in script_reference, answered from the material specs the page has (the script package has none).
   const materialTopic = (topic: string): unknown => {
@@ -1299,13 +1766,18 @@ function offeredTools(): OfferedTool[] {
         catalog: tree(catalogTree()),
       };
     // "map:noise": the map, where a bare name would answer the modifier of that name.
+    // "code:fbm3": one function of the code maps' library, whole.
+    if (t.startsWith("code:")) {
+      const f = LIBRARY.find((x) => x.name.toLowerCase() === t.slice(5));
+      return f ? { name: f.name, group: f.group, about: f.about, signature: `${f.name}${f.signature}`, ...(f.uses.length && { calls: f.uses }), source: f.source } : undefined;
+    }
     const asMap = t.startsWith("map:");
     const name = asMap ? t.slice(4) : t;
     const spec = materialSpecs.find((m) => m.type.toLowerCase() === name);
     // A name that is a modifier too (noise) is the modifier's: the catalogue answers; "map:noise" is the map.
     if (spec && !asMap && modifierCatalogueHas(name)) return undefined;
     const entry = spec && catalogOf(spec.type);
-    return spec ? { type: spec.type, label: spec.label, ...(entry && { group: entry.path.join(" / "), about: entry.description, ...(entry.tags.length && { tags: entry.tags }), ...(entry.default && { default: true }) }), settings: spec.settings.map((x) => ({ name: x.name, label: x.label, kind: x.kind, default: x.default, ...(x.min !== undefined && { min: x.min }), ...(x.max !== undefined && { max: x.max }), ...(x.choices && { choices: x.choices }), ...(x.map && { map: true }) })) } : undefined;
+    return spec ? { type: spec.type, label: spec.label, ...(entry && { group: entry.path.join(" / "), about: entry.description, ...(entry.tags.length && { tags: entry.tags }), ...(entry.default && { default: true }) }), settings: settingsFor({ type: spec.type, params: {} }).map((x) => ({ name: x.name, label: x.label, kind: x.kind, default: x.default, ...(x.min !== undefined && { min: x.min }), ...(x.max !== undefined && { max: x.max }), ...(x.choices && { choices: x.choices }), ...(x.map && { map: true }) })), ...(spec.type === "code" && { inputs: CODE_INPUTS, guide: 'How to write one, worked through: modelling_guide { note: "code-maps" }.', library: codeLibraryList() }) } : undefined;
   };
   const modifierCatalogueHas = (t: string) => TOOLS.some((x) => x.name === "list_modifier_types") && t in (modifierParameters as Record<string, unknown>);
   const out: OfferedTool[] = [...TOOLS, ...PAGE_TOOLS, PLUGIN_TOOL, FOOTSTEPS_TOOL, ...pluginTools.value].map((tool) => ({
@@ -1327,13 +1799,19 @@ function offeredTools(): OfferedTool[] {
           const given = Object.keys(args ?? {});
           return { isError: true, content: [{ type: "text", text: `${tool.name} needs ${missing.join(" and ")}${given.length ? `; it was given ${given.join(", ")}` : ""}. It takes ${Object.keys(schema.properties ?? {}).join(", ")}.` }] };
         }
-        const result = await runTool(tool, model, args ?? {});
+        const told = tool.writes ? cablesTold() : null;
+        let result = await runTool(tool, model, args ?? {});
+        const missingImages = tool.name === "list_scene" ? missingReport(model.doc) : [];
+        if (missingImages.length) result = { ...(result as object), missingImages };
+        // Not to a shared scene, whose agents may be anyone's.
+        if (tool.name === "list_scene" && diskScene.value && !/^\/s\//.test(location.pathname)) result = { file: diskScene.value.path, unsaved: (await import("./files.ts")).unsavedChanges.value, ...(result as object) };
         // What waited for the tool's undo step to close (a selection, the time, an action) runs now.
         for (const task of later.splice(0)) task();
-        return text(result);
+        const cables = await told?.(CABLES_WAIT);
+        return text(cables ? { ...(result && typeof result === "object" && !Array.isArray(result) ? result : { result }), cables } : result);
       } catch (error) {
         later.length = 0;
-        return { isError: true, content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }] };
+        return { isError: true, content: [{ type: "text", text: forAgent(error) }] };
       }
     },
   }));
@@ -1347,86 +1825,103 @@ function offeredTools(): OfferedTool[] {
       const logs: string[] = [];
       const printed = () => (logs.length ? [{ type: "text" as const, text: `logs:\n${capped(logs.join("\n"))}` }] : []);
       try {
+        await sceneRestored();
+        const told = cablesTold();
         const value = await executeScript(String(args.code ?? ""), pageStudio(), logs);
-        return { content: [{ type: "text", text: capped(show(value)) }, ...printed()] };
+        const cables = await told(CABLES_WAIT);
+        return { content: [{ type: "text", text: capped(show(value)) }, ...(cables ? [{ type: "text" as const, text: `cables: ${JSON.stringify(cables)}` }] : []), ...printed()] };
       } catch (error) {
-        return { isError: true, content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }, ...printed()] };
+        return { isError: true, content: [{ type: "text", text: forAgent(error) }, ...printed()] };
       }
     },
   });
+  out.push({ ...GUIDE_TOOL, readOnly: true, execute: async (args) => readGuide((await import("./guideFiles.ts")).GUIDE_FILES, args.note) });
   out.push(...agentTools());
+  out.push({
+    name: "bake",
+    description: BAKE_TOOL + (own && programOffered ? BAKE_THERE : ""),
+    inputSchema: {
+      type: "object",
+      properties: {
+        nodes: { type: "array", items: { type: "string" }, description: "The objects to bake, by name or id." },
+        recipe: { type: ["string", "object"] },
+        ...(own && programOffered && {
+          job: { type: "string", description: "A bake of this tab's in the local program, in place of nodes." },
+          waitSeconds: { type: "number" },
+          stop: { type: "boolean" },
+          put: { type: "boolean", description: "Puts its light on the objects it still fits, though the scene is otherwise since." },
+          image: { type: "boolean", description: "The lightmap, as light on white." },
+          size: { type: "number" },
+          here: { type: "boolean", description: "In this tab, though the local program is there." },
+        }),
+      },
+      ...(!(own && programOffered) && { required: ["nodes"] }),
+    },
+    readOnly: false,
+    execute: async (args) => {
+      try {
+        return await bakeTool(args, own);
+      } catch (error) {
+        return { isError: true, content: [{ type: "text", text: forAgent(error) }] };
+      }
+    },
+  });
   out.push({
     name: "frame_window",
     description:
-      "The Rendered Frame Window, for an agent tuning a render: reads or changes its Corrections (`corrections`, merged into what they are: { clamp: { on, max }, exposure: { on, exposure, highlightBurn, contrast }, whiteBalance: { on, temperature, tint }, hueSat: { on, hue, saturation, lightness }, colorBalance: { on, red, green, blue }, bloom: { on, threshold, strength, tint: [r, g, b], sizes: [{ sigma (px at 1080 wide), weight }] }, coolShadows: { on, strength, below, color }, toe: { on, toe, lift }, filmic: { on, type: linear | hable | ampas | hejlDawson | agx | neutral, gamma, ... }, shoulder: { on, start, range, paleFrom, paleOver, paleMost, paleTint }, vignette: { on, shape: smooth | power, size, feather, strength, power }, grain: { on, amount, size }, display: { profile: srgb | gamma22 | none, exposure } }, display.exposure being the Preview Exposure; all but display are the scene's look record, which the real-time post reads too, and an undoable edit), picks the production renderer (`renderer`: boa-ray, mutracer, three-gpu-pathtracer), and with `render` starts a production render of the active view and waits up to `waitSeconds` (default 120); `stop` stops the render under way, its last image kept and marked unfinished (status \"stopped\") for it to finish, every pass (Render Setup's passes, set_render_settings) and then the denoiser: pass it, and the connection waits as long too (without it a connection may give up after 20 s while the render goes on). `denoise` (off, fast, high) sets the denoiser first: a render without it keeps the grain of its passes, so take fast to judge light and high for a final. Returns the corrections, the render's state, its passes of the passes asked (`complete` true when it finished), and with `image` the window's image as Save Image writes it; an image taken before the render finished says so in `warning` (still grainy: call again with a longer waitSeconds, or later with image alone). `debug` (three-gpu-pathtracer's render) returns a debug view of it instead: \"samples\" the samples each pixel took as a heat map (where it converges slowly), \"albedo\" or \"normal\" what the denoiser is given (with the denoiser on).",
+      "The Rendered Frame Window, for an agent tuning a render: reads or changes its Corrections (`corrections`, merged into what they are: { clamp: { on, max }, exposure: { on, exposure, highlightBurn, contrast }, whiteBalance: { on, temperature, tint }, hueSat: { on, hue, saturation, lightness }, colorBalance: { on, red, green, blue }, bloom: { on, threshold, strength, tint: [r, g, b], sizes: [{ sigma (px at 1080 wide), weight }] }, coolShadows: { on, strength, below, color }, toe: { on, toe, lift }, filmic: { on, type: linear | hable | ampas | hejlDawson | agx | neutral, gamma, ... }, shoulder: { on, start, range, paleFrom, paleOver, paleMost, paleTint }, vignette: { on, shape: smooth | power, size, feather, strength, power }, grain: { on, amount, size }, display: { profile: srgb | gamma22 | none, exposure } }, display.exposure being the Preview Exposure; all but display are the scene's look record, which the real-time post reads too, and an undoable edit), picks the production renderer (`renderer`: boa-ray, mutracer, three-gpu-pathtracer), and with `render` starts a production render of the active view and waits up to `waitSeconds` (default 120); `stop` stops the render under way, its last image kept and marked unfinished (status \"stopped\") for it to finish, every pass (Render Setup's passes, set_render_settings) and then the denoiser: pass it, and the connection waits as long too (without it a connection may give up after 20 s while the render goes on). `denoise` (off, fast, high) sets the denoiser first: a render without it keeps the grain of its passes, so take fast to judge light and high for a final. Returns the corrections, the render's state, its passes of the passes asked (`complete` true when it finished), and with `image` the window's image as Save Image writes it; an image taken before the render finished says so in `warning` (still grainy: call again with a longer waitSeconds, or later with image alone). `debug` (three-gpu-pathtracer's render) returns a debug view of it instead: \"samples\" the samples each pixel took as a heat map (where it converges slowly), \"albedo\" or \"normal\" what the denoiser is given (with the denoiser on)." +
+      (own && programOffered
+        ? " Where the person renders in their local program (`in` says which), the render goes on there by itself while you model on, one on the graphics card at a time, the person's before the agents': `render` answers with its name (`job`) once the scene is handed over and `waitSeconds` is over (0: at once then; `handedOver` false means the scene is still being written: leave it as it is), and `job` with waitSeconds waits for it, as often as you like, answering at once when it is over; `before` is how many go first. Wait for `over`: it has ended, whole (`complete`) or with a `problem`. `jobs` lists this tab's own, after a reload too, and says how the line stands: how many are `rendering` and `waiting`, and the `secondsLeft` of what renders, null while that isn't known. Look before a render that takes long: with others before it, make it smaller, wait, or go on modelling. Render from the tab you have: another holds the scene on the graphics card once more, and its render waits in the same line. The person's window doesn't show it. `image` is its picture finished with the Corrections as they are now, its longest side `size` (900 in the program, full in the tab). `from`, `to` and `every` render an animation as one job, a frame's picture by `frame`; `folder` writes the full PNGs there, finished as it was when the render began. Without the program all of it happens in this tab's window, one at a time, and an animation needs a folder. `here`: true renders in the tab although the program is there, for a scene its problem says it doesn't take."
+        : own
+          ? " `render` answers with its name (`job`) once `waitSeconds` is over (0: at once), and `job` with waitSeconds waits for it, as often as you like, answering at once when it is `over`: whole (`complete`) or with a `problem`. This tab renders one at a time, and a new one replaces it: wait for it first. `from`, `to` and `every` render an animation as one job, its full PNGs written to `folder`, which it needs; with one picture `folder` writes that one. `size` is the longest side of `image`."
+          : ""),
     inputSchema: {
       type: "object",
       properties: {
         corrections: { type: "object" },
-        renderer: { type: "string", description: "boa-ray (the GPU when the scene allows, else the CPU), boa-ray-gpu (always the GPU, MaterialX graphs drawn plain), mutracer or three-gpu-pathtracer." },
+        renderer: { type: "string", description: "boa-ray (the GPU when the scene allows, else the CPU), boa-ray-gpu (always the GPU, a MaterialX graph that reads an image drawn plain), mutracer or three-gpu-pathtracer." },
         render: { type: "boolean" },
         waitSeconds: { type: "number" },
         image: { type: "boolean" },
         debug: { type: "string", enum: ["samples", "albedo", "normal"] },
         stop: { type: "boolean", description: "Stops the render under way (the window's Stop): its last image stays, marked unfinished, and the renderer goes, its workers ended at once." },
         denoise: { type: "string", enum: ["off", "fast", "high"], description: "The denoiser, set before the render: off keeps the grain of the passes; fast to judge light; high for a final." },
+        ...(own && {
+          job: { type: "string", description: "A render of this tab's, by the name `render` answered with: its state, its picture (image), its end (waitSeconds), its files (folder) or its stop. Your last one when left out." },
+          jobs: { type: "boolean", description: `Lists the renders sent from this tab's tools${programOffered ? ", and how the computer's line stands" : ""}.` },
+          from: { type: "number", description: "With render: an animation's first frame." },
+          to: { type: "number", description: "Its last." },
+          every: { type: "number", description: "Every so many frames (1)." },
+          folder: { type: "string", description: "The folder under the project's exports/ (or the checkout's scratch/exports/) the full PNGs are written to, render_0001.png and on." },
+          size: { type: "number", description: "The image's longest side, 64 to 4096." },
+        }),
+        ...(own && programOffered && {
+          frame: { type: "number", description: "Which of an animation's frames `image` shows (the newest)." },
+          here: { type: "boolean", description: "With render: in this tab, though the local program is there." },
+        }),
       },
     },
     readOnly: false,
     execute: async (args) => {
-      const r = await import("./render/render.ts");
-      const { display, look, setLook } = await import("./render/grade.ts");
-      const { LOOK_LAYERS } = await import("@3js-studio/scene");
-      const patch = args.corrections as Record<string, Record<string, unknown>> | undefined;
-      if (patch && typeof patch === "object") {
-        for (const [k, v] of Object.entries(patch)) {
-          if (!v || typeof v !== "object") continue;
-          if (k === "display") display.value = { ...display.value, ...(v as object) };
-          else if ((LOOK_LAYERS as readonly string[]).includes(k)) setLook(k as (typeof LOOK_LAYERS)[number], v);
-        }
+      try {
+        return await frameWindow(args, own);
+      } catch (error) {
+        return { isError: true, content: [{ type: "text", text: forAgent(error) }] };
       }
-      if (typeof args.renderer === "string") {
-        const { pickChoice } = await import("./render/renderers.ts");
-        r.productionRenderer.value = pickChoice(args.renderer);
-      }
-      if (args.denoise === "off" || args.denoise === "fast" || args.denoise === "high") {
-        const { denoiseQuality } = await import("./render/denoise.ts");
-        denoiseQuality.value = args.denoise;
-      }
-      if (args.stop) r.stopRender();
-      if (args.render) {
-        await r.startRender("production");
-        const until = Date.now() + 1000 * (typeof args.waitSeconds === "number" ? args.waitSeconds : 120);
-        while (Date.now() < until && (r.status.value === "preparing" || r.status.value === "rendering")) await new Promise((done) => setTimeout(done, 500));
-      }
-      const { denoiseQuality } = await import("./render/denoise.ts");
-      const passes = r.frame.value?.passes ?? null;
-      const complete = r.status.value === "done" && !r.stoppedEarly.value;
-      // An image before the render finished is its early passes: grainy, and an agent judged light and materials from it.
-      const unfinished = !!args.image && !complete && r.status.value !== "idle";
-      const state = { corrections: { ...look.value, display: display.value }, renderer: r.usedRenderer.value, status: r.stoppedEarly.value ? "stopped" : r.status.value, complete, problem: r.problem.value, warnings: r.warnings.value, passes, ofPasses: r.productionPasses.value, denoise: denoiseQuality.value, size: r.frame.value ? [r.frame.value.width, r.frame.value.height] : null, ...(unfinished && { warning: `The render hadn't finished (${passes ?? 0} of ${r.productionPasses.value} passes): ${passes ? "this image is still grainy" : "there is no image yet"}. It goes on: call frame_window again with image: true once it has had time, or render with a longer waitSeconds.` }) };
-      if (args.debug === "samples" || args.debug === "albedo" || args.debug === "normal") {
-        const shown = await r.debugView(args.debug);
-        if ("problem" in shown) return text({ ...state, debug: shown.problem });
-        return { content: [{ type: "text", text: JSON.stringify({ ...state, debug: args.debug }) }, { type: "image", mimeType: "image/png", data: shown.url.split(",")[1]! }] };
-      }
-      const png = args.image ? await r.frameToPng() : null;
-      if (!png) return text(state);
-      let binary = "";
-      for (let i = 0; i < png.length; i += 32768) binary += String.fromCharCode(...png.subarray(i, i + 32768));
-      return { content: [{ type: "text", text: JSON.stringify(state) }, { type: "image", mimeType: "image/png", data: btoa(binary) }] };
     },
   });
   out.push({
     name: "capture_views",
     description:
-      "A picture of the viewports as they stand: all four, or one view alone at the whole canvas (\"perspective\", \"top\", \"front\", \"left\", a camera's view by its kind, \"active\", or a view's number 0 to 3), put back as it was after.",
+      "A picture of the viewports: all four (also while the person has one maximized), or one view alone at the whole canvas (\"perspective\", \"top\", \"front\", \"left\", a camera's view by its kind, \"active\", or a view's number 0 to 3), put back as it was after.",
     inputSchema: { type: "object", properties: { view: { type: ["string", "number"], description: "One view alone; all four when left out." } } },
     readOnly: true,
     execute: async (args) => {
       const unready = materialsUnready(await materialsSettled(10_000));
-      const url = viewsImage(args.view);
-      return url ? { content: [...(unready ? [{ type: "text" as const, text: JSON.stringify({ warning: unready }) }] : []), { type: "image", mimeType: "image/png", data: url.split(",")[1] }] } : text({ problem: "The views aren't ready." });
+      const missingImages = missingReport(model.doc).slice(0, 8);
+      const url = sceneView.waiting.without(() => viewsImage(args.view));
+      const said = { ...(unready && { warning: unready }), ...(missingImages.length && { missingImages }) };
+      return url ? { content: [...(Object.keys(said).length ? [{ type: "text" as const, text: JSON.stringify(said) }] : []), { type: "image", mimeType: "image/png", data: url.split(",")[1] }] } : text({ problem: "The views aren't ready." });
     },
   });
   return out.map(wholeSceneFirst).map((tool) => (tool.readOnly || NO_REPORT.has(tool.name) ? tool : withGeometryReport(tool)));
@@ -1435,7 +1930,7 @@ function offeredTools(): OfferedTool[] {
 /**
  * Tools that read the whole scene as the views have it (a picture, a render, a measure, an export), and when: they wait for it
  * to have arrived (settled.ts `sceneArrived`), or refuse saying what it waits for. A tab that had just opened a scene answered
- * with objects missing. export_vrscene waits in itself: a range waits as its job, without holding the call.
+ * with objects missing. export_vrscene and export_glb wait in themselves: a range and a .glb wait as their job, without holding the call.
  */
 const WHOLE_SCENE: Record<string, (args: Record<string, unknown>) => boolean> = {
   look: () => true,
@@ -1445,8 +1940,7 @@ const WHOLE_SCENE: Record<string, (args: Record<string, unknown>) => boolean> = 
   mesh_check: () => true,
   object_bounds: () => true,
   summary_info: () => true,
-  export_glb: () => true,
-  bake: () => true,
+  bake: (args) => !args.job,
   frame_window: (args) => !!args.render,
 };
 
@@ -1457,8 +1951,13 @@ function wholeSceneFirst(tool: OfferedTool): OfferedTool {
     ...tool,
     execute: async (args) => {
       if (when(args ?? {})) {
+        const asked = performance.now();
         await sceneRestored();
-        const left = await sceneArrived(15_000);
+        const waits = tool.name === "look";
+        const left = await sceneArrived(waits ? answerBy(args ?? {}, asked) - performance.now() : 15_000);
+        // On its way as it should be: a look says so, as it does of what it compiles itself.
+        if (left.length && waits) return stillCompiling(`or cooking what is new in the scene (${left.join("; ")})`);
+        if (waits) args = { ...args, [ASKED_AT]: asked };
         if (left.length) return { isError: true, content: [{ type: "text" as const, text: `The scene hasn't finished arriving in this tab (${left.join("; ")}), so ${tool.name} would see part of it: nothing was done. Ask again in a moment.` }] };
       }
       return tool.execute(args);
@@ -1467,13 +1966,17 @@ function wholeSceneFirst(tool: OfferedTool): OfferedTool {
 }
 
 /**
- * Waits for the tab's last scene to be back after a load (at most 20 s): a tool run first saw an empty scene. A tool that
- * opens or resets the scene itself doesn't need to wait, but waiting costs it nothing.
+ * Waits for the tab's last scene to be back after a load, and for one being opened (at most 20 s, then refused): a tool run
+ * first saw an empty scene, and what it made went as the scene landed.
  */
 async function sceneRestored(): Promise<void> {
   const { sceneReady } = await import("./files.ts");
-  await Promise.race([sceneReady, new Promise((r) => setTimeout(r, 20_000))]);
+  const there = sceneReady.then(() => until(opening).toBe("")).then(() => true);
+  if (!(await Promise.race([there, new Promise<false>((r) => setTimeout(() => r(false), 20_000))]))) throw new Error(STILL_OPENING);
 }
+/** What went wrong, as a tool's answer says it: where the page tells its person to save, what an agent can do instead. */
+const forAgent = (error: unknown): string => (error instanceof Error ? error.message : String(error)).replaceAll(SAVE_IT, AGENT_SAVES);
+const STILL_OPENING = "A scene is still opening in this tab, and what is made now would go as it lands: nothing was done. Try again in a moment.";
 
 /** Writing tools whose steps aren't modelling: their answers carry no geometry report. */
 const NO_REPORT = new Set(["open_scene_file", "merge_scene_file", "open_host_asset", "reload_page", "frame_window", "select_objects", "go_to_frame", "set_render_settings", "set_time_range"]);
@@ -1502,7 +2005,14 @@ function withGeometryReport(tool: OfferedTool): OfferedTool {
         off();
       }
       if (result.isError || !paths.length) return result;
-      await redrawn();
+      const codeMaps = await codeMapReport(paths);
+      if (codeMaps) result = { ...result, content: [...result.content, { type: "text" as const, text: JSON.stringify({ codeMaps }) }] };
+      const missingImages = await missingAfter(paths);
+      if (missingImages) result = { ...result, content: [...result.content, { type: "text" as const, text: JSON.stringify({ missingImages }) }] };
+      /** A graph that makes a volume cooks off the page: what it makes is judged once it is drawn. Whether it was in time. */
+      const allDrawn = async () => (await redrawn(), (await graphHooks.drawn?.(20_000)) ?? true);
+      const judged = await allDrawn();
+      if (!judged) result = { ...result, content: [...result.content, { type: "text" as const, text: JSON.stringify({ stillCooking: "A graph that makes a volume is still being cooked: the report is of what was drawn before" + (args.strict === true ? ", and strict judged nothing: the step stands. " : ". ") + "graph_stats says when it is done." }) }] };
       try {
         // One step: each mesh is checked once for all the reads below (strict reads them again before and after its undo).
         return await checkingOneStep(async () => {
@@ -1510,19 +2020,20 @@ function withGeometryReport(tool: OfferedTool): OfferedTool {
           const report = geometryReport(touched);
           // Strict judges what the step changed, not what it found: an object open before it (a Plane, a Lathe's seam, a
           // Boolean's leftover) may still be moved or renamed. So the step is taken back, the same objects looked at as
-          // they were, and the step made again when none of them is newly open (a review, 2026-12-07).
-          const broken = args.strict === true ? touched.filter(isBroken) : [];
+          // they were, and the step made again when none of them is newly open.
+          const broken = judged && args.strict === true ? touched.filter(isBroken) : [];
           if (broken.length) {
             const names = new Map(broken.map((id) => [id, model.doc.nodes[id]!.name]));
             // Read before the undo: the operands the step made are gone after it.
             const reasons = new Map(broken.map((id) => [id, brokenReasons(id)]));
             actions.run("edit.undo");
-            await redrawn();
+            const back = await allDrawn();
             // Newly broken: made by the step, or whole before it.
-            const newly = broken.filter((id) => !model.doc.nodes[id] || !isBroken(id));
+            const newly = broken.filter((id) => !model.doc.nodes[id] || (back && !isBroken(id)));
+            if (!back && !newly.length) result = { ...result, content: [...result.content, { type: "text" as const, text: JSON.stringify({ strict: `couldn't be judged: a graph that makes a volume took too long to be drawn as it was before the step. It leaves ${broken.map((id) => `${names.get(id)} (${reasons.get(id)!.join("; ")})`).join(", ")}, which may have been so before` }) }] };
             if (!newly.length) {
               actions.run("edit.redo");
-              await redrawn();
+              await allDrawn();
             } else {
               // Each named with what is wrong: "open" said of a Boolean that cut nothing sent an agent after a hole that
               // wasn't there (the reason was in the report's errors).
@@ -1575,7 +2086,7 @@ function openByDesign(id: string): boolean {
 
 /** What the report says is wrong with a node, in words: empty, open, a modifier the engine refused (its message). */
 function brokenReasons(id: string): string[] {
-  // The object's own report, by id: two objects may share a name (a review, 2026-12-08).
+  // The object's own report, by id: two objects may share a name.
   const o = geometryReport([id])?.objects[0] as ReportObject | undefined;
   if (!o) return [];
   // An operand is named by its node's name, as the agent made it, rather than by id.
@@ -1587,7 +2098,7 @@ function brokenReasons(id: string): string[] {
   return [...(o.empty ? ["drawing nothing"] : []), ...(o.closed === false ? (open.length ? open : ["open or non-manifold"]) : []), ...insideOut, ...foldNotes(o), ...(o.errors ?? []).map(named)];
 }
 
-/** The objects a step's changed paths reach: by node, by object, by modifier, and through a Boolean's operands. */
+/** The objects a step's changed paths reach: by node, by object, by modifier, and through a Boolean's operands or a graph's volume of objects. */
 function touchedNodes(paths: string[]): string[] {
   const doc = model.doc;
   const nodes = new Set<string>();
@@ -1598,6 +2109,11 @@ function touchedNodes(paths: string[]): string[] {
     if (!m) continue;
     (m[1] === "node" ? nodes : m[1] === "object" ? objects : modifiers).add(m[2]!);
   }
+  const changed = (o: (typeof doc.objects)[string] | undefined) => !!o && (objects.has(o.id) || o.modifiers.some((id) => modifiers.has(id)));
+  const pieceChanged = (ref: string) => {
+    const piece = doc.nodes[ref] ?? Object.values(doc.nodes).find((x) => x.name === ref);
+    return !!piece && (nodes.has(piece.id) || changed(piece.object ? doc.objects[piece.object] : undefined));
+  };
   for (const n of Object.values(doc.nodes)) {
     const o = n.object ? doc.objects[n.object] : undefined;
     if (!o) continue;
@@ -1605,15 +2121,16 @@ function touchedNodes(paths: string[]): string[] {
       const operands = doc.modifiers[id]?.params.operands;
       return Array.isArray(operands) && operands.some((x) => nodes.has((x as { id?: string }).id ?? ""));
     });
-    if (objects.has(o.id) || o.modifiers.some((id) => modifiers.has(id)) || cut) nodes.add(n.id);
+    if (objects.has(o.id) || o.modifiers.some((id) => modifiers.has(id)) || cut || (o.base.kind === "graph" && graphPieces(o.base.graph).some(pieceChanged))) nodes.add(n.id);
   }
   return [...nodes].filter((id) => doc.nodes[id]);
 }
 
 /**
  * Offers the tools to agents through the page-tools bridge (@boxofapps/page-mcp): to an agent on this machine
- * through the dev server's `/__mcp` (a call goes to the tab looked at last, over Vite's websocket), and to WebMCP in the
- * tab (the browser's own `document.modelContext`, or the lib's stand-in in development).
+ * through the dev server's `/__mcp` (a call goes to the tab looked at last, over Vite's websocket) or, in the installed
+ * studio, through its program (program/channel.ts), and to WebMCP in the tab (the browser's own `document.modelContext`, or
+ * the lib's stand-in in development).
  */
 /** The offer standing now, kept on the page across hot updates of this module so a new offer takes the old one's place. */
 const OFFER = Symbol.for("3js-studio:page-tools");
@@ -1640,9 +2157,20 @@ function offerTools() {
           // A draft API: its shape may not be this one.
         }
     }
-    return;
+    if (!INSTALLED) return;
   }
-  const tools: PageTool[] = offered.map(({ name, description, inputSchema, execute }) => ({ name, description, inputSchema: inputSchema as Record<string, unknown>, execute }));
+  // The installed studio's agents are shown at work in the views, and refused after Stop, as a shared scene's are.
+  const shown =
+    ({ name, readOnly, execute }: OfferedTool): PageTool["execute"] =>
+    async (args) => {
+      try {
+        agentCalled(name === "run_script" ? "script" : readOnly ? undefined : name);
+      } catch (error) {
+        return { isError: true, content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }] };
+      }
+      return execute(args);
+    };
+  const tools: PageTool[] = offered.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema as Record<string, unknown>, ...(t.readOnly && { annotations: { readOnlyHint: true } }), execute: INSTALLED ? shown(t) : t.execute }));
   (globalThis as unknown as Record<symbol, Offer>)[OFFER] = { withdraw: registerPageTools(tools) };
 }
 
@@ -1650,7 +2178,10 @@ function offerTools() {
 const sandboxed: OfferedTool["execute"] = async (args) => {
   try {
     const { runScriptSandboxed } = await import("./sandbox.ts");
-    return { content: [{ type: "text", text: show(await runScriptSandboxed(String(args.code ?? ""))) }] };
+    const told = cablesTold();
+    const value = show(await runScriptSandboxed(String(args.code ?? "")));
+    const cables = await told(CABLES_WAIT);
+    return { content: [{ type: "text", text: value }, ...(cables ? [{ type: "text", text: `cables: ${JSON.stringify(cables)}` }] : [])] };
   } catch (error) {
     return { isError: true, content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }] };
   }
@@ -1670,9 +2201,9 @@ let agentRendered = false;
 export function toolsForRoom(withTyped = false): { info: { name: string; description: string; inputSchema: unknown; readOnly?: boolean }[]; call(name: string, args: Record<string, unknown>): Promise<{ content: { type: string; text?: string; data?: string; mimeType?: string }[]; isError?: boolean }> } {
   // run_script in the sandbox, with the geometry report and `strict` every writing tool has.
   const run = withGeometryReport({ name: "run_script", description: SANDBOXED_RUN_SCRIPT, inputSchema: { type: "object", properties: { code: { type: "string" } }, required: ["code"] }, readOnly: false, execute: async (args) => (await sceneRestored(), sandboxed(args)) });
-  const tools = offeredTools()
-    // With no room to answer them (WebMCP), the typed tools a room runs itself too: they edit only the scene.
-    .filter((t) => LENT_TOOLS.has(t.name) || (withTyped && TOOLS.some((x) => x.name === t.name)))
+  const tools = offeredTools(false)
+    // With no room to answer them (WebMCP), what a room answers itself too: the modelling guide, and the typed tools, which edit only the scene.
+    .filter((t) => LENT_TOOLS.has(t.name) || (withTyped && (t.name === GUIDE_TOOL.name || TOOLS.some((x) => x.name === t.name))))
     .map((t) => (t.name === "run_script" ? run : t));
   return {
     info: tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, ...(t.readOnly && { readOnly: true }) })),
@@ -1681,11 +2212,11 @@ export function toolsForRoom(withTyped = false): { info: { name: string; descrip
       const refuse = (text: string) => ({ isError: true, content: [{ type: "text", text }] });
       if (!tool) return refuse(`This tab doesn't offer ${name}.`);
       // An image for `look` (its reference) or `match_camera` (its photo) from the scene or the page, never an address:
-      // the tab would fetch it for the caller, from wherever the owner's browser can reach (a review, 2026-12-09).
+      // the tab would fetch it for the caller, from wherever the owner's browser can reach.
       const images = [(args?.reference as { image?: unknown } | undefined)?.image, name === "match_camera" ? args?.image : undefined];
       if (images.some((image) => image !== undefined && !(typeof image === "string" && (/^[0-9a-f]{64}$/.test(image) || /^data:image\//.test(image))))) return refuse("An image here is one already in the scene (its key) or a data: URL, not an address.");
       // A lent tab's frame window shows only what an agent rendered in it: until one starts a render, its picture is the
-      // owner's last, possibly of a scene from before they shared (a review, 2026-12-09).
+      // owner's last, possibly of a scene from before they shared.
       if (!withTyped && name === "frame_window") {
         if (args?.render) agentRendered = true;
         else if (args?.image && !agentRendered) return refuse("Start a render first (frame_window with render: true): the frame window shows only what an agent rendered in this tab.");
@@ -1714,7 +2245,7 @@ export function registerScripting(): void {
   actions.register("render.bakeMaterial", () => {
     const ids = [...selected.value];
     if (!ids.length) return void (problem.value = "Select the objects to bake, unwrapped together for baking first.");
-    pageStudio().bakeMaterial(ids).catch((error: unknown) => (problem.value = error instanceof Error ? error.message : String(error)));
+    bakeMaps(pageStudio(), ids, {}).then(({ notes }) => notes.length && (problem.value = notes.join(" "))).catch((error: unknown) => (problem.value = error instanceof Error ? error.message : String(error)));
   });
   actions.register("render.unwrapForBaking", () => {
     const ids = [...selected.value];
@@ -1773,7 +2304,8 @@ function hello() {
   return {
     about: "3js Studio: a 3D editor in the browser that works the way 3ds Max does. The scene in this tab is the user's; they are watching it.",
     rules: [
-      "Work only in this tab, through window.studio. Don't open other sites or send the scene anywhere.",
+      "Before you model, read the modelling guide once: await studio.tools.modelling_guide() is the rules and an index of notes, ({ note: \"glass\" }) one note, for a feature your model has.",
+      "Work only in this tab, through window.studio. Don't open other sites or send the scene anywhere, nor another tab of the studio to render in: each holds its scene on the graphics card" + (programOffered ? ", and where the person renders in the local program, all their renders wait in one line." : "."),
       "Ask the user before deleting anything they made.",
       "Build with studio calls (studio.box({ name, … }), node.addModifier(…), studio.material(…)), or a whole script as one undo step: await studio.run(code), with studio in scope inside it.",
       "Check what you build: await studio.tools.look({ view: \"perspective\" }) (a picture), studio.tools.measure, studio.tools.mesh_check.",
@@ -1793,12 +2325,14 @@ function agentFacing(target: PageStudio): PageStudio {
     get(t, prop) {
       if (prop === "hello") return hello;
       if (prop === "tools") return toolsForScripts();
-      if (prop === "run") return (code: string) => {
+      if (prop === "run") return async (code: string) => {
+        await sceneRestored();
         agentCalled("script");
         return executeScript(String(code), agentFacing(pageStudio()));
       };
       const value = Reflect.get(t, prop, t) as unknown;
       if (typeof value !== "function") return value;
+      if (opening.value && typeof prop === "string" && !READS.has(prop)) throw new Error(STILL_OPENING);
       // Bound to the API itself: its methods use private fields, which a call on the proxy can't reach.
       // Stop holds without a hello too: every call fails until Resume.
       if ((!agent.value.connected && !agent.value.stopped) || typeof prop !== "string") return (value as (...a: unknown[]) => unknown).bind(t);
@@ -1824,6 +2358,7 @@ function listenForBrowserAgents(): void {
     if (event.source !== window || !data || typeof data.studioRun !== "string" || typeof data.code !== "string") return;
     let reply: { studioResult: string; ok?: unknown; error?: string };
     try {
+      await sceneRestored();
       agentCalled("script");
       const value = await executeScript(data.code, agentFacing(pageStudio()));
       let ok: unknown;

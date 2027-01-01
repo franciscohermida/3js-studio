@@ -7,6 +7,7 @@ import { metresPerUnit } from "@3js-studio/scene";
 import * as THREE from "three";
 
 import { addAsset } from "./materials/assets.ts";
+import { popupOpen } from "./popups.ts";
 import { pageStudio } from "./script.ts";
 import { actions, model, problem, selection, viewports } from "./studio.ts";
 
@@ -74,7 +75,7 @@ export async function pasteReference(file: File): Promise<string> {
 /** Ctrl+V: an image on the clipboard makes a reference plane; anything else is Max's Clone, as the key always was. */
 export function listenForPaste(): () => void {
   const onPaste = (event: ClipboardEvent) => {
-    if (typing(event.target)) return;
+    if (typing(event.target) || popupOpen()) return;
     const image = imageOf(event.clipboardData);
     event.preventDefault();
     if (!image) {

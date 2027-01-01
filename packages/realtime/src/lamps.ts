@@ -1,11 +1,11 @@
 // A scene's lights and the things that shadow them, read from its documents at any frame, for real-time shading that
 // lights as boa-ray does: a plane light a rectangle sending radiance L·((1 − s) + s(n + 1)cosⁿθ) about its facing (V-Ray's
 // Directional, boa-ray's RectLight::spread), a Spot its cone from a point, a Direct light parallel rays in its Light Cone; each flag
-// a box, a flat quad or a flat outline with its holes (an opening) that casts shadows and may be hidden from cameras and reflections. Every lamp carries a group (`pass`: a film's light pass, or how a renderer draws it), so a renderer can
-// treat each group on its own.
+// a box, a flat quad or a flat outline with its holes (an opening) that casts shadows and may be hidden from cameras and reflections. Every lamp carries a group (`pass`), so a renderer can
+// treat each group on its own (PASS_ORDER).
 //
-// Everything is in one space: the documents' world, in Max's axes (metres, Z up). A renderer that places the shot elsewhere
-// (the door somewhere in a walk) moves its shading points into this space.
+// Everything is in one space: the documents' world, in Max's axes (metres, Z up). A renderer that stands the scene somewhere else
+// (a place in a wider world, place.ts) moves its shading points into this space.
 import { MAX_TO_THREE } from "@3js-studio/cook/space";
 import { directCone, type Id, renderFlagsOf, sampleTrack, type SceneDocument, type SceneNode } from "@3js-studio/scene";
 import * as THREE from "three";
@@ -53,10 +53,6 @@ export interface Lamp {
    */
   kind?: keyof typeof LAMP_KIND;
   cone?: [number, number, number, number];
-  /** Where its intensity and place are keyed. */
-  doc: SceneDocument;
-  node: Id;
-  object: Id;
   /** Its own settings, before keys. */
   color: THREE.Color;
   intensity: number;
@@ -73,7 +69,7 @@ export interface Lamp {
   /** Whether its light is scattered by the fog (fogPointGlow draws the lamps marked so). */
   scatters?: boolean;
   /**
-   * A beam from high above (the walk's): its light scatters only in a haze layer `depth` metres deep, `gain` times the fog's density,
+   * A beam from high above (skylight.ts): its light scatters only in a haze layer `depth` metres deep, `gain` times the fog's density,
    * its shape and the haze's own the air volume's (litAir.ts `LitAir.makeBeam`); the lamp stands `above` metres over the layer's top (in height,
    * back along its axis). With `volume`, it is the one strand of the beam that falls through the main lamp's opening, and `reach` how much of it goes
    * on below the layer to where that lamp's light lands (0 to 1).
@@ -91,6 +87,13 @@ export interface Lamp {
   volume?: boolean;
   /** The narrow part of a rectangle's light that gets past what stands in its way, where the fog looks for it: which way, and the cosine of how wide. */
   through?: { way: [number, number, number]; cos: number };
+}
+
+/** A lamp of a scene's document, which keys its intensity and its place. */
+export interface SceneLamp extends Lamp {
+  doc: SceneDocument;
+  node: Id;
+  object: Id;
 }
 
 /** A lamp at a frame: centre, half-width and half-length vectors, the way it faces, and its radiance. */
@@ -184,8 +187,8 @@ function beamOf(type: string, p: Record<string, unknown>): Pick<Lamp, "kind" | "
 }
 
 /** Every enabled plane, disc, Spot and Direct light of a document, as a lamp of `pass`. */
-export function lampsOf(doc: SceneDocument, pass: string): Lamp[] {
-  const out: Lamp[] = [];
+export function lampsOf(doc: SceneDocument, pass: string): SceneLamp[] {
+  const out: SceneLamp[] = [];
   for (const node of Object.values(doc.nodes)) {
     const obj = node.object ? doc.objects[node.object] : undefined;
     const base = obj?.base as { kind?: string; type?: string; params?: Record<string, unknown> } | undefined;
@@ -222,13 +225,13 @@ export function lampsOf(doc: SceneDocument, pass: string): Lamp[] {
 }
 
 /** A lamp's intensity at a frame: its key there, or its own setting. */
-export function intensityAt(lamp: Lamp, frame: number): number {
+export function intensityAt(lamp: SceneLamp, frame: number): number {
   const track = lamp.doc.animation?.tracks?.[`object:${lamp.object}|base|params|intensity`];
   return track ? ((sampleTrack(track, frame) as number | undefined) ?? lamp.intensity) : lamp.intensity;
 }
 
 /** A lamp at a frame: its keyed intensity, and its place if it rides on something keyed. */
-export function lampAt(lamp: Lamp, frame: number, level = 1): LampAt {
+export function lampAt(lamp: SceneLamp, frame: number, level = 1): LampAt {
   const m = objectToMaxAt(lamp.doc, lamp.node, frame);
   const intensity = intensityAt(lamp, frame);
   const centre = new THREE.Vector3().setFromMatrixPosition(m);
@@ -240,6 +243,9 @@ export function lampAt(lamp: Lamp, frame: number, level = 1): LampAt {
   const facing = new THREE.Vector3(0, 0, -1).transformDirection(m);
   return { centre, u, v, facing, radiance: lamp.color.clone().multiplyScalar(intensity * level) };
 }
+
+/** Whether a lamp's rays are all one way (a Direct light), not from a point. */
+export const isParallel = (lamp: Lamp): boolean => lamp.kind === "round" || lamp.kind === "shaft";
 
 /** The strongest radiant intensity a lamp sends (a rectangle's on its axis, W/sr), or a Direct light's irradiance. */
 export function peakOf(lamp: Lamp): number {
@@ -388,7 +394,11 @@ export interface LampTable {
   occluders: [number, number];
 }
 
-/** The passes in the order their rows are packed: six for a film's light passes, then "w", the lamps of a walk through it. */
+/**
+ * The groups in the order their rows are packed, and how the water (waterSurface.ts) draws each: "a" and "e" light it (their light baked on
+ * its plane, planeLight.ts, their shadows soft) and are mirrored in it; "c" is only mirrored; "w" lights it unbaked, for what moves with the page. "b", "d" and "f"
+ * are spare: packed, and shown alone for checks.
+ */
 export const PASS_ORDER = "aebcdfw";
 /** The mask's bit of an occluder no light volume holds (Occluder.inVolume); and the bit a pass's letter stands for. */
 export const LIVE_BIT = 128;

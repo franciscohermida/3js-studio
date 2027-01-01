@@ -6,6 +6,8 @@
 
 import type { BakeRecipe } from "./bake.ts";
 import type { Animation } from "./animation.ts";
+import type { ExposedObject, ObjectChanges } from "./exposed.ts";
+import type { SceneInterface } from "./interface.ts";
 
 export type Id = string;
 export type Vec3 = [number, number, number];
@@ -46,6 +48,12 @@ export interface SceneNode {
   objectOffset?: Transform;
   /** The node this one keeps aiming at, as Max's target cameras and lights do. */
   lookAt?: Id;
+  /** What it turns about or slides along, and how far (joints.ts): nothing turns or moves it another way or past that. */
+  joint?: NodeJoint;
+  /** Moving or turning it turns the joints that carry it (handles.ts), and so whatever it is linked to. */
+  handle?: NodeHandle;
+  /** The point it stands on, and goes with (follows.ts): another node, or one a placed scene hands out. */
+  follows?: NodeFollows;
   /**
    * A camera's background, as Max's Viewport Background (Alt+B) but kept with the camera, so each of a place's paintings
    * stays with the camera it was painted from: an image (an asset key) drawn behind any view looking through the camera,
@@ -75,6 +83,54 @@ export interface SceneNode {
   extensions?: Record<string, Value>;
   /** A note's mark (notes.ts): which note, what kind of mark, a pin's text. On the Notes layer. */
   note?: NodeNote;
+}
+
+/**
+ * A part that turns about one axis at its pivot: a lamp's arm, a door (Max's Rotational Joints, of which it is one axis). Its
+ * angle isn't kept: it is read from the node's rotation (`jointValue`).
+ */
+export interface TurnJoint {
+  kind: "turn";
+  /** The axis, one long, in the node's own axes at its pivot (Max's, Z up): [0, 1, 0] is its Y. */
+  axis: Vec3;
+  /** The node's rotation under its parent at 0°. */
+  zero: Quat;
+  /** How far it turns, in degrees (Max's From and To); both left out, all the way round (Max's Limited, off). */
+  from?: number;
+  to?: number;
+}
+/**
+ * A part that slides along one line: a drawer, a rail (Max's Sliding Joints, of which it is one axis). How far it stands along
+ * it isn't kept: it is read from the node's position (`jointValue`).
+ */
+export interface SlideJoint {
+  kind: "slide";
+  /** The way it slides, one long, in the axes of what it is linked to (Max's, Z up): the rail is that one's, and the part may turn on it. */
+  axis: Vec3;
+  /** The node's position under its parent at 0. */
+  zero: Vec3;
+  /** How far it slides, in the scene's units; both left out, without end. */
+  from?: number;
+  to?: number;
+}
+export type NodeJoint = TurnJoint | SlideJoint;
+
+/**
+ * What makes any object an IK handle (a Point helper, a lamp's own light): it pulls the part it is linked to. Where it
+ * stands is where the joints put it, so nothing of the pose is kept here. `kind` leaves room for other uses of a handle.
+ */
+export interface NodeHandle {
+  kind: "ik";
+  /** How many joints it turns, counted from it up; all that carry it when left out. */
+  joints?: number;
+}
+
+/** What a node stands on. Its transform says where that is; this, what moves it. */
+export interface NodeFollows {
+  /** A node's id, or the ids on the way to one inside placed scenes, joined by "|" (`<desk>|<socket>`). */
+  point: string;
+  /** How far off the point it stands, in the point's own axes (its size left out) and the scene's unit; right on it when left out. */
+  offset?: { position: Vec3; rotation: Quat };
 }
 
 /**
@@ -185,6 +241,19 @@ export const VRAY_DEFAULTS: VRayObjectProperties = {
 
 /** A node's render flags with Max's defaults filled in. */
 export const renderFlagsOf = (node: SceneNode): RenderFlags => ({ ...RENDER_DEFAULTS, ...node.render });
+/** What a renderer goes by for a node: its flags, and not renderable where its layer, or one round that, isn't. */
+export function renderedAs(doc: SceneDocument, id: Id): RenderFlags {
+  const node = doc.nodes[id];
+  if (!node) return RENDER_DEFAULTS;
+  const flags = renderFlagsOf(node);
+  for (let layer: Layer | undefined = doc.layers[node.layer]; layer && flags.renderable; layer = layer.parent ? doc.layers[layer.parent] : undefined) if (layer.renderable === false) flags.renderable = false;
+  return flags;
+}
+/** A flag for an object in a placed scene is on where it and all that places it have it on. */
+export const flagsWithin = (outer: RenderFlags, inner: RenderFlags | undefined): RenderFlags =>
+  inner ? { renderable: outer.renderable && inner.renderable, visibleToCamera: outer.visibleToCamera && inner.visibleToCamera, visibleToReflections: outer.visibleToReflections && inner.visibleToReflections, castShadows: outer.castShadows && inner.castShadows, receiveShadows: outer.receiveShadows && inner.receiveShadows } : outer;
+/** The flags when any is off, else undefined: what a drawing of a placed scene carries for a mesh. */
+export const flagsOff = (flags: RenderFlags): RenderFlags | undefined => (Object.values(flags).every(Boolean) ? undefined : flags);
 export const displayFlagsOf = (node: SceneNode): DisplayFlags => ({ ...DISPLAY_DEFAULTS, ...node.display });
 export const vrayPropertiesOf = (node: SceneNode): VRayObjectProperties => ({ ...VRAY_DEFAULTS, ...node.vray });
 
@@ -226,9 +295,10 @@ export type Base =
    * Another scene placed in this one, an instance of it (as Godot's scenes are, and Max's XRef Scenes): by its file in
    * the host's folder, which is a version (`fridge/v2.scene.json`), with `values` for its exposed settings (each instance
    * its own variant). Drawn and cooked from that file each time, never copied in: a change to the fridge shows in every
-   * kitchen that places it.
+   * kitchen that places it. `changes` holds what this placement did to the objects that scene exposes (exposed.ts): moved,
+   * hidden, or given other values, here and not in the file.
    */
-  | { kind: "scene"; file: string; values?: Params }
+  | { kind: "scene"; file: string; values?: Params; changes?: ObjectChanges }
   /**
    * A procedural graph (docs/graphs.md): geometry operators wired together, as Houdini's SOPs and Blender's geometry
    * nodes are, cooked by packages/cook from open-formats' geometry core. What it makes is never kept in the document.
@@ -317,8 +387,24 @@ export interface PolyMesh {
    * numbered by walking the polygons, as Max does for a mesh just converted.
    */
   edges?: number[];
+  /** The exact surface each polygon lies on, where the engine knows it. Read through `marksOf`, which leaves out marks that no longer fit. */
+  surfaces?: SurfaceMarks;
   /** What is picked at each level, and the level it was left at: what the object passes up its stack. */
   selection?: SubObjectSelection;
+}
+
+/**
+ * Which plane, cylinder, cone, sphere or torus each polygon of a mesh lies on, as open-formats' engine marks them. It
+ * changes nothing drawn, and a studio that doesn't know it leaves it where it is: `of` then tells
+ * that the mesh has changed under it.
+ */
+export interface SurfaceMarks {
+  /** Each surface: its kind (`SURFACE_KINDS`), then the engine's ten numbers (a point, an axis, a radius, a second size, two tolerances). */
+  list: number[][];
+  /** For each polygon, the place of its surface in `list`, from 1; 0 for none known. */
+  polygons: number[];
+  /** `meshSum` of the points and polygons these are true of. */
+  of: number;
 }
 
 /**
@@ -436,6 +522,11 @@ export interface SceneDocument {
   /** Other apps' data on the scene, each under the app's name: kept as it is, never read by the studio. */
   extensions?: Record<string, Value>;
   /**
+   * The project folder the scenes it places are read from, by its host's name (`{ kind: "scene", file }` names a file in it). Left out of a
+   * scene file that stands in that folder itself, which is then the one meant wherever the folder is copied; and by files saved before this.
+   */
+  placesFrom?: string;
+  /**
    * Max's System Unit: what one unit of the scene is. New scenes are in metres, as three.js, glTF and the apps that host
    * here are; one left out is in inches, Max's default, which every scene saved before this was drawn and lit as.
    * Changing it changes what the numbers mean, not the numbers (as Max's System Unit Setup does).
@@ -476,6 +567,10 @@ export function inSceneUnits<P extends Record<string, unknown>>(doc: SceneDocume
  */
 export interface AssetSettings {
   exposed: { key: string; label?: string; path: string }[];
+  /** What it publishes to a person, an agent and a game: inputs, parts with states, and the events that move them (interface.ts). */
+  interface?: SceneInterface;
+  /** The objects it hands to whoever places it, each by a name: theirs to move, turn, hide and set (exposed.ts). */
+  objects?: ExposedObject[];
 }
 
 /** Max's Render Setup: what to render, at what size and how far. */
@@ -578,6 +673,15 @@ export function newId(): Id {
   return Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
 }
 
+/** The files of the scenes it places, each once. */
+export const placedFilesOf = (doc: SceneDocument): string[] => [...new Set(Object.values(doc.objects).flatMap((o) => (o.base.kind === "scene" ? [o.base.file] : [])))];
+
+/** A document as it is written into a folder of scenes: that folder isn't named, being where the file stands; another its placed scenes come from is. */
+export function asKeptIn(doc: SceneDocument, folder: string, from: string | undefined = doc.placesFrom): SceneDocument {
+  const { placesFrom: _, ...rest } = doc;
+  return from && from !== folder && placedFilesOf(doc).length ? { ...rest, placesFrom: from } : rest;
+}
+
 /** The nodes showing an object: more than one means instances. */
 export function nodesShowing(doc: SceneDocument, object: Id): SceneNode[] {
   return Object.values(doc.nodes).filter((n) => n.object === object);
@@ -616,15 +720,19 @@ export function isShown(doc: SceneDocument, node: SceneNode): boolean {
 /** A node's children. */
 export const childrenOf = (doc: SceneDocument, id: Id | null): SceneNode[] => Object.values(doc.nodes).filter((n) => n.parent === id);
 
-/** A node and everything under it. */
+/** A node and everything under it, itself first and each before its own children. */
 export function subtree(doc: SceneDocument, id: Id): SceneNode[] {
+  const root = doc.nodes[id];
+  if (!root) return [];
+  // Read once: asked for each node's children in turn, a scene of a few hundred took a millisecond a call.
+  const under = new Map<Id, SceneNode[]>();
+  for (const n of Object.values(doc.nodes)) if (n.parent) under.get(n.parent)?.push(n) ?? under.set(n.parent, [n]);
   const out: SceneNode[] = [];
   const visit = (n: SceneNode) => {
     out.push(n);
-    for (const c of childrenOf(doc, n.id)) visit(c);
+    for (const c of under.get(n.id) ?? []) visit(c);
   };
-  const root = doc.nodes[id];
-  if (root) visit(root);
+  visit(root);
   return out;
 }
 

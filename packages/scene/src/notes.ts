@@ -5,7 +5,8 @@
 //
 // A note's camera is in the document's axes (three.js: y up) and the scene's units, as transforms are; the agent tools
 // and the script API give points in Max's axes, as everything else they give.
-import type { Id, Vec3 } from "./document.ts";
+import type { Id, SceneDocument, Vec3 } from "./document.ts";
+import type { Change } from "./paths.ts";
 
 /**
  * A note's marks are ordinary objects of the scene: a stroke, line, arrow, measure or
@@ -27,6 +28,26 @@ export interface NodeNote {
 
 /** The layer a note's marks live on: never rendered, exported or cooked. */
 export const NOTES_LAYER = "notes";
+
+/**
+ * Whether a step changed notes and their marks alone (drawn, moved, deleted): nothing the model, a generator, a graph or
+ * a renderer reads.
+ */
+export function changesOnlyNotes(doc: SceneDocument, changes: readonly Change[]): boolean {
+  if (!changes.length) return false;
+  const marks = new Set<Id>();
+  const add = (n: { id?: Id; object?: Id | null; note?: unknown } | null | undefined) => {
+    if (!n?.note) return;
+    if (n.id) marks.add(n.id);
+    if (n.object) marks.add(n.object);
+  };
+  for (const n of Object.values(doc.nodes)) add(n);
+  // A mark just deleted is only in what the change replaced.
+  for (const c of changes) if (/^node:[^/]+$/.test(c.path)) add(c.before as never);
+  const own = (path: string) => path.startsWith("note:") || path === `layer:${NOTES_LAYER}` || marks.has(/^(?:node|object):([^/]+)/.exec(path)?.[1] ?? "");
+  // Something real linked under a mark moves with it.
+  return changes.every((c) => own(c.path)) && !Object.values(doc.nodes).some((n) => !n.note && n.parent && marks.has(n.parent));
+}
 
 /** What is wrong with a node's `note`, or null. */
 export function nodeNoteProblem(n: unknown): string | null {

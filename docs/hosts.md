@@ -22,6 +22,7 @@ studio ships in that app, and the app's own JSON stays the source of truth.
 }
 ```
 
+`plugins` beside `hosts` lists folders of plugins kept in other repos ([plugins/README.md](../plugins/README.md)).
 `watch` lists folders under `root` the dev server also watches (data a module reads at run time, such as
 annotations). `module` may be left out for a host with assets only and no generators: it then has
 no packages and draws nothing of its own. Restart the dev server after changing it. The dev server imports `module` by path (`virtual:studio-hosts`), lets the page
@@ -148,7 +149,8 @@ studio never imports the app beyond its host module.
   `skip/v2.scene.json`, each a whole scene document. **Open** loads one in place of the scene; **Save** writes it back
   (only the top-level keys that changed are rewritten); **Save as New Version** writes the next `v<N>` beside the newest
   and goes on with it open, the one opened left as it was. Which version the app draws is the app's to say. The open
-  asset survives a reload, as a set piece does.
+  asset survives a reload, as a set piece does. A file written again since this tab opened it is never saved over without
+  asking: the server marks each state of a file (`ETag`), and a save names the one it knows (`If-Match`; `newerFile.ts`).
 - **For an agent**: `open_host_asset` lists a host's asset files or opens one, and `save_host_asset` writes the scene
   as a host's file (then open), back into the open one, or as its next version (docs/scripting.md).
 - **Images.** A scene file carries no images. A camera's background (`node.background.image`) may name a path under
@@ -164,6 +166,9 @@ studio never imports the app beyond its host module.
   - A node marked `piece: true` is cooked apart with what is under it, and handed back with its pivot: a lid, a door.
   - `asset.exposed` lists what a use of the asset may set, each a key and a path in the document
     (`modifier:<id>/params/seed`).
+  - `asset.interface` publishes more, for a person, an agent and a game: named inputs that each drive several paths or a
+    clip, states, the events that move between them, and the objects a click on which sends an event or turns a switch over ([runtime.md](runtime.md)). A placement sets its inputs in the same
+    `values`, by their keys. Cooked with none, a scene stands as its inputs start, not as its author left it.
   - **Scenes in scenes** (Max's XRefs and Containers are the precedent). Everything is a scene, and a scene placed in another is an instance of it (as Godot has it):
     `{ kind: "scene", file, values }`, the file a version (`fridge/v2.scene.json`), `values` for its exposed settings.
     It is cooked from its file each time, never copied in, in its own unit, and set where the node stands; its pieces
@@ -171,10 +176,42 @@ studio never imports the app beyond its host module.
     names its own file in `within` (`cookAsset(doc, host, { within: ["kitchen/v1.scene.json"] })`; the studio does for
     the scene it has open); left out, a scene placing itself is cooked one level deep before the refusal. **Place**
     beside each scene in the Set Pieces and Assets window places one at the origin. The cooker reads a placed scene
-    through the host's `sceneOf(file)`. Selected, a placed scene shows the settings it exposes in the Modify panel,
+    through the host's `sceneOf(file)`. The studio draws it from its parts, so a value that moves, hides, dims or recolours one shows at once, and one that changes geometry cooks that scene alone; a placement with modifiers of its own
+    is cooked whole, since they bend it as one piece. Its lights light the scene that places it ([runtime.md](runtime.md#a-scene-that-places-scenes)). Selected, a placed scene shows the settings it exposes in the Modify panel, under Controls,
     each key once, ranged as the setting it writes, its lengths in this scene's unit; a change is this placement's
     value (`values`), and the scene's own stays its default. A setting nothing reads (a primitive's `segs` where Max's sphere says
     `segments`, a modifier's misspelt setting) is said in `problems`, since the engine would take its default unsaid. An app may call some scenes assets, for what it catalogues and places.
+  - **The folder they come from** (`placesFrom`, a host's name): `file` is a path in one project folder, and the scene says which, so a `.3js`, an autosave, a shared scene or a copy pasted in another tab
+    finds what it places in whatever order `hosts.local.json` lists the folders. One folder a scene: Place from another, or a merge of a scene that places from another, is refused with why. A scene file
+    saved in that same folder leaves it out, so a folder copied to another project places its own. One that says none (saved before 2026-12-28) is read as before: from its own folder, else from the first listed. Where the folder isn't there the
+    scene opens all the same, draws none of them, keeps them, and the status bar names the folder and the files; a file missing from a folder that is there is named too, however deep. The name is this machine's
+    (`name` in `hosts.local.json`): give a project the same one on each.
+  - **Exposed objects.** `asset.objects` lists the objects a scene lets whoever places it move: `{ node, name, kind, doc }`, any object under any
+    name, `kind` and `doc` in the author's own words. A name is used once and has no `/`, so an object is found from outside by the names to it:
+    `Desk/Lamp`, and `Desk/Lamp/Bulb` for what a scene inside exposes in turn. One level that doesn't expose closes what is under it.
+    - **What a placement changes** is kept on it, beside `values`: `{ kind: "scene", file, values, changes }`. `changes` goes by the object's id (joined by `|` through scenes inside),
+      not by its name, so a renamed object stays bound. Each holds only what differs from the source: `position`, `rotation`, `scale` (under its parent there, in that scene's unit), `hidden`, and
+      `values` where the object is a placed scene. The placed file and its other placements don't change, and what wasn't changed follows the file.
+      Of a change made in the inner scene and one made outside it, the outer wins.
+    - **What an input sets is the input's.** Where one of the source's inputs moves an object, a change of the same thing is refused, naming the input. If the source gains
+      the input later, the change waits, does nothing, and says so. So does one whose object is gone from the source.
+    - **An exposed IK handle hands out the arm it moves** (`handle` on a node, [runtime.md](runtime.md#an-ik-handle)): the joints it moves are kept in `changes` as `rotation`, or `position` for one that slides, on each
+      joint's own id, taken only while an exposed handle moves that joint, and only that. A joint an input sets is moved by its value. All of it is one thing to put back or
+      to apply: the pose, the list says, wherever its parts are kept.
+    - **In the studio:** a click takes the placement whole. The handle of a scene placed in the open one is always shown, and is picked and moved without opening it; one deeper, while what holds it is selected or opened. Opened (Group > Open, or Pick in Views in the Modify panel), each exposed object is picked, moved, turned, scaled and hidden with
+      the usual tools, and its own controls are in the Modify panel. They are listed there under Objects Inside, and under the placed scene in the Scene Explorer: pressed in either, one is picked.
+      The panel of one says the way to it (Room, Desk, Lamp), each part going back to that, and Escape goes one level out. The panel lists what differs, with an arrow that puts each back, and Revert All. **Apply to Source** writes the next version of
+      the source with it, after listing the other placements of that version in the open scene, which follow unless told to stay. Other scenes keep the version they name.
+      A placement with modifiers of its own can't be opened, and what is inside can't be keyed, deleted or cloned from outside.
+    - **Versions.** The panel says a scene by its name and version: `desk/v2` and `runs/desk-v2` are both "desk, version 2". A newer one in the same folder under the same name is said there,
+      and Update places it in one step: only `file` changes, so `values` and `changes` stay, and those the new version has no use for are listed and kept. **Open Scene**, there and on a right click
+      in the Scene Explorer, opens the file in a tab of its own; what is saved in it, or a new version, shows in this one on a dev server that watches the folder.
+    - **Make a Scene** (Group menu, right click) writes the selection as a scene of its own in the host's folder and places it where it stood, each object exposed. It refuses what
+      would be lost, saying what to do: what has keys, or what the open scene drives or exposes (its materials too); a camera, a Dome or a Sun & Sky; half of a Boolean; an object with baked light, or that uses an image or an import the open scene carries;
+      objects linked under different parents; and objects whose render properties differ, since a placement has one set. **Take Apart** brings a placement's objects into the open scene as they stand, on the placement's layer. What its scene published and its keys stay in its file, and
+      lights that lit that scene alone come switched off.
+      Undo of either takes the scene back and leaves the files.
+    - `cookAsset` and `packages/runtime` apply `changes` at every depth; a use of the asset itself takes them in `cookAsset(doc, host, { values, changes })`.
   - `extensions`, on the document or a node, holds the app's own data under its name (`"my-game": {...}`): footprint,
     spots, slots, what drives a piece, emitters. The studio keeps it as it is and never reads it.
 - **Load the engine first.** An app awaits `loadModifiers()` from `@open-formats/three-modifiers` before its first
@@ -198,7 +235,26 @@ studio never imports the app beyond its host module.
   Clone's Instance) and a material come out in `instances` as one geometry in the object's own space (Max's axes, Z up, metres; the matrices bring it into three's) and each
   node's place (`nodes`, `matrices`), for an InstancedMesh, cooked once, instead of one mesh each. Never grouped: a
   stack that reads other objects (Boolean, Conform, Path Deform, Loft, a picked spline), a generator, a graph, a placed scene, a
-  piece, a mirrored node, a node the timeline moves. Off by default, so an app that doesn't ask sees no change.
+  piece, a mirrored node, a node the timeline moves, a node whose material reads the object's own space (next). Off by default, so an app that doesn't ask sees no change.
+- **Packed copies as instances.** With the same option a graph's packed copies (Copy to Points' Pack and Instance) come out in `instances` too, those of
+  a placed scene's graphs included: an entry for each geometry packed and each material on it, with every copy's place in metres. `nodes` then names the graph's
+  one node for each copy, and `scene` the file whose document has the material, as a mesh's. 20,000 copies of a 464-triangle tuft cook in 0.1 s to 1.3 MB,
+  against 9.28 M triangles, 668 MB and 16 s written out. No matrix mirrors: copies a negative scale turns over are an entry of their own, on a geometry turned for them, since one
+  instanced draw can't turn some of its faces round. Fewer than `min` of a kind come as meshes. They stay in the node's mesh, and `problems` says so, in a piece, on a node a clip moves, under a
+  modifier (it bends the copies), with a material that reads the object's own space, and where each copy was given a value of its own (a colour, a number), which one shared geometry can't hold.
+  `{ instances: { clones: false } }` takes the packed copies alone and leaves nodes that share an object as meshes, for an app that moves each node; a node a clip moves
+  keeps its instances there, as the app moves them with it, by the clip's tracks for that node. `packages/runtime` asks for that, and draws them as an InstancedMesh in the node's object.
+- **A material that reads the object's own space** (a Code Map's `p`, a map on Object XYZ, MaterialX's object position) needs that
+  space back, since cooked vertices stand in the asset's. Such a mesh comes with a `space` matrix: the object's own space (Max's axes, in the
+  unit of the scene that holds the object) in the geometry's. To draw it as the studio does, give the mesh that matrix and
+  the geometry `inOwnSpace(mesh)`, and don't merge it with others or draw it instanced. In a scene placed inside another, it is the inner
+  object's own space, so a map lands the same wherever the scene is placed, turned or scaled, however deep. A height (a bump slot) doesn't
+  follow a placement's size yet: its number is taken in the unit of the scene that is drawn. The geometry itself is as it
+  always was, so an app that draws no such material can pass `space` over. `readsOwnSpace(doc, material)` in `@3js-studio/scene` is the rule.
+- **Lights.** `cookAsset` gives the lights that are on as `lights`, a piece's own as `piece.lights` (in the piece's space, as its
+  meshes): each its node, name, type, settings with their lengths in metres, and `matrix`, where it stands (Max's axes: it shines down its own
+  −Z). The lights of the scenes it places are among them, at any depth, each with the `scene` it came from, its node in there (`inside`) and the values its placement gives; not those kept to their own scene (Light Where Placed off), nor
+  a placed scene's Dome or Sun & Sky. An app that lights with its own ignores them; the runtime's copies have them as three.js lights.
 - **Animation** (0.2.26). The timeline's named ranges (Time Configuration's
   Ranges, `animation.clips`: a name, start and end frames, Loop) come out of `cookAsset` as `clips`, each:
   - `clip`, a three.js `AnimationClip` whose tracks are `<name>.position`, `.quaternion` and `.scale`: each moving

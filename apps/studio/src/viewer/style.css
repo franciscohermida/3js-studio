@@ -1,0 +1,75 @@
+/* The page of a scene that is only looked at, and those that say there is none to see (open.ts, pages.ts): the studio's colours, and none of its panels. */
+:root { color-scheme: dark; }
+html, body, #app { height: 100%; margin: 0; }
+body { background: #15181d; }
+.shared { position: fixed; inset: 0; font: 14px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif; color: #dfe4ea; }
+.shared *, .shared *::before { box-sizing: border-box; }
+.shared [hidden] { display: none !important; }
+.shared h1 { margin: 0; font-size: 15px; font-weight: 600; }
+.shared :is(button, a, select, input, summary, canvas):focus-visible { outline: 2px solid #f0b23e; outline-offset: 2px; }
+.shared canvas:focus-visible { outline-offset: -3px; }
+.shared :is(button, select, .main) { font: inherit; color: inherit; min-height: 32px; padding: 0 12px; border: 1px solid #424b57; border-radius: 4px; background: #252a31; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
+.shared :is(button, .main):hover { background: #2d333b; }
+.shared button:disabled { opacity: 0.45; cursor: default; }
+.shared .main { background: #f0b23e; border-color: #f0b23e; color: #15181d; font-weight: 600; }
+.shared .main:hover { background: #ffc65c; }
+
+.says-only { display: grid; align-content: center; justify-items: start; gap: 12px; max-width: 34rem; margin: auto; padding: 24px; overflow: auto; }
+.says-only h1 { font-size: 20px; line-height: 1.3; }
+.says-only p { margin: 0; color: #a9b2bc; }
+.says-only .links { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-top: 8px; }
+.says-only a:not(.main) { color: #a9b2bc; }
+
+.viewer .stage { position: absolute; inset: 0; background: #343b44; }
+.viewer canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+/* Over the picture, and out of its way: only what can be pressed takes a press. */
+.viewer > :not(.stage) { position: absolute; pointer-events: none; }
+.viewer > :not(.stage) :is(button, a, select, input, label, .panel) { pointer-events: auto; }
+.viewer header { inset: 0 0 auto; display: flex; align-items: center; gap: 10px; padding: max(10px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) 28px max(14px, env(safe-area-inset-left)); background: linear-gradient(#15181dd9, #15181d00); }
+.viewer header h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.viewer header > :not(h1) { flex: none; }
+.viewer .gap { flex: 1 1 0 !important; }
+.viewer .faint { color: #a9b2bc; font-size: 12px; }
+.viewer .quiet { color: #dfe4ea; }
+.viewer .foot { inset: auto 0 0; display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; padding: 14px max(14px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left)); }
+.viewer .cameras select { max-width: 44vw; background: #1c2026e6; }
+.viewer .side { margin-left: auto; min-width: 0; }
+.viewer .says { inset: 56px 0 auto; margin: 0 auto; width: fit-content; max-width: min(34rem, calc(100% - 28px)); padding: 8px 14px; border-radius: 4px; background: #1c2026f2; border: 1px solid #323943; }
+
+.play { width: 292px; max-width: calc(100vw - 28px); background: #1c2026f2; border: 1px solid #323943; border-radius: 6px; }
+.play:not([open]) { width: auto; }
+.play summary { min-height: 32px; padding: 0 12px; display: flex; align-items: center; gap: 8px; font-weight: 600; cursor: pointer; list-style: none; }
+.play summary::-webkit-details-marker { display: none; }
+.play summary::before { content: ""; width: 7px; height: 7px; border: solid #a9b2bc; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+.play[open] summary::before { transform: translateY(-2px) rotate(45deg); }
+.controls { display: grid; gap: 10px; padding: 4px 12px 12px; max-height: min(52vh, 420px); overflow: auto; overscroll-behavior: contain; }
+.controls .row { display: grid; grid-template-columns: 92px minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.controls :is(label, .label) { color: #a9b2bc; overflow-wrap: anywhere; }
+.controls input[type="range"] { width: 100%; min-width: 0; height: 28px; margin: 0; accent-color: #f0b23e; }
+.controls input[type="checkbox"] { width: 18px; height: 18px; margin: 0; accent-color: #f0b23e; }
+.controls input[type="color"] { width: 48px; height: 28px; padding: 2px; border: 1px solid #424b57; border-radius: 4px; background: none; }
+.controls :is(input[type="number"], input[type="text"]) { font: inherit; color: inherit; width: 100%; min-height: 28px; padding: 0 8px; border: 1px solid #424b57; border-radius: 4px; background: #15181d; }
+.controls output { min-width: 34px; text-align: right; font-variant-numeric: tabular-nums; }
+.controls .events { display: flex; flex-wrap: wrap; gap: 6px; }
+.controls .states { grid-column: 2 / -1; display: flex; flex-wrap: wrap; border: 1px solid #424b57; border-radius: 4px; overflow: hidden; }
+.controls .states button { flex: 1 1 auto; min-height: 28px; border: 0; border-radius: 0; background: #15181d; }
+.controls .states button:hover { background: #2d333b; }
+.controls .states [aria-checked="true"] { background: #f0b23e; color: #15181d; font-weight: 600; }
+.controls .states .coming { background: #f0b23e40; }
+.controls .back { justify-self: end; min-height: 28px; font-size: 12px; color: #a9b2bc; }
+
+/* A finger wants more room than a pointer. */
+@media (pointer: coarse) {
+  .shared :is(button, select, .main), .play summary { min-height: 40px; }
+  .controls :is(.states button, input) { min-height: 36px; }
+}
+/* On a narrow page the controls take the whole foot, under the cameras. */
+@media (max-width: 699px) {
+  .viewer .foot { flex-wrap: wrap; }
+  .viewer .side:has(.play[open]) { width: 100%; }
+  .viewer .play[open] { width: 100%; }
+  .controls { max-height: 38vh; }
+}
+@media (max-width: 420px) {
+  .viewer .faint { display: none; }
+}

@@ -21,13 +21,12 @@ It follows curved seams on curved surfaces and stays editable.
 - **A plain box:** 12 triangles a stitch. It reads as stitching from a metre away.
 - **With a Chamfer:** for close-ups. Keep the Chamfer's segments low: 2 segments make 300 triangles a stitch.
 
-Thread colour matters more than shape. A stitch the leather's colour reads as "no stitching" at a viewer's distance
-(seen in a review).
+Thread colour matters more than shape. A stitch the leather's colour reads as "no stitching" at a viewer's distance.
 
 **The other ways, measured:**
 - **Path Deform** on a straight row gives the same result. It lays the path's start at the object's pivot, so the stitch
   must stand at the seam's first point (Max's Move to Path).
-- **Stitches baked by a script** look no better, lose the parameters, and took 3 times A2's cook time in the trial.
+- **Stitches baked by a script** look no better, lose the parameters, and took 3 times the Array's cook time in the trial.
 - **A lofted strip with a Checker map** is the cheapest. It reads at a distance but looks printed close up.
   - Make it with Loft (`mapCoords: true`, Length Repeat = the stitch count) and a thin rectangle as its section.
   - Set the Checker's V Tiling to 0.5.

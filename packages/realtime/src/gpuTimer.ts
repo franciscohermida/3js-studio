@@ -1,43 +1,35 @@
 // WebGPU timestamp-query profiler for measuring per-pass GPU cost in milliseconds with zero stalls.
 // Supports both custom GPUComputePassEncoder timestamps and three.js render pass timestamps.
 
-/** The passes timed: the water's three cooks (its tiles, its fine and wide grids of steps), the beam's air, the steam, and three's render passes as one. */
-export type PassSlot = "waterTiles" | "waterFine" | "waterWide" | "planeLight" | "air" | "steam" | "render";
-
-const SLOTS: readonly PassSlot[] = ["waterTiles", "waterFine", "waterWide", "planeLight", "air", "steam", "render"];
 const RING = 4;
 
 interface SlotState {
-  startNs: number;
-  ms: number;
   emaMs: number;
   /** The frame (beginFrame's count) the slot's pass last ran in. */
   usedAt: number;
 }
 
-/**
- * Hardware GPU pass timer backed by WebGPU `timestamp-query` (falls back to CPU wall-clock timings
- * when the adapter doesn't expose `timestamp-query`).
- */
-export class GpuPassTimer {
+/** The GPU times of a page's own compute passes, by the names it gives them (31 at most), by WebGPU's `timestamp-query`; every time is 0 on an adapter without it (`supported`). */
+export class GpuPassTimer<Slot extends string> {
   readonly supported: boolean;
   private readonly device: GPUDevice | null;
+  private readonly names: readonly Slot[];
   private readonly querySet: GPUQuerySet | null = null;
   private readonly resolveBuf: GPUBuffer | null = null;
   private readonly readBufs: GPUBuffer[] = [];
   private readonly mapped: boolean[] = [];
   private frameRing = 0;
-  private readonly cpuStarts = new Map<PassSlot, number>();
-  private readonly slots: Record<PassSlot, SlotState>;
+  private readonly slots: Record<Slot, SlotState>;
   private activeSlotMask = 0;
   private readonly ringMasks: number[] = new Array<number>(RING).fill(0);
 
-  constructor(device: GPUDevice | null) {
+  constructor(device: GPUDevice | null, names: readonly Slot[]) {
     this.device = device;
+    this.names = names;
     this.supported = Boolean(device && device.features.has("timestamp-query"));
-    this.slots = Object.fromEntries(SLOTS.map((k) => [k, { startNs: 0, ms: 0, emaMs: 0, usedAt: -1e9 }])) as Record<PassSlot, SlotState>;
+    this.slots = Object.fromEntries(this.names.map((k) => [k, { emaMs: 0, usedAt: -1e9 }])) as Record<Slot, SlotState>;
     if (this.supported && device) {
-      const count = SLOTS.length * 2;
+      const count = this.names.length * 2;
       this.querySet = device.createQuerySet({ type: "timestamp", count });
       const byteSize = count * 8;
       this.resolveBuf = device.createBuffer({
@@ -67,9 +59,9 @@ export class GpuPassTimer {
    * Returns a `GPUComputePassTimestampWrites` descriptor for a custom compute pass,
    * or `undefined` if hardware timestamps aren't available.
    */
-  computeTimestampWrites(slot: PassSlot): GPUComputePassTimestampWrites | undefined {
+  computeTimestampWrites(slot: Slot): GPUComputePassTimestampWrites | undefined {
     if (!this.supported || !this.querySet) return undefined;
-    const idx = SLOTS.indexOf(slot);
+    const idx = this.names.indexOf(slot);
     this.activeSlotMask |= 1 << idx;
     this.slots[slot].usedAt = this.frame;
     return {
@@ -79,30 +71,8 @@ export class GpuPassTimer {
     };
   }
 
-  /** Mark CPU start of a pass (used for passes rendered through three.js or fallback when no GPU timestamps). */
-  beginCpuPass(slot: PassSlot): void {
-    this.cpuStarts.set(slot, performance.now());
-  }
-
-  /** Mark CPU end of a pass; updates slot directly if GPU timestamp wasn't recorded for this slot. */
-  endCpuPass(slot: PassSlot): void {
-    const start = this.cpuStarts.get(slot);
-    if (start === undefined) return;
-    const idx = SLOTS.indexOf(slot);
-    if ((this.activeSlotMask & (1 << idx)) !== 0) return;
-    const dt = performance.now() - start;
-    this.recordSample(slot, dt);
-  }
-
-  /** Records a GPU timestamp value (ms) from three.js's own `renderer.resolveTimestampsAsync`. */
-  recordGpuMs(slot: PassSlot, ms: number): void {
-    if (!Number.isFinite(ms) || ms < 0 || ms > 500) return;
-    this.recordSample(slot, ms);
-  }
-
-  private recordSample(slot: PassSlot, ms: number): void {
+  private recordSample(slot: Slot, ms: number): void {
     const s = this.slots[slot];
-    s.ms = ms;
     s.emaMs = s.emaMs === 0 ? ms : s.emaMs * 0.88 + ms * 0.12;
   }
 
@@ -112,7 +82,7 @@ export class GpuPassTimer {
     const ringIdx = this.frameRing % RING;
     const dst = this.readBufs[ringIdx];
     if (!dst || this.mapped[ringIdx]) return;
-    const count = SLOTS.length * 2;
+    const count = this.names.length * 2;
     encoder.resolveQuerySet(this.querySet, 0, count, this.resolveBuf, 0);
     encoder.copyBufferToBuffer(this.resolveBuf, 0, dst, 0, count * 8);
     this.ringMasks[ringIdx] = this.activeSlotMask;
@@ -131,13 +101,13 @@ export class GpuPassTimer {
       .mapAsync(GPUMapMode.READ)
       .then(() => {
         const vals = new BigUint64Array(dst.getMappedRange());
-        for (let i = 0; i < SLOTS.length; i++) {
+        for (let i = 0; i < this.names.length; i++) {
           if ((mask & (1 << i)) === 0) continue;
           const t0 = vals[i * 2] ?? 0n;
           const t1 = vals[i * 2 + 1] ?? 0n;
           if (t1 >= t0) {
             const ms = Number(t1 - t0) * 1e-6;
-            if (ms >= 0 && ms < 500) this.recordSample(SLOTS[i]!, ms);
+            if (ms >= 0 && ms < 500) this.recordSample(this.names[i]!, ms);
           }
         }
         dst.unmap();
@@ -152,22 +122,9 @@ export class GpuPassTimer {
    * Current smoothed milliseconds for a slot; 0 for a pass that hasn't run in the last few frames (its average would otherwise go
    * on counting in a frame's sum: the steam's, all through the walk).
    */
-  msOf(slot: PassSlot): number {
+  msOf(slot: Slot): number {
     const s = this.slots[slot];
     return this.frame - s.usedAt > 8 ? 0 : s.emaMs;
-  }
-
-  /** Current raw latest milliseconds for a slot. */
-  rawMsOf(slot: PassSlot): number {
-    return this.slots[slot].ms;
-  }
-
-  /** Reset EMA smoothing (e.g. after switching preset or toggling effects). */
-  reset(): void {
-    for (const k of SLOTS) {
-      this.slots[k].ms = 0;
-      this.slots[k].emaMs = 0;
-    }
   }
 
   dispose(): void {

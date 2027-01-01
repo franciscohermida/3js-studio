@@ -6,4 +6,5 @@
 export { bakeLight } from "./bake";
 export type { Bake, BakedAtlas, BakeNode, BakeOptions, BakeProgress, BakeSpec } from "./bake";
 export { convolve, BoaRayRenderer } from "./renderer";
-export type { BoaRayEdit, BoaRayFile, BoaRayFrame, BoaRayOptions, BoaRayScene } from "./renderer";
+export type { BoaRayEdit, BoaRayFile, BoaRayFrame, BoaRayLook, BoaRayOptions, BoaRayScene } from "./renderer";
+export type { BoaRayProblem } from "./gpu";

@@ -167,7 +167,8 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ## three.js
 
-`src/look.ts`: the AgX and Khronos PBR Neutral tone curves, after three.js's.
+`src/look.ts`: the AgX and Khronos PBR Neutral tone curves, after three.js's. `src/follows.ts`: how the turn of a matrix is told (`matrixTurn`), which
+`packages/script/src/link.ts` has too (`decompose`), after its Quaternion and Matrix4.
 
 ```
 The MIT License

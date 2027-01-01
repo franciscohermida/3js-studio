@@ -61,7 +61,9 @@ export const generatorType = (type: string) => generatorTypes.value.get(type);
 
 /**
  * The scenes a scene places, as read from the host's folder (generators.ts sets `docOf`): a document, or null while
- * it is on its way or isn't there. `placedVersion` counts arrivals, so what shows their settings looks again.
+ * it is on its way or isn't there. `placedVersion` counts arrivals, so what shows their settings looks again. `from` is the
+ * folder the open scene's come from, for what is saved to say: as it says itself, else the one they were found in;
+ * undefined while none was found, since a guess written down would hide them for good.
  */
-export const placedScenes: { docOf: (file: string) => SceneDocument | null; self: () => string | null; host: () => string | null } = { docOf: () => null, self: () => null, host: () => null };
+export const placedScenes: { docOf: (file: string) => SceneDocument | null; self: () => string | null; host: () => string | null; from: (doc: SceneDocument) => string | undefined; using: (doc: SceneDocument) => string | undefined } = { docOf: () => null, self: () => null, host: () => null, from: (doc) => doc.placesFrom, using: (doc) => doc.placesFrom };
 export const placedVersion = ref(0);

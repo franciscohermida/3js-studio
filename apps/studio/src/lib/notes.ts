@@ -22,6 +22,7 @@ import { Line2NodeMaterial, SpriteNodeMaterial } from "three/webgpu";
 import { ref, shallowRef, watch } from "vue";
 
 import { currentTime } from "./animation.ts";
+import { keyTaken } from "./popups.ts";
 import { snapPoint } from "./snaps.ts";
 import { actions, docVersion, model, nodeIdOf, onToolChange, sceneView, selected, selection, selectionFilter, viewports, viewShows, world } from "./studio.ts";
 
@@ -209,7 +210,7 @@ export function updateNote(id: Id, patch: Partial<Pick<NoteRecord, "name" | "des
       for (const [key, value] of Object.entries(patch)) model.set(`note:${id}/${key}`, (value === "" && key === "description" ? undefined : value) as never);
       if (patch.color) for (const mark of marksOf(id)) model.set(`node:${mark}/wireColor`, patch.color);
       // Its marks named after it follow a new name ("Note 1 Pin 1" stayed so once the pin's text named the note, and the
-      // Scene Explorer listed it under the old one: the notes video, 2026-12-13). A mark renamed by hand keeps its name.
+      // Scene Explorer listed it under the old one, 2026-12-13). A mark renamed by hand keeps its name.
       const name = patch.name?.trim();
       if (name && name !== oldName)
         for (const node of Object.values(model.doc.nodes))
@@ -329,8 +330,8 @@ function makeMark(noteId: Id, m: MarkInput): Id | null {
   let base: SceneObject["base"];
   if (m.kind === "pin") {
     // About 28 pixels where the view sees it, at most half a grid square: sized by the grid alone, a pin on a 28 cm
-    // radio under a 1 m grid drew a cross 50 cm across, its arms long lines through the whole shot (the notes video,
-    // 2026-12-13).
+    // radio under a 1 m grid drew a cross 50 cm across, its arms long lines through the whole shot
+    // (2026-12-13).
     const v = viewports.value;
     const camera = v?.activeView.camera;
     const near = camera ? camera.getWorldPosition(new THREE.Vector3()).distanceTo(origin) * 0.025 : Infinity;
@@ -480,6 +481,32 @@ export function lookAtNote(id: Id): void {
 
 const overlay = new THREE.Group();
 overlay.name = "notes";
+/** The notes there are, and apart from them what follows the pointer (the mark being drawn, the plane under it). */
+const drawnNotes = new THREE.Group(), drawnDraft = new THREE.Group();
+overlay.add(drawnNotes, drawnDraft);
+
+/**
+ * Materials kept, one for each look. Made anew with every redraw, each pointer move compiled its shaders again: the
+ * picture fell behind the pointer, and points of a stroke were lost.
+ */
+const lineMaterials = new Map<string, Line2NodeMaterial>();
+const spriteMaterials = new Map<THREE.Texture, SpriteNodeMaterial>();
+function lineMaterial(colour: string, linewidth: number, opacity: number, depthTest: boolean): Line2NodeMaterial {
+  const key = `${colour}|${linewidth}|${opacity}|${depthTest}`;
+  let made = lineMaterials.get(key);
+  // A colour being picked makes some for every shade it passes.
+  if (!made && lineMaterials.size > 200) {
+    for (const m of lineMaterials.values()) m.dispose();
+    lineMaterials.clear();
+  }
+  if (!made) lineMaterials.set(key, (made = new Line2NodeMaterial({ color: new THREE.Color(colour), linewidth, worldUnits: false, transparent: true, opacity, depthTest, depthWrite: false })));
+  return made;
+}
+function spriteMaterial(map: THREE.Texture): SpriteNodeMaterial {
+  let made = spriteMaterials.get(map);
+  if (!made) spriteMaterials.set(map, (made = new SpriteNodeMaterial({ map, sizeAttenuation: false, depthTest: false, depthWrite: false, transparent: true })));
+  return made;
+}
 
 const textures = new Map<string, { texture: THREE.CanvasTexture; aspect: number }>();
 /** A label as a texture: text on a dark rounded box, edged in the note's colour. */
@@ -491,6 +518,8 @@ function textTexture(text: string, colour: string, strong: boolean): { texture: 
   if (textures.size > 160)
     for (const [k, t] of [...textures].slice(0, 80)) {
       if (k.startsWith("dot|")) continue;
+      spriteMaterials.get(t.texture)?.dispose();
+      spriteMaterials.delete(t.texture);
       t.texture.dispose();
       textures.delete(k);
     }
@@ -524,7 +553,7 @@ function textTexture(text: string, colour: string, strong: boolean): { texture: 
 
 /**
  * A sprite a constant size on screen in every view. Unattenuated sprites keep their size under a perspective camera only
- * (three r187 leaves an orthographic one to world units), so before each view draws it, an orthographic view gives it
+ * (three leaves an orthographic one to world units), so before each view draws it, an orthographic view gives it
  * the world size that matches: the same share of the view's height as a 45° perspective view would.
  */
 function screenSized(sprite: THREE.Sprite, w: number, h: number): void {
@@ -541,8 +570,7 @@ function screenSized(sprite: THREE.Sprite, w: number, h: number): void {
 /** Text at a point, a constant size on screen, over everything. */
 function textSprite(text: string, at: THREE.Vector3, colour: string, strong: boolean, above = false): THREE.Sprite {
   const { texture, aspect } = textTexture(text, colour, strong);
-  const material = new SpriteNodeMaterial({ map: texture, sizeAttenuation: false, depthTest: false, depthWrite: false, transparent: true });
-  const sprite = new THREE.Sprite(material);
+  const sprite = new THREE.Sprite(spriteMaterial(texture));
   const h = 0.024;
   screenSized(sprite, h * aspect, h);
   // Its left edge a little right of the point, so the point stays visible.
@@ -573,7 +601,7 @@ function dotSprite(at: THREE.Vector3, colour: string, size: number): THREE.Sprit
     made = { texture, aspect: 1 };
     textures.set(key, made);
   }
-  const sprite = new THREE.Sprite(new SpriteNodeMaterial({ map: made.texture, sizeAttenuation: false, depthTest: false, depthWrite: false, transparent: true }));
+  const sprite = new THREE.Sprite(spriteMaterial(made.texture));
   screenSized(sprite, size, size);
   sprite.position.copy(at);
   sprite.renderOrder = 19;
@@ -588,8 +616,7 @@ function linePieces(points: THREE.Vector3[], colour: string, width: number, opac
   const make = (hidden: boolean) => {
     const geometry = new LineSegmentsGeometry();
     geometry.setPositions(flat);
-    const material = new Line2NodeMaterial({ color: new THREE.Color(colour), linewidth: hidden ? width * 0.7 : width, worldUnits: false, transparent: true, opacity: (hidden ? 0.28 : 1) * opacity, depthTest: !hidden, depthWrite: false });
-    const line = new LineSegments2(geometry, material);
+    const line = new LineSegments2(geometry, lineMaterial(colour, hidden ? width * 0.7 : width, (hidden ? 0.28 : 1) * opacity, !hidden));
     line.renderOrder = hidden ? 17 : 18;
     return line;
   };
@@ -675,35 +702,42 @@ function drawPlane(p: { origin: THREE.Vector3; normal: THREE.Vector3; size: numb
   into.push(...linePieces([p.origin, p.origin.clone().addScaledVector(p.normal.clone().normalize(), h * 0.6)], "#5ec8f0", 1.6, 0.8));
 }
 
-function disposeOverlay() {
-  for (const child of [...overlay.children]) {
-    child.removeFromParent();
-    child.traverse((o) => {
-      const mesh = o as THREE.Mesh;
-      mesh.geometry?.dispose();
-      (mesh.material as THREE.Material | undefined)?.dispose();
-    });
+/** What each group showed before what it shows now: let go one redraw later, as three drops a shader with its last user. */
+const replaced = new Map<THREE.Group, THREE.Object3D[]>();
+/** Puts parts in a group in place of what it holds. */
+function show(group: THREE.Group, parts: THREE.Object3D[]): void {
+  // Sprites share one geometry of three's own; lines have each their own.
+  for (const old of replaced.get(group) ?? []) if (!(old as THREE.Sprite).isSprite) (old as THREE.Mesh).geometry?.dispose();
+  replaced.set(group, [...group.children]);
+  group.clear();
+  for (const p of parts) {
+    p.traverse((o) => o.layers.set(LAYER.overlay));
+    group.add(p);
   }
+  viewports.value?.requestRender();
 }
 
-let redrawFrame = 0;
-function scheduleRedraw(): void {
-  if (redrawFrame) return;
-  redrawFrame = requestAnimationFrame(() => {
-    redrawFrame = 0;
-    redraw();
-  });
-}
+/** Runs `draw` at the next frame, once however often it is asked. */
+const oncePerFrame = (draw: () => void) => {
+  let frame = 0;
+  return () => {
+    frame ||= requestAnimationFrame(() => {
+      frame = 0;
+      draw();
+    });
+  };
+};
+const scheduleNotes = oncePerFrame(() => redrawNotes());
+const scheduleDraft = oncePerFrame(() => redrawDraft());
 
 /** Whether a note's marks are drawn now. */
 const noteShown = (note: NoteRecord) => notesShown.value && !note.hidden && (note.state !== "done" || doneShown.value || note.id === selectedNote.value);
 const fade = (hex: string) => `#${new THREE.Color(hex).lerp(new THREE.Color("#6b7078"), 0.55).getHexString()}`;
 
-/** Draws the notes again (on a change of the notes, the selection, the switches, a draft, or the time). */
-function redraw(): void {
+/** Draws the notes again (on a change of the notes, the selection, the switches, or the time). */
+function redrawNotes(): void {
   const anyMarks = Object.values(model.doc.nodes).some((n) => n.note);
-  if (!overlay.children.length && !draft.value && !previewPlane.value && !anyMarks && !Object.keys(model.doc.notes ?? {}).length) return;
-  disposeOverlay();
+  if (!drawnNotes.children.length && !anyMarks && !Object.keys(model.doc.notes ?? {}).length) return;
   const parts: THREE.Object3D[] = [];
   const picked = new Set(selected.value);
   notesList().forEach((note, index) => {
@@ -727,6 +761,12 @@ function redraw(): void {
           parts.push(...planeParts({ origin: new THREE.Vector3().setFromMatrixPosition(world), normal, size: markSize(s.points) }));
         }
   });
+  show(drawnNotes, parts);
+}
+/** Draws what follows the pointer again: the mark being drawn and the plane it goes on. */
+function redrawDraft(): void {
+  if (!drawnDraft.children.length && !draft.value && !previewPlane.value) return;
+  const parts: THREE.Object3D[] = [];
   const d = draft.value;
   if (d) {
     const note = noteOf(selectedNote.value);
@@ -734,11 +774,7 @@ function redraw(): void {
     drawMark(d, note ? noteColour(note, index) : NOTE_COLOURS[index % NOTE_COLOURS.length]!, true, parts);
   }
   if (previewPlane.value && showNotePlane.value) drawPlane(previewPlane.value, parts);
-  for (const p of parts) {
-    p.traverse((o) => o.layers.set(LAYER.overlay));
-    overlay.add(p);
-  }
-  viewports.value?.requestRender();
+  show(drawnDraft, parts);
 }
 const planeParts = (p: { origin: THREE.Vector3; normal: THREE.Vector3; size: number }) => {
   const out: THREE.Object3D[] = [];
@@ -781,7 +817,7 @@ function planeAt(hit: ToolHit): { plane: THREE.Plane; origin: THREE.Vector3; on?
   const source = notePlaneSource.value;
   // On the surface, a mark begun on the model lies on the face there, whatever the plane source: a region drawn on a
   // radio's front with Grid chosen came out flat at the height of its first corner, inside the body, and the agent had to
-  // guess (the notes video, 2026-12-13).
+  // guess (2026-12-13).
   if ((source === "auto" || notePlacement.value === "surface") && s) {
     const origin = s.point.clone().addScaledVector(s.normal, lift(hit, s.point));
     return { plane: new THREE.Plane().setFromNormalAndCoplanarPoint(s.normal, origin), origin, on: s.node };
@@ -803,7 +839,7 @@ function pointFor(hit: ToolHit, plane: THREE.Plane, from?: THREE.Vector3): THREE
     const s = surfaceAt(hit);
     if (s) return s.point.clone().addScaledVector(s.normal, lift(hit, s.point));
     // Off the model, a mark under way goes on, on a plane through where it began facing the view: an arrow from the
-    // handle to the empty space above it ("move it here") drew nothing, its end never found (the notes video, 2026-12-13).
+    // handle to the empty space above it ("move it here") drew nothing, its end never found (2026-12-13).
     return from ? hit.ray.intersectPlane(new THREE.Plane().setFromNormalAndCoplanarPoint(hit.ray.direction.clone().negate(), from), new THREE.Vector3()) : null;
   }
   const at = hit.ray.intersectPlane(plane, new THREE.Vector3());
@@ -812,7 +848,7 @@ function pointFor(hit: ToolHit, plane: THREE.Plane, from?: THREE.Vector3): THREE
   return snapped ? plane.projectPoint(snapped, new THREE.Vector3()) : at;
 }
 
-/** Fewer points along a freehand stroke, within a pixel and a half of it (Ramer–Douglas–Peucker). */
+/** Fewer points along a freehand stroke, within `tolerance` of it (Ramer–Douglas–Peucker). */
 function simplify(points: THREE.Vector3[], tolerance: number): THREE.Vector3[] {
   if (points.length < 3) return points;
   const keep = new Uint8Array(points.length);
@@ -894,7 +930,7 @@ const tool: PointerTool = {
       if (!drawing) {
         const p = planeAt(hit);
         if (!p) return;
-        drawing = { plane: p.plane, origin: p.origin, on: p.on, points: [], last: { x: hit.x, y: hit.y }, tolerance: hit.worldPerPixel };
+        drawing = { plane: p.plane, origin: p.origin, on: p.on, points: [], last: { x: hit.x, y: hit.y }, tolerance: pixelAt(hit, p.origin) };
       }
       const at = pointFor(hit, drawing.plane, drawing.points.at(-1));
       if (!at) return;
@@ -910,7 +946,7 @@ const tool: PointerTool = {
     if (!p) return;
     const start = pointFor(hit, p.plane);
     if (!start) return;
-    drawing = { plane: p.plane, origin: start, on: p.on, points: [start], last: { x: hit.x, y: hit.y }, tolerance: hit.worldPerPixel * 1.5 };
+    drawing = { plane: p.plane, origin: start, on: p.on, points: [start], last: { x: hit.x, y: hit.y }, tolerance: pixelAt(hit, start) };
     previewPlane.value = { origin: start, normal: p.plane.normal.clone(), size: previewSize(hit, start) };
     draft.value = { kind, points: [start, start.clone()] };
   },
@@ -934,11 +970,19 @@ const tool: PointerTool = {
     const at = kind === "region" ? hit.ray.intersectPlane(drawing.plane, new THREE.Vector3()) : pointFor(hit, drawing.plane, drawing.origin);
     if (!at) return;
     if (kind === "stroke") {
-      // A point every few pixels: smooth enough to read, simplified on release.
-      if (Math.hypot(hit.x - drawing.last.x, hit.y - drawing.last.y) < 3) return;
-      drawing.points.push(at);
-      drawing.last = { x: hit.x, y: hit.y };
-      draft.value = { kind, points: [...drawing.points] };
+      // A point every few pixels: smooth enough to read, simplified on release. A quick stroke crosses many of them
+      // between two frames; the browser hands those over with the event.
+      const between = (hit.event.getCoalescedEvents?.() ?? []).slice(0, -1);
+      const before = drawing.points.length;
+      for (const e of [...between, null]) {
+        const h = e ? viewports.value?.hitAt(e, hit.view) : hit;
+        if (!h || Math.hypot(h.x - drawing.last.x, h.y - drawing.last.y) < 3) continue;
+        const p = e ? pointFor(h, drawing.plane, drawing.origin) : at;
+        if (!p) continue;
+        drawing.points.push(p);
+        drawing.last = { x: h.x, y: h.y };
+      }
+      if (drawing.points.length > before) draft.value = { kind, points: [...drawing.points] };
       return;
     }
     draft.value = kind === "region" ? { kind, points: regionCorners(drawing.plane, drawing.points[0]!, at), closed: true } : { kind, points: [drawing.points[0]!, at] };
@@ -951,10 +995,9 @@ const tool: PointerTool = {
     drawing = null;
     draft.value = null;
     previewPlane.value = null;
-    // Too small to mean anything: a click, not a drag (a region by its opposite corners).
+    // Too small to mean anything: a click, not a drag. By the point farthest from the first, as a loop ends where it began.
     if (!d || d.points.length < 2) return;
-    const far = kind === "region" && d.points.length >= 3 ? d.points[2]! : d.points.at(-1)!;
-    if (d.points[0]!.distanceTo(far) < was.tolerance) return;
+    if (d.points.every((p) => p.distanceTo(d.points[0]!) < was.tolerance * 3)) return;
     const points = kind === "stroke" ? simplify(d.points, was.tolerance) : d.points;
     place({ kind, points, closed: d.closed, normal: was.plane.normal, on: was.on });
   },
@@ -1059,7 +1102,8 @@ function askText(event: PointerEvent, placeholder: string, then: (text: string) 
 function onKey(event: KeyboardEvent) {
   if (!noteTool.value && !placingPlane.value) return;
   const typing = event.target instanceof HTMLElement && (event.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName));
-  if (typing) return;
+  // An open menu's or dialog's keys are its own, and a floating window's Escape closes it: the tool stays.
+  if (typing || keyTaken(event)) return;
   if (event.key === "Enter" && noteTool.value === "line") {
     event.preventDefault();
     finishLine();
@@ -1085,7 +1129,8 @@ export function initNotes(): void {
     return !!note && noteShown(note);
   };
   // Once a frame at most: a gizmo drag or a stroke changes the document or the draft on every pointer move.
-  watch([docVersion, selectedNote, notesShown, doneShown, draft, previewPlane, showNotePlane, selected, viewports, currentTime], scheduleRedraw, { immediate: true });
+  watch([docVersion, selectedNote, notesShown, doneShown, showNotePlane, selected, viewports, currentTime], scheduleNotes, { immediate: true });
+  watch([draft, previewPlane, showNotePlane, viewports], scheduleDraft, { immediate: true });
   // The views draw the marks again when what shows them changes: the layer's switches, a note hidden or done.
   const showing = () => `${notesShown.value}|${doneShown.value}|${selectedNote.value}|${Object.values(model.doc.notes ?? {}).map((n) => `${n.id}:${n.hidden ? 1 : 0}${n.state}`).join(",")}`;
   watch(showing, () => sceneView.redraw(Object.values(model.doc.nodes).filter((n) => n.note).map((n) => n.id)));

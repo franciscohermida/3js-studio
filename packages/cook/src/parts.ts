@@ -44,6 +44,21 @@ export function mergeParts(parts: readonly THREE.BufferGeometry[]): THREE.Buffer
   return out;
 }
 
+/**
+ * The polygon edges the engine noted on a whole geometry (what a wireframe draws), for a part of it whose vertices were
+ * numbered anew: each edge with both its ends in the part. `remap`: the part's number of each of the whole's vertices.
+ */
+function edgesOfPart(whole: THREE.BufferGeometry, remap: ReadonlyMap<number, number>): Record<string, unknown> {
+  const noted = whole.userData.modifiers as { edges?: Uint32Array } | undefined;
+  if (!noted?.edges) return {};
+  const edges: number[] = [];
+  for (let k = 0; k + 1 < noted.edges.length; k += 2) {
+    const a = remap.get(noted.edges[k]!), b = remap.get(noted.edges[k + 1]!);
+    if (a !== undefined && b !== undefined) edges.push(a, b);
+  }
+  return { modifiers: { ...noted, edges: Uint32Array.from(edges) } };
+}
+
 /** A merged geometry back into its parts, by the number each triangle carries; a part the stack left nothing of is empty. */
 export function splitParts(merged: THREE.BufferGeometry, count: number): THREE.BufferGeometry[] {
   const part = merged.getAttribute(PART) as THREE.BufferAttribute | undefined;
@@ -85,6 +100,7 @@ export function splitParts(merged: THREE.BufferGeometry, count: number): THREE.B
       g.setAttribute(name, new THREE.BufferAttribute(into, size, a.normalized));
     }
     g.setIndex(new THREE.BufferAttribute(out, 1));
+    Object.assign(g.userData, edgesOfPart(merged, remap));
     return g;
   });
 }

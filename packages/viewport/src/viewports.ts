@@ -13,6 +13,7 @@ import {
   Color,
   Float32BufferAttribute,
   Group,
+  type InstancedMesh,
   Line,
   LineBasicMaterial,
   NeutralToneMapping,
@@ -32,7 +33,7 @@ import {
   Vector3,
 } from "three";
 
-import { boxOf, makeBrackets } from "./brackets.ts";
+import { boxOf, boxOfShown, makeBrackets } from "./brackets.ts";
 import { disposePeerViews, makePeerViews, type PeerView } from "./peers.ts";
 import { ensureBoundsTrees, installBvh } from "./bvh.ts";
 import { Gizmo, type GizmoStyle, type TransformMode } from "./gizmo.ts";
@@ -42,6 +43,9 @@ import { readyForCanvas, webgpuRenderer } from "./webgpu.ts";
 import { LAYER } from "./layers.ts";
 import { type Point2, type RegionDraw, regionBounds, type RegionSelect, type RegionShape, regionTest, segmentInRegion } from "./region.ts";
 import { type Shading, View, type ViewKind, type ViewSnapshot, viewAxes } from "./view.ts";
+
+/** One box around both; null with neither. */
+const joined = (a: Box3 | null, b: Box3 | null | undefined): Box3 | null => (a && b ? a.clone().union(b) : (a ?? b ?? null));
 
 /** Whether an object is drawn: it and every parent visible (a raycast looks only at layers). */
 function shown(o: Object3D): boolean {
@@ -134,6 +138,7 @@ export interface ToolHit {
  */
 export interface PointerTool {
   view?: number | null;
+  /** Read again after each `move`, so it can say what is under the pointer. */
   cursor?: string;
   down?(hit: ToolHit): void;
   move?(hit: ToolHit, pressed: boolean): void;
@@ -192,6 +197,8 @@ export class Viewports {
   mode: Operation | null = null;
   /** What orbiting turns about; see `OrbitCenter`. */
   orbitCenter: OrbitCenter = "selected";
+  /** The box, in the world, of the selection's `index`th where the parts given for it have none (a placed scene, or a light, a camera or a helper, at its pivot): orbiting goes about that. */
+  selectedBox?: (index: number) => Box3 | null;
   /** The picked sub-objects' box in the world, when a sub-object level has picks: what Orbit Selected and Zoom Extents Selected use then. */
   subObjectBox: (() => Box3 | null) | null = null;
   /** Called after anything the app may show changed: the active view, a view's kind or mode, the layout. */
@@ -202,14 +209,18 @@ export class Viewports {
   onPick?: (object: Object3D | null, event: PointerEvent) => void;
   /**
    * Called on a left press off the gizmo's handles, with what is under it (read only if asked). True when the app has
-   * put the gizmo on what the press should drag (picking it first if it wasn't), as Max's Select and Move does: the
-   * press then drags it at once, in the view's plane, and no click or region follows.
+   * put the gizmo on what the press should drag (picking it first if it wasn't), as Max's Select and Move does, or wants
+   * it dragged from anywhere, as Max's Selection Lock does: the press then drags it at once, by `grabAxis`, and no click
+   * or region follows. With no gizmo showing, it is an ordinary press. A string is the gizmo handle to drag as in
+   * `grabAxis`'s place, for something taken like a knob ("XYZ": in the view's own plane), unless an axis is held.
    */
-  onPress?: (event: PointerEvent, under: () => Object3D | null) => boolean;
-  /** The gizmo handle such a press drags as (the app's axis constraint): XY, as Max's default. */
-  grabAxis = "XY";
-  /** Whether a Move handle taken becomes grabAxis (Max's constraint following the last handle used); off while the app holds one. */
-  followLastAxis = true;
+  onPress?: (event: PointerEvent, under: () => Object3D | null) => boolean | string;
+  /** Asked on a left press nothing else takes: a tool for that press alone, which has the pointer until it is let go. */
+  pressTool?: (hit: ToolHit) => PointerTool | null;
+  /** The gizmo handle such a press drags as: the last one taken, each transform keeping its own, as Max's constraint does. */
+  readonly grabAxis: Record<TransformMode, string> = { translate: "XY", rotate: "Z", scale: "XYZ" };
+  /** The axis or plane the app holds every transform to (its axis constraint), over grabAxis; null for none. */
+  heldAxis: string | null = null;
   /**
    * Called on releasing a region drag (Max's region select), with every surface it takes (by
    * `regionWindow`) and the region itself, for the app to test sub-objects against.
@@ -230,8 +241,18 @@ export class Viewports {
   onViewDraw?: (index: number | null, view: View | null) => void;
   /** A right click in a view with nothing else to do (Max's quad menu), with the view's index. */
   onContextMenu?: (event: PointerEvent, view: number) => void;
+  /**
+   * Called before the content is picked in (a click, a region) and after: a host that draws something elsewhere than it
+   * stands puts it where it shows meanwhile, so a click lands on what is seen.
+   */
+  onPicking?: (picking: boolean) => void;
   /** A pointer tool came or went (the transform gizmo hides while one is on). */
   onToolChange?: () => void;
+  /**
+   * The gizmo and the selection's brackets left out, of the draw and of the pointer's reach: what is selected shows somewhere
+   * else than it stands for now, and they would stay behind.
+   */
+  selectionAside = false;
   /** Called while the gizmo moves its object, and once when the drag ends. */
   onTransform?: (phase: "change" | "end") => void;
   /** With a host's renderer: called when the views need drawing again; the host then calls `render()`. */
@@ -243,6 +264,10 @@ export class Viewports {
   get #pointerTool(): PointerTool | null {
     return this.#toolStack.at(-1) ?? this.#baseTool;
   }
+  /** Whether a hidden object is only waiting to be drawn (its materials being prepared): framing counts it as shown. */
+  isPreparing: ((o: Object3D) => boolean) | null = null;
+  /** The box, in the world, around what shows of the content but isn't in it yet (a scene opening); null with nothing to come. Framing the whole content and the grid count it. */
+  arrivingBox: (() => Box3 | null) | null = null;
   /** Around each draw of the views: what is drawn another way while they draw (the app's batches) stands aside. */
   onDrawing: ((drawing: boolean) => void) | null = null;
   /** The transform gizmo, shown when a tool is set and something is attached. */
@@ -275,6 +300,8 @@ export class Viewports {
   #peerMaterials = new Map<string, LineBasicMaterial>();
   #peerViews: Group | null = null;
   #drag: Drag | null = null;
+  /** The tool that has one press alone (`pressTool`). */
+  #pressed: PointerTool | null = null;
   // Fly (right mouse held in a perspective view): the movement keys held, and how fast it goes.
   #fly: { view: number; keys: Set<string>; fast: boolean; last: number; frame: number; flew: boolean } | null = null;
   /**
@@ -332,6 +359,7 @@ export class Viewports {
     this.#listen(canvas, "pointerup", (e) => this.#onPointerUp(e as PointerEvent));
     this.#listen(canvas, "pointercancel", () => {
       this.#drag = null;
+      this.#endPressed();
       this.#stopFly();
     });
     // A release the page never sees (the window lost focus) ends flying too, or its keys stay taken.
@@ -339,6 +367,15 @@ export class Viewports {
     // A middle press would start the browser's autoscroll; a right click opens its menu.
     this.#listen(canvas, "mousedown", (e) => (e as MouseEvent).button === 1 && e.preventDefault());
     this.#listen(canvas, "contextmenu", (e) => e.preventDefault());
+    // The browser asks for a menu where the button comes up, which after a drag can be a panel or a toolbar: a right press that began here opens none there.
+    let ours = false;
+    this.#listen(window, "mousedown", (e) => (ours = (e as MouseEvent).button === 2 && e.target === canvas), { capture: true });
+    this.#listen(window, "contextmenu", (e) => {
+      if (!ours || (e as MouseEvent).button !== 2) return;
+      ours = false;
+      e.preventDefault();
+      e.stopPropagation();
+    }, { capture: true });
     this.#listen(canvas, "wheel", (e) => this.#onWheel(e as WheelEvent), { passive: false });
     // Fly's keys are read before the app's shortcuts (W would choose Move) while the right button is held.
     this.#listen(window, "keydown", (e) => this.#flyKey(e as KeyboardEvent, true), { capture: true });
@@ -374,19 +411,20 @@ export class Viewports {
 
   /**
    * The scene's content: what clicks pick from, what zoom extents frames and what the grid is sized
-   * to. Every view is framed on it.
+   * to. Every view is framed on what shows of it.
    */
   setContent(content: Object3D | null): void {
     this.#content = content;
     // Max scenes come with their own matrices (matrixAutoUpdate off): world space exists only once worked out.
     content?.updateMatrixWorld(true);
-    const box = content ? boxOf([content]) : null;
+    const box = content ? joined(boxOf([content]), this.arrivingBox?.()) : null;
     this.#bounds = box ? box.getBoundingSphere(new Sphere()) : new Sphere(new Vector3(), 100);
     this.#spacing = spacingFor(this.#bounds.radius * 2);
+    const framed = this.#wholeToFrame()?.getBoundingSphere(new Sphere()) ?? this.#bounds;
     for (const view of this.views) {
       view.bounds.copy(this.#bounds);
       view.update(view.aspect);
-      view.frame(this.#bounds);
+      view.frame(framed);
     }
     this.#rebuildGrids();
     this.setSelection([]);
@@ -403,7 +441,7 @@ export class Viewports {
     const content = this.#content;
     if (!content) return;
     content.updateMatrixWorld(true);
-    const box = boxOf([content]);
+    const box = joined(boxOf([content]), this.arrivingBox?.());
     this.#bounds = box ? box.getBoundingSphere(new Sphere()) : new Sphere(new Vector3(), emptyRadius);
     for (const view of this.views) {
       view.bounds.copy(this.#bounds);
@@ -495,10 +533,18 @@ export class Viewports {
     this.requestRender();
   }
 
-  /** Frames `parts` or a box (or the whole content when null) in the active view, or in every view. */
+  /** The box around what shows of `parts`, and of what `arriving` says, as Max's Zoom Extents takes it; around all of them when none shows. */
+  #boxToFrame(parts: Object3D[], arriving?: Box3 | null): Box3 | null {
+    return joined(boxOfShown(parts, (o) => o.visible || !!this.isPreparing?.(o)), arriving) ?? boxOf(parts);
+  }
+  #wholeToFrame(): Box3 | null {
+    return this.#content && this.#boxToFrame([this.#content], this.arrivingBox?.());
+  }
+
+  /** Frames what shows of `parts` or a box (or of the whole content, when null or without geometry) in the active view, or in every view. */
   zoomExtents(parts: Object3D[] | Box3 | null, everyView = false): void {
     this.#content?.updateMatrixWorld(true);
-    const box = parts instanceof Box3 ? parts : parts?.length ? boxOf(parts) : this.#content ? boxOf([this.#content]) : null;
+    const box = parts instanceof Box3 ? parts : ((parts && this.#boxToFrame(parts)) ?? this.#wholeToFrame());
     const sphere = box ? box.getBoundingSphere(new Sphere()) : this.#bounds;
     for (const view of everyView ? this.views : [this.activeView]) view.frame(sphere);
     // Fly's pace set to suit what was framed: across it in about two seconds. Only from a real framing: a scene opening
@@ -566,6 +612,12 @@ export class Viewports {
     this.#changed();
   }
 
+  toggleShadows(index = this.active): void {
+    const view = this.views[index]!;
+    view.shadows = !view.shadows;
+    this.#changed();
+  }
+
   toggleMaximize(): void {
     this.maximized = !this.maximized;
     this.#changed();
@@ -584,7 +636,7 @@ export class Viewports {
 
   setMode(mode: Operation | null): void {
     this.mode = mode;
-    this.renderer.domElement.style.cursor = mode === "pan" ? "move" : mode === "orbit" ? "grab" : mode === "zoom" ? "ns-resize" : "";
+    this.#showCursor();
     this.#changed();
   }
 
@@ -596,9 +648,6 @@ export class Viewports {
       this.onTransform?.("change");
     });
     gizmo.controls.addEventListener("mouseUp", () => {
-      // Max's Move keeps the handle used last as its constraint: a press on the object then moves along it.
-      const c = gizmo.controls;
-      if (this.followLastAxis && c.mode === "translate" && c.axis) this.grabAxis = c.axis;
       this.onTransform?.("end");
     });
     return gizmo;
@@ -627,6 +676,28 @@ export class Viewports {
       controls.setMode(mode);
     } else controls.detach();
     this.requestRender();
+  }
+
+  /** The tool that had one press alone goes with it. */
+  #endPressed(): void {
+    if (this.#pressed) this.removeTool(this.#pressed);
+    this.#pressed = null;
+  }
+
+  /** Ends the gizmo's drag under way without telling the app it ended: the app puts back what it moved. False with none under way. */
+  dropTransform(): boolean {
+    if (!this.gizmo.dragging) return false;
+    const told = this.onTransform;
+    this.onTransform = undefined;
+    this.gizmo.up(0, 0);
+    this.onTransform = told;
+    // The button is still down: the rest of the press is nobody's.
+    if (this.#drag) Object.assign(this.#drag, { gizmo: false, tool: true });
+    return true;
+  }
+
+  get #gizmoShown(): boolean {
+    return this.gizmo.attached && !this.selectionAside;
   }
 
   get transformMode(): TransformMode | null {
@@ -658,8 +729,14 @@ export class Viewports {
   }
 
   #toolChanged() {
-    this.renderer.domElement.style.cursor = this.#pointerTool?.cursor ?? "";
+    this.#showCursor();
     this.onToolChange?.();
+  }
+
+  #showCursor() {
+    // A navigation button that is on takes the pointer before the tool does.
+    const { mode } = this;
+    this.renderer.domElement.style.cursor = mode === "pan" ? "move" : mode === "orbit" ? "grab" : mode === "zoom" ? "ns-resize" : (this.#pointerTool?.cursor ?? "");
   }
 
   /** The object a pointer tool's press is on, as a click would pick it (Align's target, Attach, a Boolean's operand). */
@@ -695,9 +772,10 @@ export class Viewports {
 
   /**
    * The visible surface under an event in a view (the one under it, or `index`): where the ray
-   * meets it and the face's normal there, in world space; null over empty space. For AutoGrid.
+   * meets it and the face's normal there, in world space; null over empty space. For AutoGrid. `through` says what
+   * the ray passes through.
    */
-  surfaceAt(event: { clientX: number; clientY: number }, index?: number | null): { point: Vector3; normal: Vector3; object: Object3D } | null {
+  surfaceAt(event: { clientX: number; clientY: number }, index?: number | null, through?: (object: Object3D) => boolean): { point: Vector3; normal: Vector3; object: Object3D } | null {
     if (!this.#content) return null;
     const at = index == null ? this.#viewAt(event) : this.layout().find((l) => l.index === index);
     if (!at) return null;
@@ -707,9 +785,16 @@ export class Viewports {
     this.#raycaster.firstHitOnly = true;
     ensureBoundsTrees(this.#content);
     const content = this.#content;
-    const hit = this.#apart(at.view, () => this.#raycaster.intersectObject(content, true).find((h) => h.object instanceof Mesh && shown(h.object) && h.face));
+    const hit = this.#apart(at.view, () => this.#raycaster.intersectObject(content, true).find((h) => h.object instanceof Mesh && shown(h.object) && h.face && !through?.(h.object)));
     if (!hit?.face) return null;
-    const normal = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
+    const normal = hit.face.normal.clone();
+    // On one of many instances, turned as that one stands.
+    if (hit.instanceId !== undefined) {
+      const place = new Matrix4();
+      (hit.object as InstancedMesh).getMatrixAt(hit.instanceId, place);
+      normal.transformDirection(place);
+    }
+    normal.transformDirection(hit.object.matrixWorld);
     // Seen from behind (an open surface's back), the plane faces the viewer.
     if (normal.dot(this.#raycaster.ray.direction) > 0) normal.negate();
     return { point: hit.point.clone(), normal, object: hit.object };
@@ -916,23 +1001,55 @@ export class Viewports {
       const ndc = this.#ndc(event, at.rect);
       this.onGizmoView?.(at.index);
       this.gizmo.useCamera(at.view.camera, at.rect.width, at.rect.height);
-      if (this.gizmo.attached && this.gizmo.hover(ndc.x, ndc.y)) {
+      if (this.#gizmoShown && this.gizmo.hover(ndc.x, ndc.y)) {
+        this.#keepHandle();
         this.gizmo.down(ndc.x, ndc.y);
         gizmo = true;
-      } else if (!this.#operation(button, event) && this.onPress?.(event, () => this.#pick(event, at.view, at.rect)) && this.gizmo.attached) {
-        // A press on what Move takes: picked if it wasn't, and dragged at once in the view's plane.
-        this.gizmo.useCamera(at.view.camera, at.rect.width, at.rect.height);
-        this.gizmo.grab(ndc.x, ndc.y, this.grabAxis);
-        gizmo = this.gizmo.dragging;
+      } else if (!this.#operation(button, event)) {
+        const hit = this.pressTool && this.hitAt(event);
+        const taken = hit && this.pressTool!(hit);
+        if (taken) {
+          this.#pressed = taken;
+          this.pushTool(taken);
+          taken.down?.(hit);
+          this.#drag = { view: at.index, button, x: event.clientX, y: event.clientY, startX: event.clientX, startY: event.clientY, moved: false, gizmo: false, tool: true, path: [] };
+          this.renderer.domElement.setPointerCapture(event.pointerId);
+          return;
+        }
+        const by = this.onPress?.(event, () => this.#pick(event, at.view, at.rect));
+        if (by && this.#gizmoShown) {
+          // A press on what Move takes (picked if it wasn't), or anywhere with the selection locked: dragged at once.
+          this.gizmo.useCamera(at.view.camera, at.rect.width, at.rect.height);
+          this.gizmo.grab(ndc.x, ndc.y, typeof by === "string" && !this.heldAxis ? by : this.#axisToGrab());
+          gizmo = this.gizmo.dragging;
+        }
       }
     }
     this.#drag = { view: at.index, button, x: event.clientX, y: event.clientY, startX: event.clientX, startY: event.clientY, moved: false, gizmo, tool: false, path: [] };
     this.renderer.domElement.setPointerCapture(event.pointerId);
   }
 
+  /**
+   * Max keeps the handle used last as its transform's constraint: a press on the object then moves along it. Rotate's
+   * screen circle and trackball are no axis, so they leave it.
+   */
+  #keepHandle() {
+    const { mode, axis } = this.gizmo.controls;
+    if (!this.heldAxis && axis && (mode !== "rotate" || axis.length === 1) && axis !== "E") this.grabAxis[mode] = axis;
+  }
+
+  /** The handle a press off the handles drags as. A turn is about one axis: of a plane held, the one used last or its first. */
+  #axisToGrab(): string {
+    const { mode } = this.gizmo.controls;
+    const last = this.grabAxis[mode];
+    const held = this.heldAxis;
+    if (!held) return last;
+    return mode !== "rotate" ? held : held.includes(last) ? last : held[0]!;
+  }
+
   /** Lights up the gizmo handle under the cursor while nothing is being dragged. */
   #hover(event: PointerEvent) {
-    if (!this.gizmo.attached) return;
+    if (!this.#gizmoShown) return;
     const at = this.#viewAt(event);
     if (!at) return;
     const ndc = this.#ndc(event, at.rect);
@@ -949,9 +1066,12 @@ export class Viewports {
     if (tool && (!drag || drag.tool)) {
       const hit = this.hitAt(event, tool.view);
       if (hit) tool.move?.(hit, !!drag);
+      this.#showCursor();
       return;
     }
     if (!drag) return this.#hover(event);
+    // The tool pressed has gone (its mode ended with the button down): the rest of the drag is nobody's, not a selection region.
+    if (drag.tool) return;
     if (drag.gizmo) {
       const at = this.layout().find((l) => l.index === drag.view);
       if (!at) return;
@@ -1014,6 +1134,7 @@ export class Viewports {
     if (drag.tool) {
       const hit = this.#pointerTool && this.hitAt(event, this.#pointerTool.view ?? drag.view);
       if (hit) this.#pointerTool!.up?.(hit);
+      this.#endPressed();
       return;
     }
     const at = this.layout().find((l) => l.index === drag.view);
@@ -1116,7 +1237,7 @@ export class Viewports {
    * front of the camera is inside. `path` is in the view's pixels.
    */
   #region(path: Point2[], view: View, rect: ViewRect): Object3D[] {
-    return this.#apart(view, () => this.#regionIn(path, view, rect));
+    return this.#picking(() => this.#apart(view, () => this.#regionIn(path, view, rect)));
   }
 
   #regionIn(path: Point2[], view: View, rect: ViewRect): Object3D[] {
@@ -1277,8 +1398,14 @@ export class Viewports {
 
   #selectionCenter(): Vector3 | null {
     this.#content?.updateMatrixWorld(true);
-    const box = this.subObjectBox?.() ?? (this.#selected.length ? boxOf(this.#selected.flat()) : null);
-    return box ? box.getCenter(new Vector3()) : null;
+    const sub = this.subObjectBox?.();
+    if (sub) return sub.getCenter(new Vector3());
+    const box = new Box3();
+    this.#selected.forEach((parts, k) => {
+      const own = boxOf(parts) ?? this.selectedBox?.(k);
+      if (own) box.union(own);
+    });
+    return box.isEmpty() ? null : box.getCenter(new Vector3());
   }
 
   /** Runs `run` with what the view looks through hidden (View.through): a camera's icon at the eye took every click. */
@@ -1294,7 +1421,16 @@ export class Viewports {
   }
 
   #pick(event: PointerEvent, view: View, rect: ViewRect): Object3D | null {
-    return this.#apart(view, () => this.#pickIn(event, view, rect));
+    return this.#picking(() => this.#apart(view, () => this.#pickIn(event, view, rect)));
+  }
+
+  #picking<T>(run: () => T): T {
+    this.onPicking?.(true);
+    try {
+      return run();
+    } finally {
+      this.onPicking?.(false);
+    }
   }
 
   /**
@@ -1443,8 +1579,58 @@ export class Viewports {
     this.#render();
   }
 
+  /**
+   * The active view alone, as it stands: its surfaces or edges without the grid, the gizmo, anyone's selection or the icons of lights and cameras. It is drawn in the
+   * canvas in its own shape (at least as wide as high, about `width` pixels wide where there is room), handed to `take` with its place
+   * in the canvas's pixels, and the views are drawn over it again before anything shows: `take` copies it in that call. Null before
+   * the first draw.
+   */
+  picture<T>(width: number, take: (canvas: HTMLCanvasElement, at: ViewRect) => T): T | null {
+    const shown = this.layout().find((v) => v.index === this.active);
+    if (!shown || !this.renderer.initialized) return null;
+    const { view, rect } = shown;
+    const aspect = Math.max(1, rect.width / Math.max(rect.height, 1));
+    const ratio = this.renderer.getPixelRatio();
+    const w = Math.floor(Math.min(this.#size.width, this.#size.height * aspect, width / ratio));
+    const h = Math.floor(w / aspect);
+    if (w < 1 || h < 1) return null;
+    const renderer = this.renderer;
+    this.onDrawing?.(true);
+    const giveBack = readyForCanvas(renderer);
+    const icons: Object3D[] = [];
+    const white = [...this.#highlighted].filter(([lines]) => lines.material === this.#selectionMaterial);
+    this.#scene.traverse((o) => void (o.visible && o.layers.isEnabled(LAYER.helpers) && icons.push(o)));
+    try {
+      for (const o of icons) o.visible = false;
+      for (const [lines, material] of white) lines.material = material;
+      view.update(w / h);
+      const { camera } = view;
+      camera.layers.disableAll();
+      if (view.shading === "shaded") camera.layers.enable(LAYER.content);
+      if (view.shading === "wireframe" || view.edgedFaces) camera.layers.enable(LAYER.edges);
+      renderer.setScissorTest(true);
+      renderer.setViewport(0, 0, w, h);
+      renderer.setScissor(0, 0, w, h);
+      renderer.setClearColor(clearColor(new Color(view.isOrthographic ? this.#colors.orthographic : this.#colors.perspective), renderer), 1);
+      renderer.clear();
+      this.onViewDraw?.(this.active, view);
+      this.#apart(view, () => renderer.render(this.#scene, camera));
+      this.onViewDraw?.(null, null);
+      return take(renderer.domElement as HTMLCanvasElement, { x: 0, y: 0, width: Math.floor(w * ratio), height: Math.floor(h * ratio) });
+    } finally {
+      for (const o of icons) o.visible = true;
+      for (const [lines] of white) lines.material = this.#selectionMaterial;
+      giveBack();
+      this.onDrawing?.(false);
+      this.render();
+    }
+  }
+
   #render() {
     const renderer = this.renderer;
+    // No room to draw in (the page squeezed by a docked panel): the GPU refuses a picture with no height, and says so as an
+    // error. The resize that gives the room back draws.
+    if (!renderer.domElement.width || !renderer.domElement.height) return;
     this.onDrawing?.(true);
     // What hides for the draw comes back even if a draw throws.
     try {
@@ -1470,13 +1656,15 @@ export class Viewports {
     renderer.clear();
     renderer.setScissorTest(true);
     for (const { index, view, rect } of this.layout()) {
-      view.update(rect.width / Math.max(rect.height, 1));
+      // One of four in a squeezed area can have less than nothing left beside the gap.
+      if (rect.width < 1 || rect.height < 1) continue;
+      view.update(rect.width / rect.height);
       const camera = view.camera;
       camera.layers.disableAll();
       const traced = index === this.#traced;
       if (view.shading === "shaded" && !traced) camera.layers.enable(LAYER.content);
       if ((view.shading === "wireframe" || view.edgedFaces) && !traced) camera.layers.enable(LAYER.edges);
-      camera.layers.enable(LAYER.overlay);
+      if (!this.selectionAside) camera.layers.enable(LAYER.overlay);
       if (traced && this.tracedHelpers) camera.layers.enable(LAYER.helpers);
       if (this.grid && !traced) camera.layers.enable(this.#activeGrid ? LAYER.activeGrid : LAYER.gridBase + index);
       // From the canvas's top left, on both of WebGPURenderer's backends.

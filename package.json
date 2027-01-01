@@ -6,7 +6,7 @@
   "description": "A browser 3D editor on three.js that works the way 3ds Max does",
   "packageManager": "pnpm@11.1.2",
   "engines": {
-    "node": ">=24.22.1"
+    "node": ">=26.15.1"
   },
   "scripts": {
     "dev": "pnpm --filter @3js-studio/app dev",

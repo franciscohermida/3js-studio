@@ -12,6 +12,10 @@ browser holds the folder: a folder chosen on this computer (Chrome, Edge), or th
 - `assets/`: what the scenes use: images, volumes (`assets/volumes/`), meshes, sequences.
 - `renders/`: rendered frames and films.
 - `exports/`: scenes exported for a renderer outside the studio, a folder each.
+- `autoback/`, once there is one: the studio's automatic copies of the scenes worked on here, the newest three of each. A net, not
+  the scenes: those are in `scenes/`. File > Recover Scene lists them, and any opens as a scene. The studio removes
+  only files it wrote there, and a browser whose data was cleared no longer knows which: old copies can be deleted by
+  hand. Git leaves the folder out.
 
 A scene names a file by its path in this folder: `assets/volumes/steam.####.vdb`, where `####` stands for the frame's
 number. The page can't read a file by its full path: a file from elsewhere is copied in first.

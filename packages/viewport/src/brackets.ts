@@ -1,10 +1,35 @@
 // Selection brackets: the corners of each selected object's box, as Max draws them.
-import { Box3, BufferGeometry, Float32BufferAttribute, LineBasicMaterial, LineSegments, Vector3, type Object3D } from "three";
+import { Box3, BufferGeometry, Float32BufferAttribute, LineBasicMaterial, LineSegments, Vector3, type InstancedMesh, type Object3D } from "three";
 
 /** A box around `parts` in world space, or null when none of them has geometry. */
 export function boxOf(parts: Object3D[]): Box3 | null {
   const box = new Box3();
   for (const part of parts) box.expandByObject(part);
+  return box.isEmpty() ? null : box;
+}
+
+/** As `boxOf`, of what `counts` only: an object it refuses is left out with everything under it. */
+export function boxOfShown(parts: Object3D[], counts: (o: Object3D) => boolean): Box3 | null {
+  const box = new Box3();
+  const own = new Box3();
+  const add = (o: Object3D) => {
+    if (!counts(o)) return;
+    // Box3.expandByObject for the object alone, which three only does with its children.
+    const { geometry, boundingBox } = o as InstancedMesh;
+    if (geometry) {
+      o.updateWorldMatrix(false, false);
+      // An object with a box of its own (instances, a skinned mesh) reaches past its geometry's.
+      if (boundingBox === null) (o as InstancedMesh).computeBoundingBox();
+      else if (boundingBox === undefined && !geometry.boundingBox) geometry.computeBoundingBox();
+      box.union(own.copy((o as InstancedMesh).boundingBox ?? geometry.boundingBox!).applyMatrix4(o.matrixWorld));
+    }
+    for (const child of o.children) add(child);
+  };
+  for (const part of parts) {
+    let above = part.parent;
+    while (above && counts(above)) above = above.parent;
+    if (!above) add(part);
+  }
   return box.isEmpty() ? null : box;
 }
 

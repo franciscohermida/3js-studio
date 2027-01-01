@@ -6,10 +6,12 @@ import { BUILT_IN_RECIPES, needsUVs, recipeById, recipeProblem, type BakeOutput,
 import { diffuseColor, materialEmissive, texture, uv } from "three/tsl";
 import { useLocalStorage } from "@vueuse/core";
 import { ref } from "vue";
+import { programRenders } from "../program/program.ts";
 import { addAsset } from "../materials/assets.ts";
 import { actions, model } from "../studio.ts";
-import { bakeLight, bakeMeshes, lightMapTexture } from "./light.ts";
-import { bakeMaterial, encodeAtlas, renderAtlas, type BakeElement } from "./material.ts";
+import { bakeLight, baking, bakeMeshes, lightMapTexture } from "./light.ts";
+import { bakeMaterial, encodeAtlas, type MaterialBake, renderAtlas } from "./material.ts";
+import type { BakedHeight } from "./relief.ts";
 import { bakeOcclusionTexture, bakeOcclusionVertices } from "./occlusion.ts";
 
 /** Whether the Bake window is open (Rendering > Bake…, 0), and the recipe it has chosen, each person's own. */
@@ -40,16 +42,17 @@ export function resolveRecipe(which: string | BakeRecipe): BakeRecipe {
 /** What a recipe needs from the page that only the script API has: laying UVs out, and making a material of images. */
 export interface RecipeHooks {
   unwrap(ids: Id[], channel: number): void;
-  applyMaterial(ids: Id[], keys: Partial<Record<BakeElement, string>>, channel: number): string;
+  /** The new material's name; null when nobody was given one, which `bake.notes` then says. */
+  applyMaterial(ids: Id[], bake: MaterialBake, channel: number): string | null;
 }
 
 export interface BakeResult {
   recipe: string;
   objects: string[];
   /** What each output made: an image's asset key, a material's name, or for vertices how many objects. */
-  made: { kind: BakeOutput["kind"]; target?: string; asset?: string; material?: string; objects?: number }[];
+  made: { kind: BakeOutput["kind"]; target?: string; asset?: string; /** A bake handed to the local program: its light comes later. */ job?: string; material?: string; objects?: number; /** A height's black and white, in metres. */ height?: BakedHeight }[];
   unwrapped: boolean;
-  /** What the traced baker left out or approximated. */
+  /** What a baker left out or approximated. */
   warnings?: string[];
   ms: number;
 }
@@ -66,8 +69,11 @@ function hasUVs(ids: Id[], channel: number): boolean {
   }
 }
 
-/** Runs a recipe on these objects. */
-export async function runRecipe(ids: Id[], which: string | BakeRecipe, hooks: RecipeHooks): Promise<BakeResult> {
+/**
+ * Runs a recipe on these objects. `by`: whose bake it is in the local program's line, where path traced light goes while renders do; "tab"
+ * bakes it here.
+ */
+export async function runRecipe(ids: Id[], which: string | BakeRecipe, hooks: RecipeHooks, by: "person" | "agent" | "tab" = "tab"): Promise<BakeResult> {
   const started = performance.now();
   const recipe = resolveRecipe(which);
   const nodes = ids.filter((id) => model.doc.nodes[id]);
@@ -89,10 +95,25 @@ export async function runRecipe(ids: Id[], which: string | BakeRecipe, hooks: Re
   const perNode = new Map<Id, Partial<NodeBake>>();
   const made: BakeResult["made"] = [];
   const warnings: string[] = [];
-  for (const output of recipe.outputs) {
+  const goes = (o: BakeRecipe["outputs"][number]) => by !== "tab" && programRenders.value && o.kind === "lightmap" && o.engine === "traced";
+  // What the local program bakes is handed over last: its light is for the scene as the recipe leaves it, a new material on the objects too.
+  for (const output of recipe.outputs.toSorted((a, b) => Number(goes(a)) - Number(goes(b)))) {
     if (output.kind === "lightmap" && output.engine === "traced") {
-      const { bakeTraced } = await import("./traced.ts");
-      const traced = await bakeTraced(nodes, { size: output.size, light: output.light, noise: output.noise, passes: output.passes, channel });
+      const { bakeTraced, tracedInput } = await import("./traced.ts");
+      const options = { size: output.size, light: output.light, noise: output.noise, passes: output.passes, channel };
+      if (goes(output) && by !== "tab") {
+        if (baking.value) throw new Error("A bake is already running.");
+        const { handBake } = await import("../program/bakes.ts");
+        const stop = new AbortController();
+        baking.value = { samples: 0, total: 1, stage: "Writing the scene", cancel: () => stop.abort(new Error("The bake was stopped.")) };
+        try {
+          made.push({ kind: "lightmap", job: await handBake(by, () => tracedInput(nodes, options, recipe.id), stop.signal) });
+        } finally {
+          baking.value = null;
+        }
+        continue;
+      }
+      const traced = await bakeTraced(nodes, options, recipe.id);
       warnings.push(...traced.warnings);
       made.push({ kind: "lightmap", asset: traced.key });
     } else if (output.kind === "lightmap") {
@@ -115,11 +136,16 @@ export async function runRecipe(ids: Id[], which: string | BakeRecipe, hooks: Re
       for (const [id, v] of values) perNode.set(id, { ...perNode.get(id), vertexOcclusion: v });
       made.push({ kind: "occlusion", target: "vertices", objects: values.size });
     } else if (output.kind === "material") {
-      const keys = await bakeMaterial(nodes, { size: output.size, elements: output.elements, channel });
-      if (output.apply) made.push({ kind: "material", material: hooks.applyMaterial(nodes, keys, channel) });
-      else for (const [element, asset] of Object.entries(keys)) made.push({ kind: "material", target: element, asset });
+      const bake = await bakeMaterial(nodes, { size: output.size, elements: output.elements, channel });
+      const { height } = bake;
+      const material = output.apply ? hooks.applyMaterial(nodes, bake, channel) : null;
+      if (material) made.push({ kind: "material", material, ...(height && { height }) });
+      else for (const [element, asset] of Object.entries(bake.images)) made.push({ kind: "material", target: element, asset, ...(element === "height" && height && { height }) });
+      warnings.push(...bake.notes);
     }
   }
+  // All of it is on its way in the local program: nothing to write yet.
+  if (made.length && made.every((m) => m.job)) return { recipe: recipe.id, objects: nodes.map((id) => model.doc.nodes[id]?.name ?? id), made, unwrapped, ms: Math.round(performance.now() - started) };
   model.transact("Bake", () => {
     for (const id of nodes) {
       const node = model.doc.nodes[id];

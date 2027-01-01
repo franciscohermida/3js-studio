@@ -8,7 +8,7 @@
 // `.y` `.z` `.w` or `[k]`; `ptnum` is the point's number, `npoints` how many there are, `pi` π. Operators, loosest first:
 // `?:`, `||`, `&&`, comparisons (`< <= > >= == !=`, giving 1 or 0), `+ -`, `* / %`, unary `- !`, `^` (power, binding
 // right). Functions: min, max, clamp(x, lo, hi), abs, floor, ceil, round, sqrt, exp, log, pow, sin, cos, tan, atan2,
-// lerp(a, b, t), fit(x, a, b, c, d) (x from a..b onto c..d, clamped), smoothstep(a, b, x), sign, isfinite; and the
+// length(x, y, z) (of two to four numbers, or of a whole attribute by its bare name: length(P)), lerp(a, b, t), fit(x, a, b, c, d) (x from a..b onto c..d, clamped), smoothstep(a, b, x), sign, isfinite; and the
 // randomness VEX has: rand(x, seed) (0..1, the same for the same numbers: rand(curvenum, 57) is one value per curve),
 // noise(x, y, z, seed) (gradient noise, about −1..1) and fbm(x, y, z, octaves, seed) (its fractal sum).
 import { fbm3, hash, noise3, type Noise3 } from "@open-formats/geo";
@@ -58,6 +58,7 @@ const FUNCTIONS: Record<string, { args: number[]; run: (...a: number[]) => numbe
   rand: { args: [1, 3], run: (x, seed = 0, more = 0) => hash(whole(x!), whole(seed), whole(more)) },
   noise: { args: [3, 4], run: (x, y, z, seed = 0) => noiseOf(seed)(x!, y!, z!) },
   fbm: { args: [3, 5], run: (x, y, z, octaves = 3, seed = 0) => fbm3(noiseOf(seed), x!, y!, z!, Math.max(1, Math.min(8, Math.round(octaves)))) },
+  length: { args: [2, 4], run: (...a) => Math.hypot(...a) },
   lerp: { args: [3, 3], run: (a, b, t) => a! + (b! - a!) * t! },
   fit: { args: [5, 5], run: (x, a, b, c, d) => c! + (d! - c!) * Math.min(1, Math.max(0, (x! - a!) / (b! - a! || 1))) },
   smoothstep: {
@@ -70,6 +71,8 @@ const FUNCTIONS: Record<string, { args: number[]; run: (...a: number[]) => numbe
 };
 
 const ALIASES: Record<string, string> = { P: "position", N: "normal" };
+/** The attribute a name in an expression stands for. */
+export const attributeNamed = (name: string): string => (Object.hasOwn(ALIASES, name) ? ALIASES[name]! : name);
 const COMPONENTS: Record<string, number> = { x: 0, y: 1, z: 2, w: 3, r: 0, g: 1, b: 2 };
 
 /** An expression compiled to a function of a point's scope; throws with where it went wrong. */
@@ -144,6 +147,17 @@ export function compileExpression(text: string): { run: Node; reads: string[] } 
       const fn = Object.hasOwn(FUNCTIONS, t) ? FUNCTIONS[t] : undefined;
       if (!fn) throw new Error(`there is no function "${t}" (${Object.keys(FUNCTIONS).join(", ")})`);
       take("(");
+      // length(P): the whole attribute's, not its first part's.
+      if (t === "length" && list[k + 1] === ")" && /^[A-Za-z_]/.test(peek() ?? "") && !["pi", "ptnum", "npoints"].includes(peek()!)) {
+        const name = attributeNamed(take());
+        take(")");
+        reads.add(name);
+        return (s) => {
+          let sum = 0;
+          for (let c = 0, v = s.attribute(name, 0); v !== undefined; v = s.attribute(name, ++c)) sum += v * v;
+          return Math.sqrt(sum);
+        };
+      }
       const args: Node[] = [];
       if (peek() !== ")") {
         args.push(ternary());
@@ -163,7 +177,7 @@ export function compileExpression(text: string): { run: Node; reads: string[] } 
     if (t === "pi") return () => Math.PI;
     if (t === "ptnum") return (s) => s.ptnum;
     if (t === "npoints") return (s) => s.npoints;
-    const name = (Object.hasOwn(ALIASES, t) ? ALIASES[t] : undefined) ?? t;
+    const name = attributeNamed(t);
     let component = 0;
     if (peek() === ".") {
       take(".");

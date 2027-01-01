@@ -3,9 +3,10 @@
 // their modifiers name, the materials and maps they use, their keys, the files their meshes came from) as a small
 // `.3js` in the browser's own storage, which every studio tab on this machine shares; Paste merges it into the scene
 // open, as Merge does a file: the copies keep where they were in the world, under new ids.
-import { documentProblem, type Id, type Layer, type SceneDocument, type SceneNode, type Transform, wiredId } from "@3js-studio/scene";
+import { documentProblem, framedAt, type Id, INSIDE, isCable, type Layer, placedFilesOf, type SceneDocument, type SceneNode, type SceneObject, type Transform, wiredId } from "@3js-studio/scene";
 import * as THREE from "three";
 import { fileNotice, mergeFile, sceneFile } from "./files.ts";
+import { placedScenes } from "./generatorTypes.ts";
 import { model, problem, sceneView } from "./studio.ts";
 
 const FILE = "clipboard.3js";
@@ -17,6 +18,9 @@ function idsIn(value: unknown, into: Set<string>): void {
   else if (value && typeof value === "object") for (const v of Object.values(value)) idsIn(v, into);
 }
 
+/** An object without the line a cable keeps and what it lies on. */
+const unlaid = (o: SceneObject): SceneObject => (isCable(o.base) && o.base.kind === "shape" ? { ...o, base: { ...o.base, params: { ...o.base.params, laid: null } } } : o);
+
 /** The selected nodes as a document of their own, with everything they need; null when there is nothing to copy. */
 export function selectionDocument(ids: Id[]): SceneDocument | null {
   const doc = model.doc;
@@ -25,13 +29,14 @@ export function selectionDocument(ids: Id[]): SceneDocument | null {
   const objects = new Set<Id>(), modifiers = new Set<Id>(), materials = new Set<Id>(), maps = new Set<Id>();
   /**
    * Whatever a record names, by any of the ways records name each other: a plain id, a wire (`map#output`), an id with a
-   * place after it (`node:base`, Conform's "where it stood before its stack"). Each found in its table is taken.
+   * place after it (`node:base`, Conform's "where it stood before its stack"), a point of a placed scene (`node|socket`). Each
+   * found in its table is taken.
    */
   const take = (value: unknown) => {
     const named = new Set<string>();
     idsIn(value, named);
     for (const raw of named)
-      for (const k of new Set([raw, wiredId(raw).id, raw.split(":")[0]!])) {
+      for (const k of new Set([raw, wiredId(raw).id, raw.split(":")[0]!, raw.split(INSIDE)[0]!])) {
         if (doc.nodes[k]) nodes.add(k);
         else if (doc.objects[k]) objects.add(k);
         else if (doc.modifiers[k]) modifiers.add(k);
@@ -51,13 +56,15 @@ export function selectionDocument(ids: Id[]): SceneDocument | null {
         if (done.has(id)) continue;
         done.add(id);
         const record = (table as Record<Id, unknown>)[id];
-        // A node names its parent, which stays behind unless it was taken too.
-        take(record && typeof record === "object" && "parent" in record ? { ...record, parent: null } : record);
+        // A node names its parent, and the point it stands on, which stay behind unless they were taken too; a cable what it
+        // lies on, which it finds again where it is put.
+        take(record && typeof record === "object" && "parent" in record ? { ...record, parent: null, follows: undefined } : table === doc.objects ? unlaid(record as SceneObject) : record);
       }
     grew = nodes.size + objects.size + modifiers.size + materials.size + maps.size !== size;
   }
   const pick = <T>(table: Record<Id, T> | undefined, keep: Set<Id>) => Object.fromEntries(Object.entries(table ?? {}).filter(([id]) => keep.has(id))) as Record<Id, T>;
   const copied = structuredClone(pick(doc.nodes, nodes)) as Record<Id, SceneNode>;
+  for (const node of Object.values(copied)) if (node.follows && !copied[node.follows.point.split(INSIDE)[0]!]) delete node.follows;
   // A node whose parent stays behind goes to the top, where it stood in the world.
   for (const node of Object.values(copied)) {
     if (!node.parent || copied[node.parent]) continue;
@@ -67,7 +74,7 @@ export function selectionDocument(ids: Id[]): SceneDocument | null {
       group.updateWorldMatrix(true, false);
       const p = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3();
       group.matrixWorld.decompose(p, q, s);
-      node.transform = { position: p.toArray() as Transform["position"], rotation: q.toArray() as Transform["rotation"], scale: s.toArray() as Transform["scale"] };
+      Object.assign(node, framedAt(node, { position: p.toArray(), rotation: q.toArray() as Transform["rotation"], scale: s.toArray() }));
     }
   }
   const all = new Set([...nodes, ...objects, ...modifiers, ...materials, ...maps]);
@@ -89,6 +96,9 @@ export function selectionDocument(ids: Id[]): SceneDocument | null {
     ...(doc.animation && Object.keys(tracks).length && { animation: { ...structuredClone(doc.animation), tracks: structuredClone(tracks), clips: undefined } }),
     ...(doc.units && { units: doc.units }),
   };
+  // A paste into another scene finds what it places in the same folder.
+  const from = placedFilesOf(fragment).length ? placedScenes.using(doc) : undefined;
+  if (from) fragment.placesFrom = from;
   return fragment;
 }
 
@@ -116,7 +126,7 @@ export async function copyObjects(ids: Id[]): Promise<number> {
     fileNotice.value = "Select objects to copy.";
     return 0;
   }
-  const wrong = documentProblem(fragment);
+  const wrong = documentProblem(fragment, { limits: false });
   if (wrong) {
     fileNotice.value = `The selection couldn't be copied: ${wrong}.`;
     return 0;

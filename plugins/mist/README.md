@@ -26,7 +26,7 @@ simulation on the GPU. An agent does all of it by page tools ([AGENTS.md](AGENTS
    **Variation** (emitters with one variation breathe alike), **Emission Map**: a 3D map its steam is multiplied by at each place of
    the patch, through the same kind of slot as a Fog Volume's Density Map.
 6. **Run**: Mist > Mist Window. **Start** runs from the air's first frame; after a run stopped or ended, **Go On** continues from the
-   last frame written while the scene it was made from still holds; **Start Over** clears the range and begins again; **Stop**. It
+   last frame written while the scene it was made from still holds; **Start Over** clears every frame made before and begins again; **Stop**. It
    shows the stage (the air's warm-up, the droplets' lead, the frames), the frames written and the GPU memory, then the frames made
    with their size, and **Show** moves the time slider to a range made.
 7. **See it**: the views draw the box; boa-ray renders the steam in the tab (Render, ActiveShade) and from an exported scene.
@@ -44,7 +44,7 @@ Into `assets/mist/<the simulator's name>/` in the project:
 | `resume/` | where the last run stopped or ended: the air, the two frames of it the droplets read, the droplets (about 1.2 GB for the Footsteps demo's box and 40 million droplets), and what it was made from |
 
 A run clears its range's frames as it starts and writes them again one by one, unless it goes on from `resume/`. Frames outside its
-range stay.
+range stay, unless it was started with Start Over, which clears them all. When they can't be cleared, nothing is run and the window says why.
 
 ## How it works, and why
 

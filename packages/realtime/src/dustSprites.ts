@@ -3,7 +3,7 @@
 // drawn as sprites in the scene, so what stands in front hides them.
 //
 // The air is wide and loose (the plugin's drifts, clumps and empty air) and every mote in it is lit by the scene's lamps where it is: the
-// lamp table, their lobes and what shadows them (shaders/filmLamps.ts lampsAtMote). The main lamp's light is the light volume the haze is
+// lamp table, their lobes and what shadows them (shaders/airShading.ts lampsAtMote). The main lamp's light is the light volume the haze is
 // drawn from too (litAir.ts), and the motes crowd where that haze is thick, so the dust and the haze show one place: its edges are the
 // light's, and the air's own bounds lie in the dark (they thin to nothing too, in case).
 //
@@ -21,9 +21,10 @@ import * as THREE from "three";
 import { type ComputeNode, SpriteNodeMaterial, type WebGPURenderer } from "three/webgpu";
 import { abs, atan, cameraProjectionMatrix, cameraViewMatrix, cos, float, floor, Fn, fract, instancedArray, instanceIndex, max, min, mix, normalize, positionGeometry, pow, screenSize, select, sin, smoothstep, step, textureLoad, uniform, varying, vec2, vec3, vec4, wgslFn } from "three/tsl";
 import { type DustMade, makeMotes, SUB } from "../../../plugins/dust/dust/motes.ts";
-import { type DustSettings, FILM } from "../../../plugins/dust/dust/settings.ts";
+import { type DustSettings, FILM as DUST_DEFAULTS } from "../../../plugins/dust/dust/settings.ts";
 import type { LitAir } from "./litAir.ts";
-import { fl_haze, fl_specks, lampsAtMote } from "./shaders/filmLamps.ts";
+import type { Place } from "./place.ts";
+import { fl_haze, fl_specks, lampsAtMote } from "./shaders/airShading.ts";
 
 /**
  * Where the dust is: a volume of air (metres, the lamps' space: Max's axes) by its centre, its axes (unit, the first along it) and its
@@ -36,7 +37,7 @@ export interface DustSpriteOptions {
   size: THREE.Vector3;
   /**
    * The share of each half over which the air thins to none: across (from the axis out), along toward its start, along toward its end
-   * (an end something closes, a wall or a door, needs none).
+   * (an end something closes, a wall, needs none).
    */
   soft?: [number, number, number];
   /** The plugin's settings over its defaults (its box filled; motes a litre, sizes, drift…). */
@@ -129,7 +130,8 @@ export class DustSprites {
     ay: uniform(new THREE.Vector3(0, 1, 0)),
     az: uniform(new THREE.Vector3(0, 0, 1)),
     soft: uniform(new THREE.Vector3(0.6, 0.35, 0.35)),
-    door: uniform(new THREE.Vector4(0, 0, 1, 0)),
+    /** Where the lamps' space stands: x, y, and its turn's cos and sin. */
+    place: uniform(new THREE.Vector4(0, 0, 1, 0)),
     rows: uniform(0, "int"),
     occStart: uniform(0, "int"),
     occCount: uniform(0, "int"),
@@ -149,7 +151,7 @@ export class DustSprites {
   constructor(renderer: WebGPURenderer, lampTable: THREE.Texture, air: LitAir, o: DustSpriteOptions) {
     this.#renderer = renderer;
     const box: [number, number, number] = [o.size.x * 1000, o.size.y * 1000, o.size.z * 1000];
-    this.settings = { ...FILM, near: 0, ...o.settings, fill: "box", box };
+    this.settings = { ...DUST_DEFAULTS, near: 0, ...o.settings, fill: "box", box };
     const s = this.settings;
     this.made = makeMotes(s, null);
     const m = this.made.motes;
@@ -246,9 +248,9 @@ export class DustSprites {
       const fade = (k: any, x: any) => float(1).sub(smoothstep(float(1).sub(k), 1, x));
       const ends: any = select(along.lessThan(0), fade(u.soft.y, along.negate()), fade(u.soft.z, along));
       const share: any = fade(u.soft.x, across).mul(ends);
-      // In the lamps' space (metres), then in three's world as the door stands (x, y and the turn's cos and sin, Max's axes).
+      // In the lamps' space (metres), then in three's world, where that space stands.
       const P: any = u.centre.add(u.ax.mul(w.x.div(1000))).add(u.ay.mul(w.y.div(1000))).add(u.az.mul(w.z.div(1000)));
-      const d: any = u.door;
+      const d: any = u.place;
       world.element(i).assign(vec4(d.x.add(P.x.mul(d.z)).sub(P.y.mul(d.w)), P.z, d.y.add(P.x.mul(d.w)).add(P.y.mul(d.z)).negate(), 0));
       // Its light: the lamps the fog shows, through what shadows them from its own point on each lamp.
       const own: any = dustOn({ i } as never);
@@ -329,11 +331,10 @@ export class DustSprites {
   }
 
   /**
-   * The motes at time `t` (seconds), in the lamps' space, placed in three's world as the door stands (`door`: its place on the water and
-   * its turn, Max's axes), lit by the table's lamp rows and occluders, the main lamp `toward`
+   * The motes at time `t` (seconds), in the lamps' space, which stands at `place`, lit by the table's lamp rows and occluders, the main lamp `toward`
    * (from a mote toward it, the lamps' space) and the eye at `eye` (the lamps' space), at `level` (0 hides them).
    */
-  update(t: number, door: { x: number; y: number; yaw: number }, table: { rows: number; occStart: number; occCount: number }, eye: THREE.Vector3, toward: THREE.Vector3, level: number): void {
+  update(t: number, place: Place, table: { rows: number; occStart: number; occCount: number }, eye: THREE.Vector3, toward: THREE.Vector3, level: number): void {
     const u = this.#u;
     const target = Math.max(0, Math.round(t / this.#dt));
     if (target < this.#step || target - this.#step > MOST_STEPS) this.#step = Math.max(0, target - MOST_STEPS);
@@ -342,7 +343,7 @@ export class DustSprites {
     u.steps.value = target - this.#step;
     this.#step = target;
     u.t.value = target * this.#dt;
-    u.door.value.set(door.x, door.y, Math.cos(door.yaw), Math.sin(door.yaw));
+    u.place.value.set(place.x, place.y, Math.cos(place.yaw), Math.sin(place.yaw));
     u.rows.value = table.rows;
     u.occStart.value = table.occStart;
     u.occCount.value = table.occCount;

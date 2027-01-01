@@ -14,5 +14,6 @@
 // three.ts (a result as three.js geometry). This file is what the package exports of them.
 export { type GraphEnv, type GraphOperator, type GraphParam, type GraphParamKind } from "./graph/types.ts";
 export { graphDefaults, graphNodeLabel, graphOperator, graphOperators } from "./graph/registry.ts";
-export { GraphCache, shared as graphCache, evaluateGraph, graphLookupIn, graphMerges, graphReadsScene, graphUpstream, resolveParams, settingsOf, type GraphContext, type GraphLookup, type GraphNodeStats, type GraphResult } from "./graph/evaluate.ts";
-export { attributeRange, graphInstances, graphThreeGeometry } from "./graph/three.ts";
+export { GraphCache, shared as graphCache, evaluateGraph, graphLookupIn, graphIsSlow, graphMerges, graphPieces, graphReadsScene, graphSays, graphUpstream, resolveParams, settingsOf, type GraphContext, type GraphLookup, type GraphNodeStats, type GraphResult } from "./graph/evaluate.ts";
+export { COMBINE_OPS as VOLUME_OPERATIONS, rowsOf as graphVolumeRows } from "./graph/ops/volumes.ts";
+export { attributeRange, GRAPH_SMOOTHING, graphInstances, graphThreeGeometry, takeNormals } from "./graph/three.ts";

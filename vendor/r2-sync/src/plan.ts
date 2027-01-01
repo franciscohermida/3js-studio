@@ -129,8 +129,12 @@ export function computePlan(
       if (push) classify(key, l, r);
       continue;
     }
-    // Local-only.
-    if (push) create.push({ key, size: l.size, localPath: l.path });
+    // Local-only. When this machine synced the file and hasn't touched it since, it was the bucket's
+    // copy that went away: uploading it would undo somebody's deletion. Only the state can say so; a
+    // baseline alone still uploads, which is how a file missing from the bucket gets back there.
+    if (sameHash(l.hash, state?.get(key))) {
+      behind.push({ key, size: l.size, localPath: l.path, reason: "deleted" });
+    } else if (push) create.push({ key, size: l.size, localPath: l.path });
     else if (recorded(key)) behind.push({ key, size: l.size, localPath: l.path, reason: "theirs" });
     else remove.push({ key, size: l.size, localPath: l.path });
   }
@@ -180,6 +184,7 @@ export function summarizeByPrefix(entries: PlanEntry[], depth = 3): Map<string, 
 const WHY: Record<NonNullable<PlanEntry["reason"]>, string> = {
   mine: "you changed it",
   theirs: "they changed it",
+  deleted: "deleted from the bucket",
   diverged: "both changed it",
   content: "contents differ",
   size: "size differs — contents not compared",
@@ -238,10 +243,20 @@ export function renderPlan(plan: SyncPlan, options: { verbose: boolean; allowDel
     console.log(`\n${label}`);
     printSection(plan.remove, allowDelete ? "-" : "?", verbose);
   }
-  if (plan.behind.length) {
+  const theirs = plan.behind.filter((e) => e.reason !== "deleted");
+  const deleted = plan.behind.filter((e) => e.reason === "deleted");
+  if (theirs.length) {
     console.log(`\nSomebody else changed these and you didn't — NOT transferred:`);
-    printSection(plan.behind, "<", verbose);
+    printSection(theirs, "<", verbose);
     console.log(`  Run the ${otherEnd} first, then re-run this.`);
+  }
+  if (deleted.length) {
+    console.log(`\nDeleted from the bucket since you last synced, and unchanged here — NOT transferred:`);
+    printSection(deleted, "<", verbose);
+    console.log(
+      `  Delete your copies too (and their lines in the committed record, if it still names them), or publish one again with \`boa-r2-sync upload <file> <key>\`.`,
+    );
+    console.log(`  If the whole bucket was emptied, delete the --state file and push to fill it again.`);
   }
   if (plan.diverged.length) {
     console.log(`\nChanged on BOTH sides since the recorded version — NOT transferred:`);

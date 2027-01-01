@@ -18,6 +18,11 @@ export interface LookImageResult {
   encoded: boolean;
 }
 
+/** Lets go of a texture about to take a picture of another size: on the card it keeps its first one, and a larger picture came out as that in a corner. */
+function fitted(texture: THREE.DataTexture, width: number, height: number) {
+  if (texture.image.width !== width || texture.image.height !== height) texture.dispose();
+}
+
 export class LookImage {
   #renderer: WebGPURenderer | null = null;
   #ready: Promise<void> | null = null;
@@ -26,7 +31,7 @@ export class LookImage {
   readonly #target = new RenderTarget(1, 1, { depthBuffer: false, type: THREE.FloatType });
   readonly #quad = new QuadMesh(new NodeMaterial());
   #finish: LookFinish | null = null;
-  #key = "";
+  #profile: DisplayProfile | null = null;
 
   async #init(): Promise<WebGPURenderer> {
     if (!this.#ready)
@@ -50,6 +55,7 @@ export class LookImage {
   async finish(width: number, height: number, color: Float32Array, look: LookRecord, profile: DisplayProfile, noise: Float32Array | null, previewStops = 0, frame = 0): Promise<LookImageResult> {
     const renderer = await this.#init();
     const n = width * height;
+    fitted(this.#input, width, height);
     const rgba = this.#input.image.data instanceof Float32Array && this.#input.image.data.length === 4 * n ? (this.#input.image.data as Float32Array) : new Float32Array(4 * n);
     for (let i = 0; i < n; i++) {
       rgba[4 * i] = color[3 * i]!;
@@ -62,13 +68,13 @@ export class LookImage {
     const s = lookShape(look);
     if (s.grain) {
       if (!noise || noise.length !== n) throw new Error("the grain is on: its noise for this frame and size is needed");
+      fitted(this.#noise, width, height);
       this.#noise.image = { data: noise, width, height } as never;
       this.#noise.needsUpdate = true;
     }
     if (this.#target.width !== width || this.#target.height !== height) this.#target.setSize(width, height);
-    // The shader is built again when the record's shape, the display or the size's rounding of the blurs changes.
-    const key = `${JSON.stringify(s)} ${profile} ${width}`;
-    if (!this.#finish || this.#finish.changed(look, width) || key !== this.#key) {
+    // The shader is built again when the record's shape or the display changes, not with the size: a moving view's pictures change it often.
+    if (!this.#finish || this.#finish.changed(look, width) || profile !== this.#profile) {
       this.#finish?.dispose();
       const input = texture(this.#input) as N;
       const finish = new LookFinish(input.load(ivec2(screenCoordinate.xy)).xyz, profile, { bloom: "box", source: input as TextureNode, noise: texture(this.#noise) as TextureNode, encode: "withGrain" });
@@ -77,7 +83,7 @@ export class LookImage {
       (this.#quad.material as NodeMaterial).dispose();
       this.#quad.material = material;
       this.#finish = finish;
-      this.#key = key;
+      this.#profile = profile;
     }
     this.#finish.update(look, frame, previewStops);
     renderer.setRenderTarget(this.#target);

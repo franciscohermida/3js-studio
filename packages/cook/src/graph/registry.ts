@@ -8,8 +8,9 @@ import { ATTRIBUTES } from "./ops/attributes.ts";
 import { DEFORM } from "./ops/deform.ts";
 import { COMBINE } from "./ops/combine.ts";
 import { SURFACE } from "./ops/surface.ts";
+import { VOLUMES } from "./ops/volumes.ts";
 
-export const OPERATORS: GraphOperator[] = [...MAKE, ...POINTS, ...ATTRIBUTES, ...DEFORM, ...COMBINE, ...SURFACE];
+export const OPERATORS: GraphOperator[] = [...MAKE, ...POINTS, ...ATTRIBUTES, ...DEFORM, ...COMBINE, ...SURFACE, ...VOLUMES];
 export const graphOperators: readonly GraphOperator[] = OPERATORS;
 export const byKey = new Map(OPERATORS.map((o) => [`${o.type}@${o.version}`, o]));
 

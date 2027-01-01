@@ -70,7 +70,7 @@ export function autoexposure(width: number, height: number, color: Float32Array)
 
 /**
  * ONNX Runtime's WebGPU backend, kept in the model's own channel order. By default it rewrites the
- * network to channels-last (NHWC), and in onnxruntime-web 1.30 that rewrite breaks this U-Net: the
+ * network to channels-last (NHWC), and in onnxruntime-web 1.30 and 1.31 that rewrite breaks this U-Net: the
  * large network came out nearly black, the small one 15 sRGB steps off (denoise-check.html). Channels
  * first it matches wasm exactly.
  */

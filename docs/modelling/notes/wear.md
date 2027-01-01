@@ -20,7 +20,7 @@ wear has to be geometry:
 **When the target reads masks** ([materials](materials.md), "Procedural masks"), keep them in the object's space so
 the wear stays put when the prop moves.
 
-**Seen in runs:** a first batch of four models (2026-12-09). The lowest-scored criterion on all four
+**Seen in use:** a first batch of four models (2026-12-09). The lowest-scored criterion on all four
 was paint and finish: flat and clean. Wear plates were the fix in the second pass. When the target does read maps,
 see [materials](materials.md) for the grain, dirt and wear maps.
 

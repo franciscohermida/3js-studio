@@ -22,14 +22,11 @@ export interface BakedScene {
 export interface LoadedStudioScene {
   doc: SceneDocument;
   root: THREE.Group;
-  /** Animated piece groups keyed by scene node id (and also indexed by node name). */
-  piecesById: Map<Id, THREE.Group>;
+  /** The parts that move on their own, by node name. */
   piecesByName: Map<string, THREE.Group>;
   /** All cooked meshes keyed by node name, and by scene node id. */
   meshesByName: Map<string, THREE.Mesh[]>;
   meshesByNode: Map<Id, THREE.Mesh[]>;
-  /** All built three.js materials keyed by material id. */
-  materialsById: Map<Id, THREE.Material>;
   /** Evaluate a document animation track at a given frame number. */
   sampleTrackAt: (trackKey: string, frame: number) => unknown;
   /** Frees the geometries and materials; the maps are their maker's. */
@@ -50,12 +47,12 @@ export function loadStudioScene(baked: BakedScene, part: (p: Part) => Uint8Array
 
   const root = new THREE.Group();
   root.name = "StudioScene";
-  const materialsById = new Map<Id, THREE.Material>();
+  const made = new Set<THREE.Material>();
   const fallback = new THREE.MeshStandardMaterial({ color: 0x808080, roughness: 0.7 });
   const materialOf = (id: string): THREE.Material | THREE.Material[] => {
     const built = id ? materialFor(doc, id) : null;
     if (!built) return fallback;
-    if (!Array.isArray(built)) materialsById.set(id, built);
+    if (!Array.isArray(built)) made.add(built);
     return built;
   };
 
@@ -73,7 +70,6 @@ export function loadStudioScene(baked: BakedScene, part: (p: Part) => Uint8Array
   };
   for (const m of baked.meshes) addMesh(root, m);
 
-  const piecesById = new Map<Id, THREE.Group>();
   const piecesByName = new Map<string, THREE.Group>();
   for (const piece of baked.pieces) {
     const group = new THREE.Group();
@@ -81,18 +77,15 @@ export function loadStudioScene(baked: BakedScene, part: (p: Part) => Uint8Array
     new THREE.Matrix4().fromArray(piece.pivot).decompose(group.position, group.quaternion, group.scale);
     for (const m of piece.meshes) addMesh(group, m);
     root.add(group);
-    piecesById.set(piece.node, group);
     piecesByName.set(piece.name, group);
   }
 
   return {
     doc,
     root,
-    piecesById,
     piecesByName,
     meshesByName,
     meshesByNode,
-    materialsById,
     sampleTrackAt: (trackKey, frame) => {
       const track = doc.animation?.tracks?.[trackKey];
       return track ? sampleTrack(track, frame) : undefined;
@@ -101,7 +94,7 @@ export function loadStudioScene(baked: BakedScene, part: (p: Part) => Uint8Array
       root.traverse((obj) => {
         if (obj instanceof THREE.Mesh) obj.geometry.dispose();
       });
-      for (const m of materialsById.values()) m.dispose();
+      for (const m of made) m.dispose();
       fallback.dispose();
     },
   };

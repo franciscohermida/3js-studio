@@ -15,6 +15,7 @@ import { editor } from "../lib/studio.ts";
 import { displayUnit, toDisplay } from "../lib/units.ts";
 import FileField from "./FileField.vue";
 import MapSlot from "./MapSlot.vue";
+import PointField from "./PointField.vue";
 import Spinner from "./Spinner.vue";
 
 const props = defineProps<{
@@ -29,6 +30,8 @@ const props = defineProps<{
   label?: string;
   /** Greyed and out of reach: another setting switches it off (Max greys it the same way); its value is kept. */
   disabled?: boolean;
+  /** The node it is a setting of. */
+  node?: Id;
 }>();
 const emit = defineEmits<{ change: [value: unknown] }>();
 
@@ -96,6 +99,9 @@ async function chooseFile(event: Event) {
         <X class="size-3.5" aria-hidden="true" />
       </button>
     </div>
+
+    <!-- A point of the scene, or one a placed scene hands out (a Cable's ends). -->
+    <PointField v-else-if="(spec.kind as string) === 'point'" :value="String(value ?? '')" :label="spec.label" :but="node" @change="emit('change', $event ?? '')" />
 
     <Spinner
       v-else-if="spec.kind === 'number' || spec.kind === 'integer'"

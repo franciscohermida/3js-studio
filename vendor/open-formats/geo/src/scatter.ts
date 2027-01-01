@@ -8,7 +8,7 @@ const SPAN = 1 << 16;
 /**
  * A cell's key: one number (51 bits) while the cell lies within `SPAN` of the origin, else a string. A cell always
  * gets the same kind of key, so the two never meet in the map. Numbers cost a lookup a fraction of a string's (a film's
- * 17,000 value lookups each searched 27 cells, and building the strings was most of its time, 2026-11-16).
+ * 17,000 value lookups each searched 27 cells, and building the strings was most of its time).
  */
 const cellKey = (i: number, j: number, k: number): number | string =>
   i >= -SPAN && i < SPAN && j >= -SPAN && j < SPAN && k >= -SPAN && k < SPAN ? ((i + SPAN) * 2 * SPAN + (j + SPAN)) * 2 * SPAN + (k + SPAN) : `${i},${j},${k}`;

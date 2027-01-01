@@ -7,6 +7,7 @@ import { AppWindow, Aperture, Palette, Settings, Sparkles } from "@lucide/vue";
 import { editorOpen } from "../lib/materials/editor.ts";
 import { tracedView } from "../lib/render/activeShade.ts";
 import { mode, setupOpen, windowOpen } from "../lib/render/render.ts";
+import { farText, underWay } from "../lib/program/queue.ts";
 import { actions, keymap } from "../lib/studio.ts";
 
 const key = (action: string) => chordFor(keymap, action);
@@ -40,13 +41,13 @@ const button = (on: boolean) =>
     </button>
     <button
       type="button"
-      class="grid size-7 place-items-center rounded-[3px]"
+      class="relative grid size-7 place-items-center rounded-[3px]"
       :class="button(windowOpen)"
       :aria-pressed="windowOpen"
-      title="Rendered Frame Window"
+      :title="underWay.length ? `Rendered Frame Window: the local program renders ${underWay.map((j) => `${j.name}, ${farText(j)}`).join('; ')}` : 'Rendered Frame Window'"
       @click="actions.run('render.window')"
     >
-      <AppWindow class="size-4" aria-hidden="true" /><span class="sr-only"
+      <AppWindow class="size-4" aria-hidden="true" /><span v-if="underWay.length" class="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-sodium" aria-hidden="true" /><span class="sr-only"
         >Rendered Frame Window</span
       >
     </button>

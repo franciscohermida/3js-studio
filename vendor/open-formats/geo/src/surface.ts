@@ -123,7 +123,7 @@ export function surfaceNets(f: SparseField, o: SurfaceOptions = {}): Mesh {
 function surfaceNetsByKernel(k: NonNullable<ReturnType<typeof kernels>>, f: SparseField, o: SurfaceOptions): Mesh {
   // A field living in the kernel goes as it is; one in JavaScript is copied in for the call.
   // Everything made here is freed however the call ends: a call that runs out of WebAssembly memory part way would
-  // otherwise leave its copies there, where only JavaScript's collector would find them (2026-11-16).
+  // otherwise leave its copies there, where only JavaScript's collector would find them.
   const { field, temporary } = kernelFieldOf(k, f);
   let samples: KernelFields | undefined;
   let out: KernelSurface | undefined;

@@ -7,7 +7,6 @@
 import {
   resolveParams,
   settingsOf,
-  attributeRange,
   evaluateGraph,
   graphNodeLabel,
   graphOperator,
@@ -16,7 +15,7 @@ import {
   type GraphOperator,
   type GraphParam,
 } from "@3js-studio/cook";
-import type { Id } from "@3js-studio/scene";
+import type { Id, Value } from "@3js-studio/scene";
 import { Background } from "@vue-flow/background";
 import { Controls } from "@vue-flow/controls";
 import {
@@ -35,9 +34,12 @@ import "@vue-flow/core/dist/style.css";
 import "@vue-flow/controls/dist/style.css";
 import { Waypoints, X } from "@lucide/vue";
 import { useEventListener } from "@vueuse/core";
-import { computed, nextTick, ref, useTemplateRef, watch } from "vue";
+import { computed, nextTick, ref, shallowRef, useTemplateRef, watch } from "vue";
 
 import { useFloatingWindow } from "../lib/floatingWindow.ts";
+import { cooksElsewhere, drawnReports, graphContextFor, reportFromWorker } from "../lib/graphContext.ts";
+import { graphReport, type GraphReport } from "../lib/graphReport.ts";
+import { keyTaken } from "../lib/popups.ts";
 import {
   addGraphNode,
   colourGraphBy,
@@ -63,9 +65,9 @@ import {
   wouldLoop,
 } from "../lib/graphs.ts";
 import { docVersion, model } from "../lib/studio.ts";
-import { graphContextFor } from "../lib/graphContext.ts";
 import { generatorTypes } from "../lib/generatorTypes.ts";
 import GraphNode from "./GraphNode.vue";
+import GraphPieces from "./GraphPieces.vue";
 import LengthSpinner from "./LengthSpinner.vue";
 import Spinner from "./Spinner.vue";
 import WindowResize from "./WindowResize.vue";
@@ -88,16 +90,39 @@ const picked = ref<Id | null>(null);
 watch(object, () => (picked.value = null));
 const display = computed(() => (graphDisplay.value && graphDisplay.value.object === object.value ? graphDisplay.value.node : null));
 
+/** A graph that can take seconds (a signed volume in it) cooks in a worker alone: shown here is what its last cook said. */
+const elsewhere = computed(() => !!current.value.graph && !!object.value && cooksElsewhere(object.value));
+/** What a node of such a graph that the views don't show said, asked of the worker. */
+const askedOf = shallowRef<{ object: Id; at: Id; report: GraphReport } | null>(null);
+watch(
+  () => (elsewhere.value ? { object: object.value!, drawn: drawnReports.get(object.value!), wanted: [picked.value, current.value.graph!.output] } : null),
+  async (now, _was, onCleanup) => {
+    const at = now?.drawn && now.wanted.find((id) => id && current.value.graph?.nodes[id] && !now.drawn!.stats[id]);
+    if (!now || !at) return;
+    const late = new AbortController();
+    onCleanup(() => late.abort());
+    const report = await reportFromWorker(now.object, at, late.signal);
+    if (!late.signal.aborted && report) askedOf.value = { object: now.object, at, report };
+  },
+);
+/** What the graph said at a node, in place of evaluating it here when only a worker does; null while that isn't known. */
+function reportAt(at: Id | null, colour?: string): GraphReport | null {
+  const g = current.value.graph, id = object.value;
+  if (!g || !id) return null;
+  if (!elsewhere.value) return graphReport(evaluateGraph(g, at, undefined, graphContextFor(id)), { colour });
+  if ((display.value ?? g.output) === at) return drawnReports.get(id) ?? null;
+  return askedOf.value?.object === id && askedOf.value.at === at ? askedOf.value.report : null;
+}
+
 /** What each node made: the output's chain, the shown node's and the picked one's (results are kept by content, so this costs nothing the views haven't paid). */
 const stats = computed<Record<Id, GraphNodeStats>>(() => {
   const g = current.value.graph;
-  if (!g) return {};
   const out: Record<Id, GraphNodeStats> = {};
-  // With what the graph reads of the scene, as the views cook it (World, Guide, Host Generator, Object Merge).
-  const context = object.value ? graphContextFor(object.value) : undefined;
-  for (const at of new Set([g.output, display.value, picked.value])) if (at && g.nodes[at]) Object.assign(out, evaluateGraph(g, at, undefined, context).stats);
+  for (const at of new Set([picked.value, display.value, g?.output])) if (at && g?.nodes[at]) Object.assign(out, reportAt(at)?.stats);
   return out;
 });
+/** Why the graph draws nothing though none of its nodes failed; null while it draws something. */
+const empty = computed(() => (graph.value ? reportAt(graph.value.output)?.empty : null) ?? null);
 const problems = computed(() => Object.entries(stats.value).filter(([, s]) => s.problem).length);
 
 type NodeData = InstanceType<typeof GraphNode>["$props"]["data"];
@@ -272,7 +297,7 @@ useEventListener(
   window,
   "keydown",
   (event: KeyboardEvent) => {
-    if (!graphEditorOpen.value || !active.value) return;
+    if (!graphEditorOpen.value || !active.value || keyTaken(event, root.value)) return;
     if ((event.target as HTMLElement).closest?.("input, textarea, select")) return;
     const key = event.key.toLowerCase();
     if (key === "tab") {
@@ -297,7 +322,7 @@ const node = computed(() => {
 const op = computed(() => (node.value ? graphOperator(node.value.op) : undefined));
 const pickedStats = computed(() => (picked.value ? stats.value[picked.value] : undefined));
 const valueOf = (s: GraphParam) => node.value?.params[s.name] ?? s.default;
-function set(s: GraphParam, v: number | string | boolean) {
+function set(s: GraphParam, v: Value) {
   if (object.value && picked.value) setGraphParam(object.value, picked.value, s.name, v);
 }
 function rename(e: Event) {
@@ -359,7 +384,7 @@ const colourRange = computed(() => {
   const g = current.value.graph;
   if (!g || !colouring.value) return null;
   const at = display.value ?? g.output;
-  return at && object.value ? attributeRange(evaluateGraph(g, at, undefined, graphContextFor(object.value)).geometry, colouring.value) : null;
+  return at ? (reportAt(at, colouring.value)?.colour ?? null) : null;
 });
 
 // ── A Host Generator's own settings and guides, from its package (as the Modify panel shows a generator's) ──
@@ -411,6 +436,7 @@ const guideNames = computed(() => {
       <h2 class="text-[12px] font-semibold">Geometry Graph Editor</h2>
       <span v-if="objectName" class="truncate text-[12px] text-muted">{{ objectName }}</span>
       <span v-if="problems" class="text-[11px] text-danger">{{ problems }} {{ problems === 1 ? "node" : "nodes" }} failed</span>
+      <span v-else-if="empty" class="truncate text-[11px]" :class="empty.meant ? 'text-muted' : 'text-danger'" :title="empty.why">Comes out empty. {{ empty.why }}</span>
       <button type="button" class="ml-auto grid size-6 place-items-center rounded-[3px] text-muted hover:bg-hover hover:text-ink" title="Close" @click="graphEditorOpen = false">
         <X class="size-3.5" aria-hidden="true" /><span class="sr-only">Close</span>
       </button>
@@ -457,6 +483,7 @@ const guideNames = computed(() => {
           :selection-key-code="true"
           :multi-selection-key-code="'Control'"
           :pan-on-drag="[1]"
+          :pan-activation-key-code="null"
           @connect="onConnect"
           @connect-start="onConnectStart"
           @connect-end="onConnectEnd"
@@ -574,6 +601,7 @@ const guideNames = computed(() => {
                   <option v-for="p in packages" :key="p.key" :value="p.id">{{ p.name }}</option>
                 </select>
               </label>
+              <GraphPieces v-else-if="op.type === 'volumeFromObjects' && s.name === 'objects'" :model-value="valueOf(s)" :started="!!node.inputs[0]" @update:model-value="set(s, $event)" />
               <template v-else-if="s.kind === 'json'" />
               <label v-else class="grid grid-cols-[1fr_120px] items-center gap-2">
                 <span>{{ s.label }}</span>

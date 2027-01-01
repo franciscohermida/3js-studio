@@ -1,0 +1,6 @@
+{
+  // The packages an app links are compiled again with the app's own settings, some looser than ours: an index that may be missing isn't
+  // `undefined` there, and the library is older. Each package an app names checks itself this way too (its tsconfig.apps.json).
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": { "target": "ES2022", "lib": ["ES2022", "DOM", "DOM.Iterable"], "noUncheckedIndexedAccess": false }
+}

@@ -11,7 +11,8 @@
 // - complete: the final lit colour, surface times light (plus what glows), in one image: drawn unlit, the cheapest at
 //   run time, with no live light and no tiling detail (Max's CompleteMap).
 // - occlusion: how enclosed each point is, no light at all; works under live lights. In a texture or per vertex.
-// - material: procedural materials as plain images (base colour, roughness, metalness, emission), no light.
+// - material: procedural materials as plain images (base colour, roughness, metalness, emission, the normal, the height
+//   before it is one), no light.
 
 /** One output of a recipe. Sizes are an atlas's side in texels; distances are metres. */
 export type BakeOutput =
@@ -31,7 +32,13 @@ export type BakeOutput =
     }
   | { kind: "complete"; size: number; samples: number; bounces?: number; probesPerMetre?: number }
   | { kind: "occlusion"; target: "texture" | "vertices"; size?: number; rays: number; distance: number }
-  | { kind: "material"; size: number; elements: ("baseColor" | "roughness" | "metalness" | "emission")[]; apply: boolean };
+  | { kind: "material"; size: number; elements: MaterialElement[]; apply: boolean };
+
+/** What of a material a bake writes, an image each. */
+export const MATERIAL_ELEMENTS = ["baseColor", "roughness", "metalness", "emission", "normal", "height"] as const;
+export type MaterialElement = (typeof MATERIAL_ELEMENTS)[number];
+/** The most a normal or a height takes, in texels a side: their numbers are kept whole while they are worked on. */
+export const LARGEST_RELIEF = 4096;
 
 export interface BakeRecipe {
   id: string;
@@ -112,7 +119,7 @@ export const needsUVs = (recipe: BakeRecipe) => recipe.outputs.some((o) => !(o.k
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const whole = (v: unknown, lo: number, hi: number) => typeof v === "number" && Number.isInteger(v) && v >= lo && v <= hi;
 const positive = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v > 0;
-const ELEMENTS = new Set(["baseColor", "roughness", "metalness", "emission"]);
+const ELEMENTS = new Set<string>(MATERIAL_ELEMENTS);
 
 /** What is wrong with an output, or null. */
 function outputProblem(o: unknown): string | null {
@@ -122,13 +129,13 @@ function outputProblem(o: unknown): string | null {
   switch (o.kind) {
     case "lightmap":
       if (o.light !== "bounce" && o.light !== "all") return 'a lightmap\'s light is "bounce" or "all"';
-      if (!size(o.size) || !whole(o.samples, 1, 256)) return "a lightmap takes a size of 16 to 8192 and 1 to 256 samples";
+      if (!size(o.size) || !whole(o.samples, 1, 1024)) return "a lightmap takes a size of 16 to 8192 and 1 to 1024 samples";
       if (o.engine !== undefined && o.engine !== "preview" && o.engine !== "traced") return 'a lightmap\'s engine is "preview" or "traced"';
       if (!optional(o.noise, 0, 1) || (o.passes !== undefined && !whole(o.passes, 1, 65536))) return "a traced lightmap's noise is 0 to 1 and its passes 1 to 65536";
       if (!optional(o.bounces, 0, 8) || !optional(o.probesPerMetre, 0.05, 24)) return "a lightmap's bounces are 0 to 8 and its probes a metre 0.05 to 24";
       return null;
     case "complete":
-      if (!size(o.size) || !whole(o.samples, 1, 256)) return "a complete bake takes a size of 16 to 8192 and 1 to 256 samples";
+      if (!size(o.size) || !whole(o.samples, 1, 1024)) return "a complete bake takes a size of 16 to 8192 and 1 to 1024 samples";
       if (!optional(o.bounces, 0, 8) || !optional(o.probesPerMetre, 0.05, 24)) return "a complete bake's bounces are 0 to 8 and its probes a metre 0.05 to 24";
       return null;
     case "occlusion":
@@ -138,7 +145,8 @@ function outputProblem(o: unknown): string | null {
       return null;
     case "material":
       if (!size(o.size)) return "a material bake takes a size of 16 to 8192";
-      if (!Array.isArray(o.elements) || !o.elements.length || !o.elements.every((e) => ELEMENTS.has(e as string))) return "a material bake's elements are some of baseColor, roughness, metalness and emission";
+      if (!Array.isArray(o.elements) || !o.elements.length || !o.elements.every((e) => ELEMENTS.has(e as string))) return `a material bake's elements are some of ${MATERIAL_ELEMENTS.join(", ")}`;
+      if ((o.size as number) > LARGEST_RELIEF && o.elements.some((e) => e === "normal" || e === "height")) return `a normal and a height go up to ${LARGEST_RELIEF} texels a side`;
       if (typeof o.apply !== "boolean") return "a material bake says whether it gives the objects the new material (apply)";
       return null;
     default:

@@ -1,6 +1,6 @@
 {
   "name": "@open-formats/three-modifiers",
-  "version": "0.9.12",
+  "version": "0.9.18",
   "license": "(MIT OR Apache-2.0) AND Apache-2.0 AND MIT",
   "private": true,
   "type": "module",
@@ -16,10 +16,10 @@
     "three": ">=0.160.0"
   },
   "devDependencies": {
-    "@types/node": "^26.6.5",
-    "@types/three": "^0.187.0",
-    "three": "^0.187.0",
-    "tsrs": "7.1.0",
+    "@types/node": "^26.6.12",
+    "@types/three": "^0.188.0",
+    "three": "^0.188.0",
+    "tsrs": "7.1.1",
     "typescript": "7.1.2"
   }
 }

@@ -6,7 +6,7 @@
 // piece's meshes) at rest, and plays the clip on the objects. A node linked under a moving one moves with it, so it
 // has a track too. Places are sampled a frame at a time: Max's smooth and custom tangents, and the out-of-range types,
 // come across as they play in the studio, which three's own interpolation can't say.
-import { animationOf, type AnimTrack, type Id, metresPerUnit, sampleTrack, type SceneDocument, type SceneNode, type Transform } from "@3js-studio/scene";
+import { animationOf, type AnimTrack, type Id, metresPerUnit, playedAt, sampleTrack, type SceneDocument, type SceneNode, type Transform } from "@3js-studio/scene";
 import * as THREE from "three";
 
 import { nodeWorld } from "./space.ts";
@@ -80,7 +80,7 @@ export function cookClips(doc: SceneDocument, cooked: readonly { node: Id; piece
       const own = places.get(id);
       const t: Transform = { ...node.transform };
       if (own?.position) t.position = (sampleTrack(own.position, frame) as Transform["position"]) ?? t.position;
-      if (own?.rotation) t.rotation = (sampleTrack(own.rotation, frame) as Transform["rotation"]) ?? t.rotation;
+      if (own?.rotation) t.rotation = (playedAt(doc, own.rotation, frame) as Transform["rotation"]) ?? t.rotation;
       if (own?.scale) t.scale = (sampleTrack(own.scale, frame) as Transform["scale"]) ?? t.scale;
       const m = new THREE.Matrix4().compose(new THREE.Vector3(...t.position), new THREE.Quaternion(...t.rotation), new THREE.Vector3(...t.scale));
       if (node.parent && doc.nodes[node.parent]) m.premultiply(world(node.parent));
@@ -137,7 +137,7 @@ export function cookClips(doc: SceneDocument, cooked: readonly { node: Id; piece
 /**
  * The name a clip's tracks give a node's object, and the app gives the object it holds the node's meshes in: its id as
  * three's bindings read a name (`PropertyBinding.sanitizeNodeName`). An id from an imported .max file (`max:12`)
- * has a colon, which a binding reads as a path (a review, 2026-12-07).
+ * has a colon, which a binding reads as a path.
  */
 export function clipNodeName(id: Id): string {
   return THREE.PropertyBinding.sanitizeNodeName(id);

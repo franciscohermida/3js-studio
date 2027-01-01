@@ -1,12 +1,15 @@
 <script setup lang="ts">
-// The Hierarchy tab's Pivot page, as Max lays it out: Adjust Pivot (what Move, Rotate and Scale
-// act on), Alignment (Center to Object, Align to World), and Reset Pivot. Then the links: what
-// the selected object is linked to, and its children.
+// The Hierarchy tab, as Max lays it out. Pivot: Adjust Pivot (what Move, Rotate and Scale act on), Alignment (Center to
+// Object, Align to World), and Reset Pivot. IK: Sliding and Rotational Joints (JointPanel.vue). Stands On (StandsOn.vue).
+// Then the links: what the selected
+// object is linked to, and its children.
 import { ChevronDown } from "@lucide/vue";
 import { computed, ref } from "vue";
 
 import { pivotMode, type PivotMode } from "../lib/hierarchy.ts";
 import { actions, docVersion, model, selectedItems } from "../lib/studio.ts";
+import JointPanel from "./JointPanel.vue";
+import StandsOn from "./StandsOn.vue";
 
 const open = ref({ adjust: true, links: true });
 const MODES: { id: Exclude<PivotMode, "none">; label: string; hint: string }[] = [
@@ -66,6 +69,9 @@ const children = computed(() => {
         <p v-if="!selectedItems.length" class="mt-1 text-muted">Select an object to adjust its pivot.</p>
       </div>
     </section>
+
+    <JointPanel />
+    <StandsOn />
 
     <section>
       <button type="button" class="flex h-8 w-full items-center gap-1.5 px-3 font-semibold hover:bg-raised" :aria-expanded="open.links" @click="open.links = !open.links">

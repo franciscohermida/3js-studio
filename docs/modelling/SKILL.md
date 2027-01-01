@@ -1,3 +1,8 @@
+---
+name: modelling
+description: How to model well in 3js Studio. The rules (work against the reference, keep it parametric, rate your own work) and an index of technique notes such as cuts and edges, cushions, stitching, glass and UVs. Load it before building or changing any model there.
+---
+
 # Modelling in 3js Studio
 
 For an agent building a model in 3js Studio through its page tools. The studio works the way 3ds Max does: Max's axes
@@ -35,24 +40,34 @@ missing.
 
 | Feature | Note | Status | Checked |
 | --- | --- | --- | --- |
+| Matching a reference sheet | [reference-sheets](notes/reference-sheets.md) | untested | 2026-12-23 |
 | Scripts, strict builds, placement, smoothing | [building-scripts](notes/building-scripts.md) | untested | 2026-12-08 |
 | Stitching | [stitching](notes/stitching.md) | measured | 2026-12-08 |
 | Piping and seams | [piping](notes/piping.md) | untested | 2026-12-08 |
 | Straps, sleeves and bands on a tube | [straps-and-sleeves](notes/straps-and-sleeves.md) | untested | 2026-12-08 |
 | A plate or badge on a curved surface | [plate-on-a-curve](notes/plate-on-a-curve.md) | measured | 2026-12-08 |
+| Loose cables: leads, cords, hoses | [cables](notes/cables.md) | untested | 2026-12-28 |
 | Bent tube frames | [bent-tubes](notes/bent-tubes.md) | untested | 2026-12-08 |
 | Carved surfaces over an outline | [carved-surfaces](notes/carved-surfaces.md) | untested | 2026-12-08 |
 | Soft goods: cushions, slings, panels | [soft-goods](notes/soft-goods.md) | untested | 2026-12-08 |
 | Turned parts and profiles: Lathe, Extrude, Bevel, Loft, Sweep | [profiles](notes/profiles.md) | untested | 2026-12-08 |
 | Holes, cuts, edges and joins | [booleans-and-edges](notes/booleans-and-edges.md) | untested | 2026-12-08 |
+| Parts melted into one solid: land, rock, caves | [volumes](notes/volumes.md) | untested | 2026-12-28 |
 | Repeats: instances, arrays | [repeats](notes/repeats.md) | untested | 2026-12-08 |
+| Trees and other foliage | [trees](notes/trees.md) | untested | 2026-12-25 |
 | Mechanisms: gears, chains, threads, linkages | [mechanisms](notes/mechanisms.md) | untested | 2026-12-08 |
+| Lids, drawers, switches and lamps that work, and showing them | [controls](notes/controls.md) | untested | 2026-12-26 |
+| One scene or several: flat, or scenes placed in scenes whose objects still move | [scenes-in-scenes](notes/scenes-in-scenes.md) | untested | 2026-12-28 |
+| Gap lines: parting lines, panel gaps, small holes | [gap-lines](notes/gap-lines.md) | untested | 2026-12-23 |
 | Small detail: knurling, screws, lettering | [small-detail](notes/small-detail.md) | untested | 2026-12-08 |
 | Wear and ageing as geometry | [wear](notes/wear.md) | untested | 2026-12-09 |
 | A model an app cooks (what its cooker draws) | [app-cooking](notes/app-cooking.md) | untested | 2026-12-09 |
 | Glass and lights | [glass](notes/glass.md) | untested | 2026-12-08 |
 | Materials and maps | [materials](notes/materials.md) | untested | 2026-12-08 |
+| Base colours: how dark, how bright, and how each tone mapping shows them | [base-colours](notes/base-colours.md) | measured | 2026-12-29 |
+| Surfaces and effects as code (Code Map): wood, stone, rust, cloth, wear, snow, water, light that moves | [code-maps](notes/code-maps.md) | measured | 2026-12-22 |
 | UVs | [uvs](notes/uvs.md) | untested | 2026-12-08 |
+| Rendering: a picture or an animation while you model on | [rendering](notes/rendering.md) | untested | 2026-12-30 |
 | Baking: lightmaps and materials for a cheap draw | [baking](notes/baking.md) | untested | 2026-12-10 |
 
 [categories.md](categories.md) groups the notes by kind of object (furniture, instruments, vehicles…).

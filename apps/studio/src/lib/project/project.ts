@@ -2,10 +2,12 @@
 // that do the same by path (script.ts). The local server (projectsPlugin.ts) makes, opens and serves it in development;
 // in the published studio the browser holds it (browser.ts: a folder picked, or its private storage). The tab only
 // remembers which one it is in: for a reload in sessionStorage, which a reload keeps and another tab doesn't share, and
-// with the tab's autosave (keepWithAutosave), so the scene and its project come back together.
-import { ref, shallowRef } from "vue";
+// with the tab's autosave (keepWithAutosave), so the scene and its project come back together. A folder given to the local program
+// (program/program.ts) is opened through it, by the person only: no tool names one.
+import { ref, shallowRef, watch } from "vue";
 
 import { fileNotice, keepWithAutosave } from "../files.ts";
+import { askProgram, programIn, programSettled } from "../program/program.ts";
 import { actions } from "../studio.ts";
 import { forgetVolumeHeaders } from "../volumes/fileVolume.ts";
 import { browserProjects, isBrowserRoot, makePrivateProject, NeedsPermission, openBrowserProject, pickFolderProject } from "./browser.ts";
@@ -21,11 +23,20 @@ export const projectToReopen = shallowRef<{ root: string; name: string } | null>
 /** The local server serves projects (development); else the browser holds them. */
 export const serverProjects = import.meta.env.DEV;
 
-async function post(route: "make" | "open", body: object): Promise<{ project: Project; made?: string[]; kept?: string[] }> {
-  const answer = await fetch(`/@project/${route}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-  const reply = (await answer.json().catch(() => null)) as { project?: Project; made?: string[]; kept?: string[]; error?: string } | null;
-  if (!answer.ok || !reply?.project) throw new Error(reply?.error ?? `The local server answered ${answer.status}.`);
-  return reply as { project: Project; made?: string[]; kept?: string[] };
+type Made = { project: Project; made?: string[]; kept?: string[] };
+async function post(route: "make" | "open", body: object, ask: (path: string, init: RequestInit) => Promise<Response> = fetch): Promise<Made> {
+  const answer = await ask(`/@project/${route}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const reply = (await answer.json().catch(() => null)) as (Partial<Made> & { error?: string }) | null;
+  if (!answer.ok || !reply?.project) throw new Error(reply?.error ?? `It answered ${answer.status}.`);
+  return reply as Made;
+}
+
+/** How a tab remembers its project: its root, and by whom, where that is the local program. */
+const PROGRAM = "program:";
+const keyOf = (project: Project) => (project.backend === "program" ? PROGRAM + project.root : project.root);
+async function throughProgram(route: "make" | "open", root: string): Promise<Made> {
+  const reply = await post(route, { root }, askProgram);
+  return { ...reply, project: { ...reply.project, backend: "program" } };
 }
 
 function enter(project: Project | null): void {
@@ -33,7 +44,7 @@ function enter(project: Project | null): void {
   tabProject.value = project;
   projectToReopen.value = null;
   try {
-    if (project) sessionStorage.setItem(KEY, project.root);
+    if (project) sessionStorage.setItem(KEY, keyOf(project));
     else sessionStorage.removeItem(KEY);
   } catch {
     // No session storage: the autosave still keeps it.
@@ -68,6 +79,21 @@ export async function openProject(root: string, ask = false): Promise<Project> {
   return project;
 }
 
+/** A folder the person gave the local program: opened, or made a project first (`make`). */
+export async function openInProgram(root: string, make: boolean): Promise<Project> {
+  const { project } = await throughProgram(make ? "make" : "open", root);
+  enter(project);
+  fileNotice.value = `Project ${project.name} ${make ? "made" : "open"} through the local program: ${project.root}.`;
+  return project;
+}
+
+/** The folders the person gave the local program, for New and Open Project to offer; none where it isn't there. */
+export async function programFolders(): Promise<{ root: string; name: string; there: boolean }[]> {
+  if (!programIn.value) return [];
+  const answer = await askProgram("/@project/roots").catch(() => null);
+  return answer?.ok ? ((await answer.json()) as { roots: { root: string; name: string; there: boolean }[] }).roots : [];
+}
+
 /** Chrome and Edge: the person picks a folder, and the project is made there (`make`) or opened from it. Null when cancelled. */
 export async function projectInFolder(make: boolean, name?: string): Promise<Project | null> {
   const reply = await pickFolderProject(make, name);
@@ -82,7 +108,8 @@ export async function reopenProject(): Promise<void> {
   const waiting = projectToReopen.value;
   if (!waiting) return;
   try {
-    await openProject(waiting.root, true);
+    if (waiting.root.startsWith(PROGRAM)) await openInProgram(waiting.root.slice(PROGRAM.length), false);
+    else await openProject(waiting.root, true);
   } catch (error) {
     fileNotice.value = `${waiting.name} couldn't be opened again: ${error instanceof Error ? error.message : String(error)}`;
   }
@@ -104,6 +131,14 @@ export async function knownProjects(): Promise<{ root: string; name: string; the
 
 /** Opens the project a reload or the autosave names; a picked folder waiting for permission is offered to reopen. */
 async function reenter(root: string): Promise<void> {
+  if (root.startsWith(PROGRAM)) {
+    const at = root.slice(PROGRAM.length);
+    await programSettled();
+    if (programIn.value) return enter((await throughProgram("open", at)).project);
+    projectToReopen.value = { root, name: at.split("/").pop() || at };
+    fileNotice.value = `This tab's project, ${at}, is opened through the local program, which isn't there: it opens once the program is.`;
+    return;
+  }
   try {
     if (serverProjects && !isBrowserRoot(root)) enter((await post("open", { root })).project);
     else enter(await openBrowserProject(root));
@@ -117,11 +152,15 @@ async function reenter(root: string): Promise<void> {
   }
 }
 
+// The local program is there again: the project that waited for it.
+watch(programIn, (is) => is && projectToReopen.value?.root.startsWith(PROGRAM) && void reopenProject());
+
+const here = () => (tabProject.value ? keyOf(tabProject.value) : null);
 keepWithAutosave("project", {
-  get: () => tabProject.value?.root ?? projectToReopen.value?.root ?? null,
+  get: () => here() ?? projectToReopen.value?.root ?? null,
   // The project the scene was autosaved in, unless this tab is in it already (its sessionStorage brought it back).
   restore: (root) => {
-    if (typeof root === "string" && root !== tabProject.value?.root && root !== projectToReopen.value?.root)
+    if (typeof root === "string" && root !== here() && root !== projectToReopen.value?.root)
       void reenter(root).catch((error: unknown) => (fileNotice.value = `The scene's project couldn't be opened again: ${error instanceof Error ? error.message : String(error)}`));
   },
 });
@@ -135,7 +174,7 @@ void (async () => {
     // No session storage.
   }
   try {
-    if (root && (serverProjects || isBrowserRoot(root))) await reenter(root);
+    if (root && (serverProjects || isBrowserRoot(root) || root.startsWith(PROGRAM))) await reenter(root);
   } catch (error) {
     enter(null);
     fileNotice.value = `This tab's project, ${root}, couldn't be opened again: ${error instanceof Error ? error.message : String(error)}`;

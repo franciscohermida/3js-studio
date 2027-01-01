@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// Max's command panel: its six tabs where hands expect them (Create, Modify and Hierarchy built so far), and Notes, the
+// Max's command panel: its six tabs where hands expect them (Create, Modify, Hierarchy and Utilities built so far), and Notes, the
 // studio's own: notes drawn on the scene for an agent.
 import { Hammer, Monitor, Move3d, Network, SlidersHorizontal, SquarePlus, StickyNote } from "@lucide/vue";
 import { ref } from "vue";
@@ -8,6 +8,7 @@ import CreatePanel from "./CreatePanel.vue";
 import HierarchyPanel from "./HierarchyPanel.vue";
 import ModifyPanel from "./ModifyPanel.vue";
 import NotesPanel from "./NotesPanel.vue";
+import UtilitiesPanel from "./UtilitiesPanel.vue";
 
 const TABS = [
   { name: "Create", icon: SquarePlus, ready: true },
@@ -15,7 +16,7 @@ const TABS = [
   { name: "Hierarchy", icon: Network, ready: true },
   { name: "Motion", icon: Move3d, ready: false },
   { name: "Display", icon: Monitor, ready: false },
-  { name: "Utilities", icon: Hammer, ready: false },
+  { name: "Utilities", icon: Hammer, ready: true },
   { name: "Notes", icon: StickyNote, ready: true },
 ];
 const tab = ref("Create");
@@ -42,6 +43,7 @@ const tab = ref("Create");
     </nav>
     <CreatePanel v-if="tab === 'Create'" class="min-h-0 flex-1" />
     <HierarchyPanel v-else-if="tab === 'Hierarchy'" class="min-h-0 flex-1" />
+    <UtilitiesPanel v-else-if="tab === 'Utilities'" class="min-h-0 flex-1" />
     <NotesPanel v-else-if="tab === 'Notes'" class="min-h-0 flex-1" />
     <ModifyPanel v-else class="min-h-0 flex-1" />
   </aside>

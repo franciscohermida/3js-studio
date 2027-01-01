@@ -8,13 +8,20 @@
       "items": [
         "tool.link",
         "hierarchy.unlink",
+        "ik.createHandle",
         "-",
         "group.group",
         "group.ungroup",
         "group.open",
         "group.close",
+        "asset.expose",
+        "asset.unexpose",
+        "asset.makeScene",
+        "asset.takeApart",
         "-",
-        "edit.boaRayProperties"
+        "edit.boaRayProperties",
+        "-",
+        "tool.playControls"
       ]
     },
     {
@@ -26,6 +33,7 @@
         "display.unfreezeAll",
         "display.freezeSelection",
         "-",
+        "display.hideHelpers",
         "display.unhideAll",
         "display.hideUnselected",
         "display.hideSelection"

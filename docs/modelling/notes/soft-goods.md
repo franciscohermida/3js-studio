@@ -16,7 +16,7 @@ FFD or Path Deform.
 
 No cloth tool.
 
-**Seen in runs:**
+**Seen in use:**
 - **The cushion's section decides how it reads.** A cushion whose height falls off from the middle (a dome) reads thin;
   one near full height almost to the seam reads as a full pillow (two chair builds: the full
   pillow judged best, the dome judged thin).

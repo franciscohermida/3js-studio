@@ -7,6 +7,7 @@ import { forgetKept, Geometry, merge, type V3 } from "@open-formats/geo";
 import { type GraphOperator } from "./types.ts";
 import { num, int, str, clamp, polygons, splitTopLevel } from "./util.ts";
 import { graphOperator, graphNodeLabel } from "./registry.ts";
+import { rowsOf } from "./ops/volumes.ts";
 
 export interface GraphNodeStats {
   points: number;
@@ -33,6 +34,11 @@ export interface GraphContext {
   world?(box: { min: V3; max: V3 }): { key: string; triangles(): Float32Array } | null;
   /** A Point's place or a Line's knots, by its node's name or id. */
   guide?(ref: string): { points: V3[]; closed: boolean; key: string } | null;
+  /**
+   * An object's triangles by its node's name or id, hidden or not (Volume from Objects), nine numbers each; `refused`: why
+   * it can't be read (it is made from the graph that asks).
+   */
+  mesh?(ref: string): { key: string; triangles(): Float32Array } | { refused: string } | null;
   /** A host's generator: its key (its instance and the world it reads), and its cook, run only when nothing is kept under the key. */
   host?(pkg: string, seed: number, settings: Params, guides: Record<string, string>): { key: string; cook(): Geometry } | null;
   /** Another graph object's own context, for an Object Merge of it: its World and Guides are where it stands, not here. */
@@ -76,7 +82,20 @@ export interface GraphResult {
   geometry: Geometry | null;
   problems: string[];
   stats: Record<Id, GraphNodeStats>;
+  /** Why it holds nothing, where no node failed. */
+  empty?: EmptyGraph;
 }
+/** The node that left nothing ("" for the graph itself), and what of it; `meant` where that is a Guide the graph says it can do without. */
+export interface EmptyGraph {
+  node: Id;
+  why: string;
+  meant?: true;
+}
+
+/** What is wrong with a graph's result, in words: the nodes that failed, or why it came out empty where it isn't meant to. */
+export const graphSays = (r: Pick<GraphResult, "problems" | "empty">): string[] => (r.problems.length ? r.problems : r.empty && !r.empty.meant ? [`comes out empty: ${r.empty.why}`] : []);
+
+const holdsNothing = (g: Geometry | null | undefined): boolean => !g || (!g.pointCount && !g.primitiveCount);
 
 /**
  * What a geometry's own arrays hold in memory, about (arrays shared with another count in both). Its fields are counted
@@ -243,7 +262,7 @@ export function evaluateGraph(graph: GraphRecord, at: Id | null = graph.output, 
     const node = graph.nodes[id];
     if (!node || depth > 2000) return null;
     if (node.op === "objectMerge@1") return merged(id, node);
-    if (node.op === "world@1" || node.op === "guide@1" || node.op === "hostGenerator@1") return fromScene(id, node);
+    if (node.op === "world@1" || node.op === "guide@1" || node.op === "hostGenerator@1" || node.op === "volumeFromObjects@1") return fromScene(id, node);
     const op = graphOperator(node.op);
     // Its numbers, any written over the graph's settings ("=reach * 1.25") or its first input's detail attributes
     // ("=12 + round(patchCount / 5)", Houdini's detail() in a parameter) worked out once its inputs are cooked. A
@@ -308,6 +327,9 @@ export function evaluateGraph(graph: GraphRecord, at: Id | null = graph.output, 
           } else problem = error instanceof Error ? error.message : String(error);
         }
       }
+      // "No attribute wander" of a node nothing reaches is put right where the points went, not in this one.
+      const dry = problem ? nothingIn(node) : "";
+      if (dry) problem += ` (${dry})`;
     }
     // Only the node that failed is a problem of the graph; what waits on it says so in its own stats.
     if (problem) failed.add(id);
@@ -337,6 +359,7 @@ export function evaluateGraph(graph: GraphRecord, at: Id | null = graph.output, 
       out = node.bypass ? null : r.geometry;
       keys.set(id, `merge|${r.key}`);
       if (r.problems.length) problem = `${ref}: ${r.problems[0]}`;
+      else if (r.empty) mergedEmpty.set(id, { why: `${ref} comes out empty: ${r.empty.why}`, ...(r.empty.meant && { meant: true }) });
     }
     if (!keys.has(id)) keys.set(id, `merge|${ref}|none`);
     if (problem) (failed.add(id), problems.push(`${graphNodeLabel(node)}: ${problem}`));
@@ -353,6 +376,8 @@ export function evaluateGraph(graph: GraphRecord, at: Id | null = graph.output, 
     let ms = 0;
     let cached = false;
     let ms0: number | undefined;
+    /** It failed for want of its input, which says why itself. */
+    let waits = false;
     const started = performance.now();
     // Out of memory reading the scene (World's triangles, a host's cook): shed and asked once more, as an operator is.
     for (let tries = 0; tries < 2; tries++)
@@ -362,7 +387,19 @@ export function evaluateGraph(graph: GraphRecord, at: Id | null = graph.output, 
       const op = graphOperator(node.op);
       if (op) p = resolveParams(op, node.params, settings);
       // Bypassed, it hands on nothing and asks the scene nothing (a host's cook is the costly one).
-      if (node.bypass) key = fnv(`${node.op}|bypassed`);
+      if (node.bypass) {
+        key = fnv(`${node.op}|bypassed`);
+        // One with an input of its own kind passes that on, as any operator does.
+        const from = node.op === "volumeFromObjects@1" ? node.inputs[0] : null;
+        if (from) {
+          out = visit(from, 1);
+          key = keys.get(from) ?? key;
+          if (failed.has(from)) {
+            problem = `waits on ${graphNodeLabel(graph.nodes[from]!)}, which failed`;
+            waits = true;
+          }
+        }
+      }
       else if (node.op === "world@1") {
         const s = num(p, "size", 6) / 2;
         let box = { min: [-s, -s, -num(p, "below", 1)] as V3, max: [s, s, num(p, "above", 3)] as V3 };
@@ -406,6 +443,42 @@ export function evaluateGraph(graph: GraphRecord, at: Id | null = graph.output, 
           if (answer.points.length > 1) g.addPrimitive("polyline", answer.points.map((_, k) => k), answer.closed);
           out = g;
         }
+      } else if (node.op === "volumeFromObjects@1") {
+        const from = node.inputs[0];
+        const start = from ? visit(from, 1) : null;
+        if (from && failed.has(from)) {
+          problem = `waits on ${graphNodeLabel(graph.nodes[from]!)}, which failed`;
+          waits = true;
+          break;
+        }
+        // Every one is asked for before the first that can't be read is said: a worker sends the page all it asks at once.
+        const read: { key: string; triangles(): Float32Array }[] = [];
+        let first: unknown;
+        for (const [k, { object }] of rowsOf(p).entries())
+          try {
+            if (!object) throw new Error(`object ${k + 1} of its list has no name`);
+            if (!context.mesh) throw new Error("this graph stands in no scene here to read objects from");
+            const answer = context.mesh(object);
+            if (!answer) throw new Error(`no object with a surface is called "${object}"`);
+            if ("refused" in answer) throw new Error(answer.refused);
+            read.push(answer);
+          } catch (error) {
+            first ??= error;
+          }
+        if (first) throw first;
+        key = fnv(`${node.op}|${JSON.stringify(p)}|${from ? keys.get(from) : "-"}|${read.map((r) => r.key).join("|")}`);
+        const kept = cache.get(key);
+        cached = !!kept;
+        out = kept?.geometry ?? op!.run([start], p, {
+          settings,
+          meshes: read.map((r, k) => {
+            const triangles = r.triangles();
+            if (!triangles.length) throw new Error(`${rowsOf(p)[k]!.object} has no surface`);
+            return triangles;
+          }),
+        });
+        if (!kept) cache.set(key, { geometry: out, ms: performance.now() - started });
+        else ms0 = kept.ms;
       } else {
         const pkg = str(p, "package", "");
         const settings = (p.settings && typeof p.settings === "object" && !Array.isArray(p.settings) ? p.settings : {}) as Params;
@@ -435,21 +508,78 @@ export function evaluateGraph(graph: GraphRecord, at: Id | null = graph.output, 
     }
     ms = ms0 ?? performance.now() - started;
     keys.set(id, key || fnv(`${node.op}|${JSON.stringify(p)}|none`));
-    if (node.bypass) out = null;
-    if (problem) (failed.add(id), problems.push(`${graphNodeLabel(node)}: ${problem}`));
+    if (problem) failed.add(id);
+    if (problem && !waits) problems.push(`${graphNodeLabel(node)}: ${problem}`);
     stats[id] = { points: out?.pointCount ?? 0, primitives: out?.primitiveCount ?? 0, ms, cached, attributes: out ? [...out.attributes.point.keys()] : [], ...(problem ? { problem } : {}) };
     results.set(id, out);
     return out;
   };
+  /** What a merged graph said of being empty itself, by the node that merges it. */
+  const mergedEmpty = new Map<Id, Omit<EmptyGraph, "node">>();
+  const socketOf = (node: GraphNode, k: number) => {
+    const op = graphOperator(node.op);
+    return op?.inputs[op.many ? 0 : k] ?? `input ${k + 1}`;
+  };
+  const lostInput = (node: GraphNode): string => {
+    const k = node.inputs.findIndex((i) => i && !graph.nodes[i]);
+    return k < 0 ? "" : `${socketOf(node, k)} is wired to a node that isn't there (${node.inputs[k]})`;
+  };
+  /** Why a node's first input holds nothing; "" where it holds something, or it takes none. */
+  const nothingIn = (node: GraphNode): string => {
+    const from = node.inputs[0];
+    if (!graphOperator(node.op)?.inputs.length || (from && !holdsNothing(results.get(from)))) return "";
+    return lostInput(node) || (from ? whyEmpty(from).why : `nothing is wired into ${socketOf(node, 0)}`);
+  };
+  /** The node that left nothing on the way to `id`, itself empty though nothing failed. */
+  const whyEmpty = (id: Id): EmptyGraph => {
+    const node = graph.nodes[id]!;
+    const label = graphNodeLabel(node);
+    const say = (what: string, meant?: true): EmptyGraph => ({ node: id, why: `${label}: ${what}`, ...(meant && { meant }) });
+    const op = graphOperator(node.op);
+    if (node.op === "world@1" && !node.bypass) return say("nothing of the scene stands in the box it reads");
+    if (node.op === "guide@1" && !node.bypass) return say(`no Point or Line is called "${str(node.params, "object", "")}" (it is optional)`, true);
+    const merged = mergedEmpty.get(id);
+    if (merged) return say(merged.why, merged.meant);
+    const lost = lostInput(node);
+    if (lost) return say(lost);
+    // Of a switch, the input it picks alone was cooked.
+    const wired = node.inputs.flatMap((i, k) => (i && results.has(i) ? [{ from: i, k }] : []));
+    if (node.bypass) return wired[0]?.k === 0 ? whyEmpty(wired[0].from) : say("is bypassed, with nothing to pass on");
+    const dry = wired.find(({ from }) => holdsNothing(results.get(from)));
+    if (dry?.k === 0) return whyEmpty(dry.from);
+    if (dry) return say(`nothing comes into ${socketOf(node, dry.k)} (${whyEmpty(dry.from).why})`);
+    const taken = wired.length ? results.get(wired[0]!.from)!.pointCount : 0;
+    if (wired.length) return say(`nothing is left of ${taken ? `the ${taken} points` : "the volume"} it takes in`);
+    return say(op?.inputs.length ? `nothing is wired into ${socketOf(node, 0)}` : "makes nothing with these settings");
+  };
   const geometry = at ? visit(at, 0) : null;
+  const empty = !holdsNothing(geometry) || problems.length ? undefined : !at ? { node: "", why: "no node is its output" } : !graph.nodes[at] ? { node: "", why: `its output is a node that isn't there (${at})` } : whyEmpty(at);
   // The outermost evaluation frees what the cache let go, except the fields of what it hands back.
   if (depth === 0) cache.release(geometry?.volumes);
-  return { key: (at && keys.get(at)) || "", geometry, problems, stats };
+  return { key: (at && keys.get(at)) || "", geometry, problems, stats, ...(empty && { empty }) };
 }
 
-/** Whether a graph reads the scene around it (World, Guide or Host Generator): cooked again when the scene changes. */
+/** Whether a graph reads the scene around it (World, Guide, Host Generator or Volume from Objects): cooked again when the scene changes. */
 export const graphReadsScene = (graph: GraphRecord): boolean =>
-  Object.values(graph.nodes).some((n) => n.op === "world@1" || n.op === "guide@1" || n.op === "hostGenerator@1");
+  Object.values(graph.nodes).some((n) => n.op === "world@1" || n.op === "guide@1" || n.op === "hostGenerator@1" || n.op === "volumeFromObjects@1");
+
+/** The objects a graph's Volume from Objects nodes list, by name or id. */
+export const graphPieces = (graph: GraphRecord): string[] => Object.values(graph.nodes).flatMap((n) => (n.op === "volumeFromObjects@1" ? rowsOf(n.params).flatMap((r) => (r.object ? [r.object] : [])) : []));
+
+/** Whether a graph can take seconds to cook: it holds an operator that does (`slow`), or merges a graph that does. */
+export function graphIsSlow(graph: GraphRecord, lookup?: GraphLookup, seen = new Set<GraphRecord>()): boolean {
+  if (seen.has(graph)) return false;
+  seen.add(graph);
+  const slow = (n: GraphNode) => {
+    const of = graphOperator(n.op)?.slow;
+    return !n.bypass && (typeof of === "function" ? of(n.params) : !!of);
+  };
+  if (Object.values(graph.nodes).some(slow)) return true;
+  return graphMerges(graph).some((ref) => {
+    const other = lookup?.(ref);
+    return !!other && graphIsSlow(other, lookup, seen);
+  });
+}
 
 /** The objects a graph's Object Merge nodes name (by name or id), for whoever must cook it again when they change. */
 export const graphMerges = (graph: GraphRecord): string[] =>

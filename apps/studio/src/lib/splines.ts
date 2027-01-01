@@ -9,6 +9,7 @@ import { editSpline, type SplineEditStep, type SplineShape } from "@open-formats
 import * as THREE from "three";
 import { ref, watch } from "vue";
 
+import { type DragMode, endDragMode, startDragMode } from "./dragMode.ts";
 import { splineAmounts } from "./levelState.ts";
 import { endLive, type LiveEdit, liveEdit, startLive, updateLive } from "./liveEdit.ts";
 
@@ -146,45 +147,31 @@ function partAt(hit: Parameters<NonNullable<PointerTool["down"]>>[0], op: LiveSp
   });
   return (best as { k: number; d: number } | null)?.k ?? null;
 }
-/** The drag under way: where it started and the world length of a pixel there, for the amount. */
-let dragFrom: { y: number; perPixel: number; amount: number } | null = null;
-const dragTool: PointerTool = {
-  cursor: "ns-resize",
-  down(hit) {
-    const op = splineDragMode.value;
-    const part = op && partAt(hit, op);
-    if (!op || part == null) return;
+/** An operation's drag mode: up from the press sets its amount. */
+const splineDrag = (op: LiveSplineOp): DragMode => ({
+  start(press) {
+    const part = partAt(press, op);
+    if (part == null) return null;
     // A picked part takes every picked part with it; another is taken alone, as in Max.
     const picks = pickedPoints.value.has(part) ? new Set(pickedPoints.value) : new Set([part]);
-    if (startSplineLive(op, picks)) dragFrom = { y: hit.y, perPixel: hit.worldPerPixel, amount: 0 };
+    if (!startSplineLive(op, picks)) return null;
+    const set = (_right: number, up: number) => {
+      const amount = op === "outline" ? up : Math.max(0, up);
+      updateLive(amount);
+      return amount !== 0;
+    };
+    return { perPixel: (hit) => hit.worldPerPixel, cursor: "ns-resize", steps: [set] };
   },
-  move(hit, pressed) {
-    const op = splineDragMode.value;
-    if (!pressed || !dragFrom || !op || liveOp !== op) return;
-    const amount = (dragFrom.y - hit.y) * dragFrom.perPixel;
-    dragFrom.amount = op === "outline" ? amount : Math.max(0, amount);
-    updateLive(dragFrom.amount);
-  },
-  up() {
-    if (!dragFrom) return;
-    // A click without a drag leaves the shape as it was, and no undo step.
-    const kept = dragFrom.amount !== 0;
-    dragFrom = null;
-    endLive(kept);
-  },
-  cancel: () => toggleSplineDrag(null),
-};
+  cursor: (hit) => (partAt(hit, op) == null ? undefined : "ns-resize"),
+  ended: () => (splineDragMode.value = null),
+});
 /** Turns an operation's drag mode on (or off, given the one on, or null). */
 export function toggleSplineDrag(op: LiveSplineOp | null): void {
-  const v = viewports.value;
-  if (!v) return;
-  if (dragFrom) {
-    dragFrom = null;
-    endLive(false);
-  }
-  if (splineDragMode.value) v.removeTool(dragTool);
-  splineDragMode.value = op && splineDragMode.value !== op ? op : null;
-  if (splineDragMode.value) v.pushTool(dragTool);
+  const next = splineDragMode.value === op ? null : op;
+  if (splineDragMode.value) endDragMode();
+  if (!next) return;
+  startDragMode(splineDrag(next));
+  splineDragMode.value = next;
 }
 // Leaving the level, or its object, ends the mode.
 watch(subObject, (s) => {

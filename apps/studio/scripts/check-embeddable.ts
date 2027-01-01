@@ -9,8 +9,8 @@ import { dirname, join, relative, resolve } from "node:path";
 const app = resolve(import.meta.dirname, "..");
 const src = join(app, "src");
 
-/** What another app may import by path: lib/core/ whole (its components too), and the files named here. */
-const EMBEDDABLE = [...readdirSync(join(src, "lib/core")).filter((f) => /\.(ts|vue)$/.test(f)).map((f) => join(src, "lib/core", f)), join(src, "lib/sceneView.ts")];
+/** What another app may import by path: lib/core/ whole (its components too), and the files named here; viewer/show.ts, for a page of another site one day. */
+const EMBEDDABLE = [...readdirSync(join(src, "lib/core")).filter((f) => /\.(ts|vue)$/.test(f)).map((f) => join(src, "lib/core", f)), join(src, "lib/sceneView.ts"), join(src, "viewer/show.ts")];
 /** What they must never reach. */
 const FORBIDDEN = new Set([join(src, "lib/studio.ts")]);
 

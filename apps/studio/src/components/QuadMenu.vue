@@ -7,15 +7,16 @@ import { actions as actionList, chordFor, maxQuad } from "@3js-studio/behaviour"
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 
 import { quadAt } from "../lib/panels.ts";
+import { closeOnEscape } from "../lib/popups.ts";
 import { actions, keymap } from "../lib/studio.ts";
 
 const labels = new Map(actionList.map((a) => [a.id, a.label]));
 const menu = ref<HTMLElement | null>(null);
 
-/** Each quadrant's items as built (actions not built yet are left out), separators trimmed. */
+/** Each quadrant's items as built (actions not built yet, or with nothing to act on, are left out), separators trimmed. */
 const quadrants = computed(() =>
   maxQuad.quadrants.map((q) => {
-    const items = q.items.filter((i) => i === "-" || actions.has(i));
+    const items = q.items.filter((i) => i === "-" || actions.offers(i));
     while (items[0] === "-") items.shift();
     while (items.at(-1) === "-") items.pop();
     return { ...q, items: items.filter((it, k) => !(it === "-" && items[k - 1] === "-")) };
@@ -30,13 +31,9 @@ function run(id: string) {
 const close = (event: Event) => {
   if (quadAt.value && !menu.value?.contains(event.target as Node)) quadAt.value = null;
 };
-const onKey = (event: KeyboardEvent) => event.key === "Escape" && (quadAt.value = null);
 window.addEventListener("pointerdown", close, true);
-window.addEventListener("keydown", onKey);
-onBeforeUnmount(() => {
-  window.removeEventListener("pointerdown", close, true);
-  window.removeEventListener("keydown", onKey);
-});
+onBeforeUnmount(() => window.removeEventListener("pointerdown", close, true));
+closeOnEscape(() => !!quadAt.value, () => (quadAt.value = null));
 
 /** How far the whole menu moves to stay inside the window, as Max shifts a quad menu opened near an edge. */
 const shift = ref({ x: 0, y: 0 });

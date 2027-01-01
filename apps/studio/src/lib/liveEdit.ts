@@ -5,6 +5,7 @@
 //
 // One edit is live at a time. What it edits says how through a LiveEdit: Editable Poly's operations (poly/ops.ts) and
 // Editable Spline's (splines.ts) each give one; the caddy, the spinners and the drag modes only change its settings.
+import type { Change } from "@3js-studio/scene";
 import { shallowRef } from "vue";
 
 import { type EditPreview, editPreview } from "./levelState.ts";
@@ -21,9 +22,11 @@ export interface LiveEdit<S, R> {
   preview(result: R | null): EditPreview;
   /** Writes a result to the document, inside the undo step. */
   write(result: R): void;
+  /** Whether these changes of someone else's (a shared scene) are to what it started from: it is then taken back, not written over them. */
+  overtaken?(changes: readonly Change[]): boolean;
   /** After each run, for what it shows besides the object (the picks it leaves). */
   shown?(result: R | null): void;
-  /** It ended: kept (true), taken back (false) or dropped with the document (null). */
+  /** It ended: kept (true), taken back (false) or dropped with the document or its object (null). */
   ended?(kept: boolean | null, result: R | null): void;
 }
 
@@ -31,6 +34,8 @@ interface Open {
   edit: LiveEdit<unknown, unknown>;
   settings: unknown;
   result: unknown;
+  /** Stops listening for others' changes. */
+  stop(): void;
 }
 let open: Open | null = null;
 /** The edit live now, for windows and buttons to show (its label). */
@@ -40,7 +45,12 @@ export const liveEdit = shallowRef<{ label: string } | null>(null);
 export function startLive<S, R>(edit: LiveEdit<S, R>, settings: S): boolean {
   if (open) endLive(true);
   if (model.inProgress) return false;
-  open = { edit: edit as LiveEdit<unknown, unknown>, settings, result: null };
+  const stop = model.onChange((changes, cause) => {
+    if (cause !== "remote" || !open) return;
+    if (!model.doc.objects[edit.object]) endLive(null);
+    else if (edit.overtaken?.(changes)) endLive(false);
+  });
+  open = { edit: edit as LiveEdit<unknown, unknown>, settings, result: null, stop };
   liveEdit.value = { label: edit.label };
   model.session = { commit: () => endLive(true), cancel: () => endLive(false), dropped: () => finish(null) };
   draw();
@@ -66,8 +76,8 @@ function draw() {
   edit.shown?.(open.result);
 }
 
-/** Ends the live edit: kept writes its last result as one undo step; otherwise the object is drawn as it was. */
-export function endLive(keep: boolean): void {
+/** Ends the live edit: kept writes its last result as one undo step; otherwise the object is drawn as it was (null: it is gone). */
+export function endLive(keep: boolean | null): void {
   if (!open) return;
   if (model.session) model.session = null;
   finish(keep);
@@ -79,8 +89,9 @@ function finish(kept: boolean | null) {
   liveEdit.value = null;
   editPreview.value = null;
   if (!ending) return;
+  ending.stop();
   const { edit, result } = ending;
-  // Dropped with the document: the object it drew is gone.
+  // Dropped with the document, or deleted by someone else: the object it drew is gone.
   if (kept !== null) sceneView.refresh(edit.object);
   if (kept && result) model.transact(edit.label, () => edit.write(result));
   edit.ended?.(kept, result);

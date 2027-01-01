@@ -59,6 +59,17 @@ export async function bakeStudioScene(source: SceneDocument, to: BundleWriter, o
   const meshes = cooked.meshes.map(bake);
   const pieces = cooked.pieces.map((p) => ({ node: p.node, name: p.name, pivot: p.pivot.toArray(), meshes: p.meshes.map(bake) }));
 
+  // What the baked file has no place for is said, by material and the nodes that wear it: a Multi/Sub-Object's material IDs
+  // (the geometry's groups), and a mesh's own space (`CookedMesh.space`).
+  const problems = [...cooked.problems];
+  const lost = new Map<string, Set<string>>();
+  for (const m of [...cooked.meshes, ...cooked.pieces.flatMap((p) => p.meshes)]) if (m.space || doc.materials?.[m.material]?.type === "multi") lost.set(m.material, (lost.get(m.material) ?? new Set()).add(doc.nodes[m.node]?.name ?? m.node));
+  for (const [id, nodes] of lost) {
+    const material = doc.materials?.[id];
+    const why = material?.type === "multi" ? "a baked scene doesn't keep a Multi/Sub-Object's material IDs: what wears it isn't drawn" : "a map in it reads the object's own space (a Code Map's p, Object XYZ, MaterialX's object position), which a baked scene doesn't keep: it draws in the wrong place";
+    problems.push(`${material?.name ?? id}, on ${[...nodes].join(", ")}: ${why}`);
+  }
+
   // The document without what was cooked: a geometry's numbers, the stacks, and the materials and maps nothing here wears.
   for (const o of Object.values(doc.objects)) {
     o.modifiers = [];
@@ -79,5 +90,5 @@ export async function bakeStudioScene(source: SceneDocument, to: BundleWriter, o
   };
   for (const m of Object.values(doc.materials ?? {})) follow(m as never);
   for (const id of Object.keys(doc.maps ?? {})) if (!maps.has(id)) delete doc.maps![id];
-  return { scene: { doc, meshes, pieces }, problems: cooked.problems };
+  return { scene: { doc, meshes, pieces }, problems };
 }

@@ -5,12 +5,16 @@
 // keeps one three material, changed in place when the record changes, so what shows it needn't be drawn again; a
 // Bitmap's texture fills in when its image arrives, from the images the app gives (`useMaterialImages`). Checker, Noise
 // and Gradient are baked to a tile.
-import { drawsThroughMaterialX, materialXDocument, materialXMaterial, setMaxMapImages } from "./materialx.ts";
+import { drawsThroughMaterialX, materialXDocument, materialXHeight, materialXMaterial, setMaxMapImages } from "./materialx.ts";
 import { type Id, type MapRecord, type MaterialRecord, type SceneDocument, wiredId } from "@3js-studio/scene";
 import * as THREE from "three";
-import { MeshPhysicalNodeMaterial } from "three/webgpu";
-import { luminance } from "three/tsl";
-import { isTextureMap, mapNode, mapsUnder, type NodeContext, normalOf, TEXTURE_MAPS } from "./nodes.ts";
+import { MeshBasicNodeMaterial, MeshPhysicalNodeMaterial } from "three/webgpu";
+import { dFdx, dFdy, luminance, normalMap, texture, uniform, vec2, vec3, vec4 } from "three/tsl";
+import { breaksUp } from "./breakUp.ts";
+import { checkCodeMap, codeMapsChecking, codeMapState } from "./codeMapCheck.ts";
+import { type DrawnSlot, readDrawnMaps, setDrawnMaps } from "./drawnMaps.ts";
+import { isBitmap, type MapPlace, placeRows, placeTexture } from "./mapPlace.ts";
+import { bumpNode, type CodeValues, type ColorNode, colorOf, giveCodeValues, heightOf, isTextureMap, leaning, mapNode, mapsUnder, mapWithoutValues, type NodeContext, normalAlong, normalOf, TEXTURE_MAPS } from "./nodes.ts";
 import { setting, specOf } from "./specs.ts";
 
 /** Where a Bitmap's image comes from: the app's (the studio's assets and project folder; a game's own files). */
@@ -19,8 +23,6 @@ export interface MaterialImages {
   keyOf(map: MapRecord): string;
   /** Its image, handed to `ready` when it is there (now or later); `failed` with the file's name when it can't be read. */
   load(map: MapRecord, ready: (image: TexImageSource) => void, failed: (name: string) => void, absent: () => void): void;
-  /** A value that changes when any image may have arrived (a shared scene's files coming in late). */
-  version?(): unknown;
   /** Its file's type (image/jpeg …): an exporter writes a JPEG or WebP as one, not as a PNG several times its size. */
   mimeOf?(map: MapRecord): string | undefined;
   /**
@@ -38,6 +40,8 @@ const materials = new Map<
   Id,
   {
     json: string;
+    /** Of a node material: the same, its Code Maps' own values left out, and those values' uniforms. While it stays, a change is given to the uniforms and the shader is kept. */
+    nodes?: { json: string; values: CodeValues };
     material: THREE.MeshPhysicalMaterial;
     twin?: THREE.MeshPhysicalMaterial;
     fromMaterialX?: boolean;
@@ -59,6 +63,37 @@ export function useMaterialImages(source: MaterialImages): void {
 
 /** The images asked for and not there yet, by texture (one that can't be read, or that no map names any more, leaves too). */
 const loadingImages = new Map<string, object>();
+
+/** A Bitmap that draws its plain stand-in, and why. */
+export interface MissingImage {
+  map: Id;
+  /** The map's name. */
+  name: string;
+  /** The path the map has, or its image's own name where that is known; "" when it has neither. */
+  file: string;
+  /** No file answers, or one that can't be read as an image; "empty" when none was ever chosen, which isn't a fault by itself. */
+  why: "notFound" | "unreadable" | "empty";
+}
+/** By texture, as `textures`: what its last load came to. */
+const missing = new Map<string, MissingImage>();
+let onMissing: () => void = () => {};
+/** The Bitmaps wired in the document's materials whose image isn't there, each once; one never drawn hasn't been looked for. */
+export function missingImages(doc: SceneDocument): MissingImage[] {
+  if (!missing.size) return [];
+  const wired = new Set(Object.values(doc.materials ?? {}).flatMap((m) => mapsUnder(doc, m.maps).map((map) => map.id)));
+  return [...wired].flatMap((id) => missingImage(id) ?? []);
+}
+/** Why a Bitmap draws its plain stand-in, or null where it has its image, waits for it, or was never drawn. */
+export const missingImage = (id: Id): MissingImage | null => missing.get(`${id}:true`) ?? missing.get(`${id}:false`) ?? null;
+/** Those of one made material, from the document its maps are in: a placed scene's is its own. */
+export function missingImagesOf(material: THREE.Material): MissingImage[] {
+  const source = missing.size ? sources.get(material) : undefined;
+  return source ? [...new Set(mapsUnder(source.doc, source.record.maps).map((map) => map.id))].flatMap((id) => missingImage(id) ?? []) : [];
+}
+/** Called when that list changes. */
+export function onMissingImages(listener: () => void): void {
+  onMissing = listener;
+}
 /** MaterialX materials whose graphs are still compiling: the views show an earlier version of each meanwhile. */
 const compiling = new Set<object>();
 
@@ -71,10 +106,10 @@ export async function materialsReady(limit: number): Promise<{ images: number; c
   const until = performance.now() + limit;
   // Quiet twice over: an image that has just come is drawn, and its material made again, a moment later.
   for (let quiet = 0; quiet < 2 && performance.now() < until; ) {
-    quiet = loadingImages.size || compiling.size ? 0 : quiet + 1;
+    quiet = loadingImages.size || compiling.size || codeMapsChecking() ? 0 : quiet + 1;
     if (quiet < 2) await new Promise((r) => setTimeout(r, 40));
   }
-  return { images: loadingImages.size, compiling: compiling.size };
+  return { images: loadingImages.size, compiling: compiling.size + codeMapsChecking() };
 }
 
 /** Called when a bitmap's image has loaded, to draw again. */
@@ -85,12 +120,12 @@ export function onTextureReady(listener: () => void): void {
 /**
  * Compiles a MaterialX material ahead of its first draw (the host's renderer: three's `compileAsync`), so a big graph
  * doesn't stall the views: meanwhile they show its plain twin, or the version before an edit (no flash to plain while
- * a value is dragged), and `ready` is called with the material's id when it can show. Without one, materials show at
- * once and compile on their first draw, as before.
+ * a value is dragged), which `compile` is given too, and `ready` is called with the material's id when it can show. Without
+ * one, materials show at once and compile on their first draw, as before.
  */
-let compileAhead: ((material: THREE.Material) => Promise<unknown>) | null = null;
+let compileAhead: ((material: THREE.Material, meanwhile: THREE.Material) => Promise<unknown>) | null = null;
 let onCompiled: (id: Id) => void = () => {};
-export function compileMaterialsAhead(compile: (material: THREE.Material) => Promise<unknown>, ready: (id: Id) => void): void {
+export function compileMaterialsAhead(compile: NonNullable<typeof compileAhead>, ready: (id: Id) => void): void {
   compileAhead = compile;
   onCompiled = ready;
 }
@@ -101,17 +136,6 @@ export function onTextureFailed(listener: (name: string) => void): void {
 }
 
 const num = (v: string | number) => (typeof v === "number" ? v : Number(v) || 0);
-/**
- * A colour setting's value: `#rrggbb`, or its linear numbers `r, g, b` where hex can't hold it (a MaterialX colour
- * above 1, kept as it came, mtlxImport.ts).
- */
-export function colorOf(v: unknown, fallback = "#808080"): THREE.Color {
-  if (typeof v === "string" && !v.startsWith("#")) {
-    const n = v.split(",").map((x) => Number(x.trim()));
-    if (n.length === 3 && n.every(Number.isFinite)) return new THREE.Color().setRGB(n[0]!, n[1]!, n[2]!, THREE.LinearSRGBColorSpace);
-  }
-  return new THREE.Color(typeof v === "string" && v.startsWith("#") ? v : fallback);
-}
 const color = (v: string | number) => colorOf(v);
 
 function checkerCanvas(c1: string, c2: string): HTMLCanvasElement {
@@ -145,12 +169,29 @@ function noiseCanvas(c1: string, c2: string, size: number, levels: number, phase
   const smooth = (t: number) => t * t * (3 - 2 * t);
   // Size in Max's units: a cell count for the tile, rounded so it wraps.
   const cells = Math.max(1, Math.round(256 / Math.max(size, 1)));
+  // A level whose cells are larger than a pixel has each of their corners worked out once, for all the pixels between:
+  // that was most of a map's time (a scene of forty held the page for seconds).
+  const corners: (Float64Array | undefined)[] = [];
+  const cornersOf = (period: number, seed: number) => {
+    let of = corners[seed];
+    if (!of) {
+      corners[seed] = of = new Float64Array(period * period);
+      for (let y = 0; y < period; y++) for (let x = 0; x < period; x++) of[y * period + x] = hash(x, y, seed);
+    }
+    return of;
+  };
   const noise = (u: number, v: number, period: number, seed: number) => {
-    const [x, y] = [u * period, v * period];
-    const [x0, y0] = [Math.floor(x), Math.floor(y)];
-    const [fx, fy] = [smooth(x - x0), smooth(y - y0)];
-    const at = (i: number, j: number) => hash(((x0 + i) % period + period) % period, ((y0 + j) % period + period) % period, seed);
-    return (at(0, 0) * (1 - fx) + at(1, 0) * fx) * (1 - fy) + (at(0, 1) * (1 - fx) + at(1, 1) * fx) * fy;
+    const x = u * period;
+    const y = v * period;
+    const x0 = Math.floor(x);
+    const y0 = Math.floor(y);
+    const fx = smooth(x - x0);
+    const fy = smooth(y - y0);
+    const x1 = (x0 + 1) % period;
+    const y1 = (y0 + 1) % period;
+    if (period >= n) return (hash(x0, y0, seed) * (1 - fx) + hash(x1, y0, seed) * fx) * (1 - fy) + (hash(x0, y1, seed) * (1 - fx) + hash(x1, y1, seed) * fx) * fy;
+    const of = cornersOf(period, seed);
+    return (of[y0 * period + x0]! * (1 - fx) + of[y0 * period + x1]! * fx) * (1 - fy) + (of[y1 * period + x0]! * (1 - fx) + of[y1 * period + x1]! * fx) * fy;
   };
   for (let j = 0; j < n; j++)
     for (let i = 0; i < n; i++) {
@@ -327,9 +368,16 @@ const placeholderOf = (kind: Placeholder) => {
 /** Whether a texture's image is still its placeholder: what reads the map's image (an export, a renderer's file) waits for it. */
 export const isPlaceholder = (image: unknown): boolean => !!image && typeof image === "object" && placeholders.has(image);
 
+/** Where a texture map's settings put it: the offset and W Angle are a Bitmap's, the baked tiles have a tiling alone. */
+function placeOf(map: MapRecord): MapPlace {
+  const p = (name: string) => num(setting(map.params, specOf(map.type), name));
+  const bitmap = isBitmap(map);
+  return { offset: bitmap ? [p("uOffset"), p("vOffset")] : [0, 0], tiling: [p("uTiling"), p("vTiling")], angle: bitmap ? p("angle") : 0 };
+}
+
 function textureOf(doc: SceneDocument, id: Id, colorData: boolean, placeholder: Placeholder = "grey"): THREE.Texture | null {
   const map: MapRecord | undefined = doc.maps?.[id];
-  if (!map || !(isTextureMap(map) || map.type === "vrayBitmap")) return null;
+  if (!map || !(isTextureMap(map) || isBitmap(map))) return null;
   const spec = specOf(map.type);
   const p = (name: string) => setting(map.params, spec, name);
   // The image is made again only when what it shows changes (the file, the checker's colours);
@@ -343,8 +391,12 @@ function textureOf(doc: SceneDocument, id: Id, colorData: boolean, placeholder: 
   if (!made || made.json !== source) {
     made?.texture.dispose();
     loadingImages.delete(key);
+    // What was said of the map's other texture goes with a file it no longer names: that one may never be asked for again.
+    const other = `${id}:${!colorData}`;
+    const stale = textures.get(other)?.json !== source && missing.delete(other);
+    if (missing.delete(key) || stale) onMissing();
     let texture: THREE.Texture;
-    const own = map.type === "bitmap" || map.type === "vrayBitmap" ? images.textureOf?.(map, colorData) : undefined;
+    const own = isBitmap(map) ? images.textureOf?.(map, colorData) : undefined;
     if (own) texture = own;
     else if (map.type === "checker") texture = new THREE.CanvasTexture(checkerCanvas(String(p("color1")), String(p("color2"))));
     else if (map.type === "noise") texture = new THREE.CanvasTexture(noiseCanvas(String(p("color1")), String(p("color2")), num(p("size")), Math.round(num(p("levels"))), num(p("phase")), String(p("noiseType")), num(p("low")), num(p("high"))));
@@ -359,11 +411,20 @@ function textureOf(doc: SceneDocument, id: Id, colorData: boolean, placeholder: 
       if (mime === "image/jpeg" || mime === "image/webp") fresh.userData.mimeType = mime;
       const loading = {};
       loadingImages.set(key, loading);
-      const settled = () => void (loadingImages.get(key) === loading && loadingImages.delete(key));
+      const settled = () => loadingImages.get(key) === loading && loadingImages.delete(key);
+      const without = (why: MissingImage["why"], file: string) => {
+        // A later load of the same texture says what it came to itself.
+        if (!settled()) return;
+        missing.set(key, { map: id, name: map.name, file, why });
+        onMissing();
+      };
       images.load(
         map,
         (image) => {
           settled();
+          // Drawn already, it is on the graphics card at its stand-in's one pixel, and three keeps a texture's first size: given up,
+          // the next draw makes it anew at the picture's. Kept, the picture's first pixel covered the whole surface.
+          fresh.dispose();
           fresh.image = untiled(image, tiles(map.type, p("uTile")), tiles(map.type, p("vTile")));
           fresh.needsUpdate = true;
           // A MaterialX document that went without this image (it hadn't loaded) is written again with it.
@@ -371,10 +432,10 @@ function textureOf(doc: SceneDocument, id: Id, colorData: boolean, placeholder: 
           onReady();
         },
         (name) => {
-          settled();
+          without("unreadable", name);
           onFailed(name);
         },
-        settled,
+        () => without(map.params.path || map.params.asset ? "notFound" : "empty", String(map.params.path ?? "")),
       );
     }
     texture.wrapS = tiles(map.type, p("uTile")) ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
@@ -385,19 +446,11 @@ function textureOf(doc: SceneDocument, id: Id, colorData: boolean, placeholder: 
     textures.set(key, made);
   }
   const texture = made.texture;
-  // Max tiles about the map's middle: u' = (u − U Offset − 0.5) × U Tiling + 0.5 (measured in Max 2027 with renderMap,
-  // 2026-11-15). three's transform about a centre of 0.5 is u' = repeat × (u − 0.5) + 0.5 + offset, so the offset goes
-  // in tiled. The baked tiles (Checker, Noise, Gradient) tile about the middle too: from the corner a Checker sat half a
-  // tile off, its colours swapped.
-  texture.repeat.set(num(p("uTiling")), num(p("vTiling")));
-  texture.center.set(0.5, 0.5);
-  if (map.type === "bitmap" || map.type === "vrayBitmap") {
-    texture.offset.set(-num(p("uOffset")) * num(p("uTiling")), -num(p("vOffset")) * num(p("vTiling")));
-    // Max's Map Channel: the UVs it reads (three's channel 0 is uv, 1 is uv1…).
-    texture.channel = Math.min(3, Math.max(0, Math.round(num(p("mapChannel")) || 1) - 1));
-    // W Angle turns the image about its middle, as Max's does.
-    texture.rotation = THREE.MathUtils.degToRad(num(p("angle")));
-  }
+  // The baked tiles (Checker, Noise, Gradient) tile about the middle too: from the corner a Checker sat half a tile off, its
+  // colours swapped.
+  placeTexture(texture, placeOf(map));
+  // Max's Map Channel: the UVs it reads (three's channel 0 is uv, 1 is uv1…).
+  if (isBitmap(map)) texture.channel = Math.min(3, Math.max(0, Math.round(num(p("mapChannel")) || 1) - 1));
   return texture;
 }
 
@@ -432,22 +485,22 @@ setMaxMapImages((doc, id) => {
     waitingImages.add(id);
     return null;
   }
-  const spec = specOf(map.type);
-  const p = (name: string) => num(setting(map.params, spec, name));
-  const bitmap = map.type === "bitmap" || map.type === "vrayBitmap";
-  const tu = p("uTiling");
-  const tv = p("vTiling");
-  // As three places the views' texture about its middle: u' = tiling × (u − 0.5) + 0.5 − offset × tiling.
   return {
     url,
-    tiling: [tu, tv],
-    offset: [0.5 * (1 - tu) - (bitmap ? p("uOffset") * tu : 0), 0.5 * (1 - tv) - (bitmap ? p("vOffset") * tv : 0)],
+    rows: placeRows(placeOf(map)),
     repeat: [tiles(map.type, map.params.uTile), tiles(map.type, map.params.vTile)],
+    ...(breaksUp(map) && { broken: (type: string) => brokenNode(doc, id, type) }),
   };
 });
 
+/** A Bitmap with Break Up Tiling as the views draw it, for an input of a MaterialX graph: a number is its red there, a vector3 a normal map's. */
+function brokenNode(doc: SceneDocument, id: Id, type: string): ColorNode {
+  const node: ColorNode = mapNode({ doc, textureOf: (map, colorData) => textureOf(doc, map, colorData) }, id, type === "color3", 0, type === "vector3");
+  return type === "float" ? node.x : node;
+}
+
 /** Whether a map repeats along an axis: Max's Tile checkbox, a bitmap's alone (the baked tiles always repeat). */
-const tiles = (type: string, flag: unknown) => !(type === "bitmap" || type === "vrayBitmap") || flag === undefined || flag === null || Number(flag) !== 0;
+const tiles = (type: string, flag: unknown) => !isBitmap({ type }) || flag === undefined || flag === null || Number(flag) !== 0;
 
 /**
  * An image that shows once along an axis: its outermost pixels on that axis made black, so clamping the texture there
@@ -514,12 +567,27 @@ const NORMAL_MAPS: Record<string, { image: string; strength: string }> = {
   mx_normalmap: { image: "in", strength: "scale" },
 };
 
-function update(doc: SceneDocument, record: MaterialRecord, m: THREE.MeshPhysicalMaterial | MeshPhysicalNodeMaterial) {
+/** An ordinary material with a normal of its own for the views (`normalAlong`); a copy made by `clone` has to be given it. */
+export type OwnNormal = THREE.Material & { normalNode?: ColorNode };
+/** Each one's node, kept while its image and channel stay: another node is another shader to compile, whatever setting was changed. */
+const ownNormals = new WeakMap<THREE.Material, { image: THREE.Texture; channel: number; strength: ColorNode; node: ColorNode }>();
+function ownNormal(m: THREE.Material, image: THREE.Texture, strength: number): ColorNode {
+  let own = ownNormals.get(m);
+  if (own?.image !== image || own.channel !== image.channel) {
+    const k: ColorNode = uniform(strength);
+    ownNormals.set(m, (own = { image, channel: image.channel, strength: k, node: normalAlong(texture(image), k, image.channel) }));
+  }
+  own.strength.value = strength;
+  return own.node;
+}
+
+function update(doc: SceneDocument, record: MaterialRecord, m: THREE.MeshPhysicalMaterial | MeshPhysicalNodeMaterial, values?: CodeValues) {
   const s = surfaceOf(record);
   const map = (name: string, colorData: boolean, placeholder?: Placeholder) => (record.maps[name] ? textureOf(doc, record.maps[name], colorData, placeholder) : null);
   m.name = record.name;
   // What the V-Ray export and Back to Max read: the record as it is, its own family's settings.
   m.userData.record = { type: record.type, params: record.params };
+  sources.set(m, { doc, record });
   // The geometry's attributes its maps read: the views bake the cooker's per-vertex ones (occlusion, edge, heights) for it.
   m.userData.attributes = attributesRead(doc, record.id);
   // A map wired into a colour takes its place, as in Max (three would multiply the two).
@@ -554,11 +622,15 @@ function update(doc: SceneDocument, record: MaterialRecord, m: THREE.MeshPhysica
   const normalKind = bumpMap ? NORMAL_MAPS[bumpMap.type] : undefined;
   const normalImage = bumpMap && normalKind && bumpMap.maps[normalKind.image];
   m.normalMap = normalImage ? textureOf(doc, wiredId(normalImage).id, false, "normal") : null;
+  if (!(m instanceof MeshPhysicalNodeMaterial)) delete (m as OwnNormal).normalNode;
   if (m.normalMap && bumpMap && normalKind) {
     // The normal map's own amount, 0 for none; not the material's Bump, which is a height map's, as the node form has it.
     const k = num(setting(bumpMap.params, specOf(bumpMap.type), normalKind.strength));
     m.normalScale = new THREE.Vector2(k, k);
     m.bumpMap = null;
+    // On another channel than the first, its slopes along that channel's own UVs: the views' renderer takes an ordinary material's
+    // nodes over with its settings (NodeLibrary fromMaterial), and the renderers that read its images still find this one.
+    if (m.normalMap.channel && !(m instanceof MeshPhysicalNodeMaterial)) (m as OwnNormal).normalNode = ownNormal(m, m.normalMap, k);
   }
   m.alphaMap = map(s.cutout, false, "white");
   m.alphaTest = m.alphaMap ? 0.5 : 0;
@@ -587,32 +659,30 @@ function update(doc: SceneDocument, record: MaterialRecord, m: THREE.MeshPhysica
   if (pbr) m.userData.mutracerOpenPBR = mutracerOpenPBR(record);
   else delete m.userData.mutracerOpenPBR;
   scatterOnto(m, pbr ? record : null);
+  setDrawnMaps(m, ownMapsOf(doc, record));
+  setRepeating(m, doc, record);
   // On a node material, every wired slot is the maps' nodes: any family's, chained as wired.
   if (m instanceof MeshPhysicalNodeMaterial) {
-    const ctx: NodeContext = { doc, textureOf: (id, colorData) => textureOf(doc, id, colorData) };
-    const node = (slot: string, colorData: boolean) => mapNode(ctx, record.maps[slot], colorData);
-    const scalar = (slot: string) => {
-      const n = node(slot, false);
-      return n ? luminance(n) : null;
-    };
-    const base = node(s.base, true);
-    m.colorNode = base;
+    const n = surfaceNodes(doc, record, false, values);
+    m.colorNode = n.color;
     // The map is the colour, times Base Weight as the plain path takes it.
-    if (base) m.color = new THREE.Color(1, 1, 1).multiplyScalar(baseWeightOf(record));
-    const rough = scalar(s.rough.slot);
-    m.roughnessNode = rough ? (s.rough.inverted ? rough.oneMinus() : rough) : null;
-    m.metalnessNode = scalar(s.metal.slot);
-    const emit = node(s.emit, true);
-    m.emissiveNode = emit ? emit.mul(s.emitIntensity) : null;
-    m.normalNode = normalOf(ctx, record.maps[s.bump.slot], 1);
-    if (m.normalNode) m.normalMap = null;
-    const cut = scalar(s.cutout);
-    m.opacityNode = cut;
-    m.alphaTest = cut ? 0.5 : 0;
+    if (n.color) m.color = new THREE.Color(1, 1, 1).multiplyScalar(baseWeightOf(record));
+    m.roughnessNode = n.roughness;
+    m.metalnessNode = n.metalness;
+    m.emissiveNode = n.emission;
+    m.normalNode = n.normal;
+    if (m.normalNode) m.normalMap = m.bumpMap = null;
+    m.opacityNode = n.opacity;
+    m.clearcoatNode = n.coat;
+    m.clearcoatRoughnessNode = n.coatRoughness;
+    m.specularColorNode = n.specularColor;
+    m.sheenNode = n.sheen;
+    m.transmissionNode = n.transmission;
+    m.alphaTest = n.opacity ? 0.5 : 0;
     // A node slot takes the texture's place: three would otherwise draw both.
-    if (base) m.map = null;
-    if (rough) m.roughnessMap = null;
-    if (emit) {
+    if (n.color) m.map = null;
+    if (n.roughness) m.roughnessMap = null;
+    if (n.emission) {
       // Kept for what reads a material's maps rather than its nodes (the V-Ray export a boa-ray render goes through): a
       // screen's image in emission went out as its plain colour (a model's screen).
       m.userData.emissiveTexture = m.emissiveMap;
@@ -620,6 +690,187 @@ function update(doc: SceneDocument, record: MaterialRecord, m: THREE.MeshPhysica
     }
   }
   m.needsUpdate = true;
+}
+
+/** What of a surface a map can be wired to and the views draw, whichever family the material is of. */
+export type SurfaceSlot = "color" | "roughness" | "metalness" | "emission" | "normal" | "opacity" | "coat" | "coatRoughness" | "specularColor" | "sheen" | "transmission";
+
+/** The record's inputs behind each slot. The nodes below read the first; a MaterialX document, all of them. */
+function slotInputs(record: MaterialRecord): Partial<Record<SurfaceSlot, string[]>> {
+  const s = surfaceOf(record);
+  const pbr = record.type === "openPBR";
+  return {
+    color: pbr ? [s.base, "base_weight"] : [s.base],
+    roughness: [s.rough.slot],
+    metalness: [s.metal.slot],
+    emission: pbr ? [s.emit, "emission_luminance"] : [s.emit],
+    normal: [s.bump.slot],
+    opacity: [s.cutout],
+    ...(pbr && { coat: ["coat_weight", "coat_ior"], coatRoughness: ["coat_roughness"], specularColor: ["specular_color"], sheen: ["fuzz_color", "fuzz_weight"], transmission: ["transmission_weight"] }),
+  };
+}
+
+/** Every wired slot as its maps' nodes: any family's, chained as wired; null for a slot with none. */
+function surfaceNodes(doc: SceneDocument, record: MaterialRecord, facing = false, values?: CodeValues): Record<SurfaceSlot, ColorNode | null> {
+  const ctx: NodeContext = { doc, textureOf: (id, colorData) => textureOf(doc, id, colorData), ...(facing && { facing }), ...(values && { values }) };
+  const s = surfaceOf(record);
+  const q = (name: string) => num(setting(record.params, specOf(record.type), name));
+  const node = (slot: string, colorData: boolean) => mapNode(ctx, record.maps[slot], colorData);
+  const scalar = (slot: string) => {
+    const n = node(slot, false);
+    return n ? luminance(n) : null;
+  };
+  const rough = scalar(s.rough.slot);
+  const emit = node(s.emit, true);
+  // OpenPBR's other inputs with a map: the coat (a varnish worn through, a wet film), the specular's colour, the fuzz.
+  const pbr = record.type === "openPBR";
+  const pbrScalar = (slot: string) => (pbr ? scalar(slot) : null);
+  const coat = pbrScalar("coat_weight");
+  const fuzz = pbr ? node("fuzz_color", true) : null;
+  return {
+    color: node(s.base, true),
+    roughness: rough ? (s.rough.inverted ? rough.oneMinus() : rough) : null,
+    metalness: scalar(s.metal.slot),
+    emission: emit ? emit.mul(s.emitIntensity) : null,
+    normal: normalOf(ctx, record.maps[s.bump.slot], 1) ?? bumpNode(ctx, record.maps[s.bump.slot], s.bump.scale),
+    opacity: scalar(s.cutout),
+    coat: coat ? coat.mul(((q("coat_ior") - 1) / (q("coat_ior") + 1)) ** 2 / 0.04).clamp(0, 1) : null,
+    coatRoughness: pbrScalar("coat_roughness"),
+    specularColor: pbr ? node("specular_color", true) : null,
+    sheen: fuzz ? fuzz.mul(q("fuzz_weight")) : null,
+    transmission: pbrScalar("transmission_weight"),
+  };
+}
+
+/** The record each made material draws, with the document its maps are in (a placed scene's materials are its own document's). */
+const sources = new WeakMap<THREE.Material, { doc: SceneDocument; record: MaterialRecord }>();
+
+/** What a made material's wired slots draw, to be drawn into images (a `.glb`'s textures): `surfaceMapsOf`. */
+export interface SurfaceMaps {
+  /** Each wired slot's node: colours linear, the normal in the view's space, the rest a number. Every point seen straight on. */
+  nodes: Partial<Record<SurfaceSlot, ColorNode>>;
+  /** The maps under each of those slots. */
+  maps: Partial<Record<SurfaceSlot, MapRecord[]>>;
+  /** Wired inputs the views draw that are none of the slots (a MaterialX graph on the coat's colour), by their names. */
+  others: string[];
+  /** Bitmaps whose image isn't here, by name: they draw as their plain stand-in. */
+  missing: string[];
+}
+
+/** A made material's wired slots, or null for a material no record made. */
+export function surfaceMapsOf(material: THREE.Material): SurfaceMaps | null {
+  const source = sources.get(material);
+  if (!source) return null;
+  const { doc, record } = source;
+  const graph = typeof material.userData.materialX === "string";
+  const inputs = slotInputs(record);
+  const drawn = material as unknown as Record<string, ColorNode | null | undefined>;
+  // three's loader made a graph's nodes, every input one whether wired or not: which are maps, the record says.
+  const made: Partial<Record<SurfaceSlot, ColorNode | null>> = graph
+    ? { color: drawn.colorNode, roughness: drawn.roughnessNode, metalness: drawn.metalnessNode, emission: drawn.emissiveNode, normal: drawn.normalNode, opacity: drawn.opacityNode, coat: drawn.clearcoatNode, coatRoughness: drawn.clearcoatRoughnessNode, specularColor: drawn.specularColorNode, sheen: drawn.sheenNode, transmission: drawn.transmissionNode }
+    : surfaceNodes(doc, record, true);
+  const out: SurfaceMaps = { nodes: {}, maps: {}, others: [], missing: [] };
+  const known = new Set<string>();
+  for (const [slot, names] of Object.entries(inputs) as [SurfaceSlot, string[]][]) {
+    const wired = names.filter((name) => (known.add(name), record.maps[name] && doc.maps?.[wiredId(record.maps[name]).id]));
+    const node = made[slot];
+    if (!wired.length || !node) continue;
+    out.nodes[slot] = node;
+    out.maps[slot] = mapsUnder(doc, Object.fromEntries(wired.map((name) => [name, record.maps[name]!])));
+  }
+  if (graph) out.others = Object.keys(record.maps).filter((name) => record.maps[name] && !known.has(name));
+  for (const map of new Set(Object.values(out.maps).flat())) {
+    if (!isBitmap(map) || out.missing.includes(map.name)) continue;
+    // The textures the nodes above have, as colour or as data: asked for in the other way, one is made, and is empty yet.
+    if ([true, false].some((colour) => isPlaceholder(textures.get(`${map.id}:${colour}`)?.texture.image))) out.missing.push(map.name);
+  }
+  return out;
+}
+
+/** A made material's relief, to be written out: `reliefOf`. */
+export interface Relief {
+  /** What its bump slot reads, in the scene's unit, before it is a normal; null where nothing there is a height. */
+  height: ColorNode | null;
+  /** The normal it draws, in the view's space, its height and its normal map together; null where the surface keeps its own. */
+  normal: ColorNode | null;
+  /** The maps under the slot. */
+  maps: MapRecord[];
+  /** What was read otherwise than the views draw it, or has no height, each a sentence. */
+  notes: string[];
+}
+
+/** The height and the normal of a made material's bump slot, or of one no record made (a file's own). Every point seen straight on. */
+export function reliefOf(material: THREE.Material): Relief {
+  const source = sources.get(material);
+  if (!source) return plainRelief(material as THREE.MeshPhysicalMaterial & OwnNormal);
+  const { doc, record } = source;
+  const { slot, scale } = surfaceOf(record).bump;
+  const wire = record.maps[slot];
+  const map = wire ? doc.maps?.[wiredId(wire).id] : undefined;
+  if (!map) return { height: null, normal: null, maps: [], notes: [] };
+  const maps = mapsUnder(doc, { bump: wire! });
+  const notes: string[] = [];
+  if (typeof material.userData.materialX === "string") {
+    const { height, others } = materialXHeight(material, doc, wire);
+    const code = maps.filter((m) => m.type === "code").map((m) => m.name);
+    if (code.length) notes.push(`${code.join(", ")}: a Code Map isn't drawn beside MaterialX maps, so its part of the relief is level.`);
+    if (map.type === "code") return { height: null, normal: null, maps, notes };
+    if (!height) notes.push(`${map.name} is a normal, not a height: wire a height through a MaterialX Bump to have one.`);
+    else if (others.length) notes.push(`${others.join(", ")}: a normal under the bump whose height can't be told, so the height is the bump's alone.`);
+    return { height, normal: (material as { normalNode?: ColorNode }).normalNode ?? null, maps, notes };
+  }
+  const ctx: NodeContext = { doc, textureOf: (id, colorData) => textureOf(doc, id, colorData), facing: true };
+  const normal = normalOf(ctx, map.id, 1);
+  if (normal) return { height: null, normal, maps, notes: [`${map.name} is a normal map, not a height.`] };
+  const made = heightOf(ctx, map.id, scale);
+  if (!made) return { height: null, normal: null, maps, notes: [`${map.name} draws nothing to read a height from.`] };
+  if (!maps.some((m) => m.type === "code")) notes.push(isTextureMap(map) || breaksUp(map) ? pictureNote(map.name, scale) : `${map.name} isn't drawn as relief in the views: its values are taken as heights in the scene's unit, times ${Number(scale.toPrecision(4))}.`);
+  return { ...made, maps, notes };
+}
+
+/** The relief of a material no record made, from three's own slots. */
+function plainRelief(m: THREE.MeshPhysicalMaterial & OwnNormal): Relief {
+  if (m.normalNode) return { height: null, normal: m.normalNode, maps: [], notes: [`${m.name || "A material"} draws its normal with a shader of its own, with no height.`] };
+  if (m.normalMap) {
+    const { x, y } = m.normalScale;
+    const colour = texture(m.normalMap);
+    return { height: null, normal: m.normalMap.channel && x === y ? normalAlong(colour, x, m.normalMap.channel) : normalMap(colour, vec2(x, y)), maps: [], notes: [`${m.name || "A material"} has a normal map, not a height.`] };
+  }
+  if (!m.bumpMap) return { height: null, normal: null, maps: [], notes: [] };
+  const height: ColorNode = texture(m.bumpMap).r.mul(m.bumpScale);
+  return { height, normal: leaning(dFdx(height), dFdy(height)), maps: [], notes: [pictureNote(m.bumpMap.name || "Its bump image", m.bumpScale)] };
+}
+const pictureNote = (name: string, scale: number) => `${name} is a picture, whose relief the views draw by the pixel, however near: here its white is ${Number(scale.toPrecision(4))} of the scene's units over its black.`;
+
+/** A material's Bitmaps with Break Up Tiling, by name: what a renderer reading its images alone draws repeating (`userData.brokenUp`). */
+function setRepeating(m: THREE.Material, doc: SceneDocument, record: MaterialRecord): void {
+  const names = [...new Set(mapsUnder(doc, record.maps).filter(breaksUp).map((map) => map.name))];
+  if (names.length) m.userData.brokenUp = names;
+  else delete m.userData.brokenUp;
+}
+
+/** The slots the views draw, for a renderer that runs their maps' own functions: null for a material with no Code Map and no Break Up Tiling under it. */
+function ownMapsOf(doc: SceneDocument, record: MaterialRecord) {
+  const under = mapsUnder(doc, record.maps);
+  if (!under.some((m) => m.type === "code" || breaksUp(m))) return null;
+  const s = surfaceOf(record);
+  const wire = (slot: DrawnSlot, name: string, color = false) => ({ slot, wire: record.maps[name] as string | undefined, color });
+  const wires = [wire("base", s.base, true), wire("rough", s.rough.slot), wire("metal", s.metal.slot), wire("emit", s.emit, true), wire("cutout", s.cutout)];
+  if (record.type === "openPBR") wires.push(wire("coat", "coat_weight"), wire("coatRough", "coat_roughness"), wire("specular", "specular_color", true), wire("fuzz", "fuzz_color", true), wire("transmission", "transmission_weight"));
+  const bump = record.maps[s.bump.slot];
+  const map = bump ? doc.maps?.[wiredId(bump).id] : undefined;
+  // As the views read it: a normal map's image, a height in the scene's unit where a Code Map is under it.
+  const normal = map ? NORMAL_MAPS[map.type] : undefined;
+  let scale = s.bump.scale;
+  const missing: string[] = [];
+  if (map && normal) {
+    scale = num(setting(map.params, specOf(map.type), normal.strength));
+    wires.push({ slot: "normal", wire: map.maps[normal.image], color: false });
+  } else if (map && bump && mapsUnder(doc, { bump }).some((m) => m.type === "code")) wires.push({ slot: "height", wire: bump, color: false });
+  else if (map) missing.push(`${map.name} (${specOf(map.type)?.label ?? map.type}, as a height)`);
+  const drawn = readDrawnMaps(doc, wires, scale, (id, colorData) => textureOf(doc, id, colorData), (v) => colorOf(v));
+  drawn.without.push(...missing);
+  return drawn;
 }
 
 type Scattering = { scatterStrength?: number; multiscatterColor?: THREE.Color; scatterAnisotropy?: number };
@@ -657,6 +908,9 @@ function scatterOnto(m: THREE.MeshPhysicalMaterial | MeshPhysicalNodeMaterial, r
   } else delete m.userData.subsurface;
 }
 
+/** A code map's function. */
+export const codeOf = (map: MapRecord): string => String(setting(map.params, specOf(map.type), "code") ?? "");
+
 /** What a record says, with what it wires and what those wire, as a file's material is compared to what was read. */
 export function materialState(doc: SceneDocument, id: Id, depth = 0): string {
   const record = doc.materials?.[id] ?? doc.maps?.[id];
@@ -693,9 +947,12 @@ export function materialFor(doc: SceneDocument, id: Id, options: { keepFile?: bo
   if (options.keepFile && record.file && record.file.state === materialState(doc, id)) return null;
   if (record.type === "multi") return multiFor(doc, record, options.depth ?? 0);
   // The maps' settings count too: a map edited changes the material.
-  // And an image arriving late, in a shared scene.
+  // And its own images arriving late, in a shared scene. Its own alone: remade for any image that came, a scene's materials lost
+  // the shaders compiled for them, and the next frame compiled them all over again.
+  // And a code map's function passing the compiler, or not.
   const under = mapsUnder(doc, record.maps);
-  const json = JSON.stringify([images.version?.() ?? 0, record, under, under.map((m) => imageArrivals.get(m.id) ?? 0)]);
+  const jsonWith = (maps: MapRecord[]) => JSON.stringify([under.filter(isBitmap).map((m) => images.keyOf(m)), record, maps, under.map((m) => imageArrivals.get(m.id) ?? 0), under.map((m) => (m.type === "code" ? codeMapState(codeOf(m)) : 0))]);
+  const json = jsonWith(under);
   // An OpenPBR material wiring MaterialX maps: its MaterialX document, compiled by three's loader (materialx.ts).
   if (drawsThroughMaterialX(doc, record)) {
     let held = materials.get(id);
@@ -710,11 +967,16 @@ export function materialFor(doc: SceneDocument, id: Id, options: { keepFile?: bo
       // MuTracer and boa-ray read the graph from the document itself, on whichever they are handed.
       const twin = new THREE.MeshPhysicalMaterial({ side: THREE.DoubleSide });
       update(doc, record, twin);
+      // A graph has no node for a Code Map: the views draw it as its input's constant, and a render does and names it.
+      setDrawnMaps(twin, null);
+      const codeMapsLeftOut = under.filter((m) => m.type === "code").map((m) => m.name);
+      if (codeMapsLeftOut.length) twin.userData.codeMapsLeftOut = codeMapsLeftOut;
       const build = () => {
         const { material, problems, text } = materialXMaterial(doc, record);
         const drawn = (material ?? new MeshPhysicalNodeMaterial()) as unknown as THREE.MeshPhysicalMaterial;
         Object.assign(drawn, { side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1, name: record.name });
         drawn.userData.record = { type: record.type, params: record.params };
+        sources.set(drawn, { doc, record });
         drawn.userData.mutracerOpenPBR = mutracerOpenPBR(record);
         drawn.userData.materialX = text;
         // The document as the tracers read it (materialx.ts, MaterialXOptions.tracers): MuTracer, boa-ray's .vrscene.
@@ -727,8 +989,11 @@ export function materialFor(doc: SceneDocument, id: Id, options: { keepFile?: bo
         drawn.roughness = twin.roughness;
         drawn.metalness = twin.metalness;
         drawn.userData.attributes = attributesRead(doc, record.id);
+        if (codeMapsLeftOut.length) drawn.userData.codeMapsLeftOut = codeMapsLeftOut;
+        setRepeating(drawn, doc, record);
         // Its images are data URLs (Max maps baked as the views draw them): MuTracer fetches an image only given a base.
-        if (text.includes("data:image")) drawn.userData.materialXBase = location.href;
+        // One no path can be read from, so a file the scene names isn't looked for on the page's site.
+        if (text.includes("data:image")) drawn.userData.materialXBase = "data:,";
         // A normal map, tangent or bitangent node reads the geometry's tangents, which a mesh lacking them gets (sceneView).
         drawn.userData.needsTangents = /<(normalmap|tangent|bitangent|bump)\b/.test(text);
         if (problems.length) drawn.userData.materialXProblems = problems;
@@ -744,13 +1009,11 @@ export function materialFor(doc: SceneDocument, id: Id, options: { keepFile?: bo
         held = { json, material: drawn, twin, fromMaterialX: true };
         materials.set(id, held);
       } else {
-        // Compiled in the background: it shows its twin, or the version before an edit, until it is ready. (Building
-        // them one at a time, each after the last compiled, was tried for a scene opening with 57 graphs and didn't
-        // help: the page's main thread sat idle while Chrome's GPU process compiled the shaders and couldn't paint.)
+        // Compiled in the background: it shows its twin, or the version before an edit, until it is ready.
         twin.userData.materialX = materialXDocument(doc, record, "material");
         twin.userData.materialXForTracers = materialXDocument(doc, record, "material", { tracers: true });
         twin.userData.materialXForMax = materialXDocument(doc, record, "material", { tracers: true, maxAxes: true });
-        if (twin.userData.materialX.includes("data:image")) twin.userData.materialXBase = location.href;
+        if (twin.userData.materialX.includes("data:image")) twin.userData.materialXBase = "data:,";
         const made: NonNullable<typeof held> = { json, material: twin, twin, fromMaterialX: true, shown: before ?? twin, retired: old };
         held = made;
         materials.set(id, made);
@@ -767,7 +1030,7 @@ export function materialFor(doc: SceneDocument, id: Id, options: { keepFile?: bo
         };
         made.material = build();
         compiling.add(made);
-        void compileAhead(made.material)
+        void compileAhead(made.material, made.shown!)
           .then(show, show)
           .finally(() => compiling.delete(made));
       }
@@ -806,7 +1069,19 @@ export function materialFor(doc: SceneDocument, id: Id, options: { keepFile?: bo
     materials.set(id, made);
   }
   if (made.json !== json) {
-    update(doc, record, made.material);
+    const without = nodes ? jsonWith(under.map(mapWithoutValues)) : "";
+    if (made.nodes && made.nodes.json === without) {
+      giveCodeValues(doc, made.nodes.values);
+      sources.set(made.material, { doc, record });
+      setDrawnMaps(made.material, ownMapsOf(doc, record));
+      // For what looks at the version (cast shadows, a look's own copy); three finds the nodes the same and keeps the shader.
+      made.material.needsUpdate = true;
+    } else {
+      const values: CodeValues = new Map();
+      update(doc, record, made.material, values);
+      if (nodes) made.nodes = { json: without, values };
+      else delete made.nodes;
+    }
     // A node material's plain twin for the renderers that read three's ordinary materials.
     if (made.material instanceof MeshPhysicalNodeMaterial) {
       made.twin ??= new THREE.MeshPhysicalMaterial({ side: THREE.DoubleSide });
@@ -816,6 +1091,51 @@ export function materialFor(doc: SceneDocument, id: Id, options: { keepFile?: bo
     made.json = json;
   }
   return made.material;
+}
+
+/** What a map alone is drawn as: its plain value with no light, or a plain grey surface with it in one place. */
+export type MapUse = "value" | "colour" | "roughness" | "metalness" | "height" | "emission";
+/**
+ * A material that shows one map by itself, made afresh for one picture (its maker disposes it). `range`: the values a
+ * plain value draws black and white, and `reads` what slot it is read for (an image's numbers aren't its colours). A height is in the scene's unit, as in a bump slot of amount 1.
+ */
+export function swatchMaterial(doc: SceneDocument, id: Id, as: MapUse, range: [number, number] = [0, 1], reads: Exclude<MapUse, "value"> = "colour"): THREE.Material {
+  const ctx: NodeContext = { doc, textureOf: (map, colorData) => textureOf(doc, map, colorData) };
+  const slot = as === "value" ? reads : as;
+  const node = mapNode(ctx, id, slot === "colour" || slot === "emission") ?? vec3(0.5);
+  if (as === "value") {
+    const flat = new MeshBasicNodeMaterial({ side: THREE.DoubleSide });
+    // The whole fragment: a material's own output holds what is under 0 at 0, and what is no number.
+    flat.fragmentNode = vec4(vec3(node).sub(range[0]).div(range[1] - range[0] || 1), 1);
+    return flat;
+  }
+  const m = new MeshPhysicalNodeMaterial({ side: THREE.DoubleSide, color: as === "emission" ? 0x000000 : as === "metalness" ? 0xd0b080 : 0x9a9a9a, roughness: 0.5 });
+  if (as === "colour") m.colorNode = node;
+  else if (as === "roughness") m.roughnessNode = luminance(node);
+  else if (as === "metalness") m.metalnessNode = luminance(node);
+  else if (as === "emission") m.emissiveNode = node;
+  else m.normalNode = normalOf(ctx, id, 1) ?? bumpNode(ctx, id, 1);
+  return m;
+}
+
+/**
+ * Once the compiler has read every function under these materials, each brought up to date with what it found; null when it has
+ * already. Until then they draw a flat colour, and shaders compiled ahead for that are not those they are drawn with.
+ */
+export function codeMapsRead(worn: readonly THREE.Material[]): Promise<void> | null {
+  const waits = worn.flatMap((material) => {
+    const { doc, record } = sources.get(material) ?? {};
+    const code = doc && record ? mapsUnder(doc, record.maps).filter((m) => m.type === "code").map(codeOf).filter((c) => codeMapState(c) === "checking") : [];
+    return code.length ? [{ material, code }] : [];
+  });
+  if (!waits.length) return null;
+  return Promise.all([...new Set(waits.flatMap((w) => w.code))].map(checkCodeMap)).then(() => {
+    for (const { material } of waits) {
+      // As it is now: it may have been edited, or freed.
+      const { doc, record } = sources.get(material)!;
+      if (materials.get(record.id)?.material === material && doc.materials?.[record.id]) materialFor(doc, record.id);
+    }
+  });
 }
 
 /** Brings every made material up to date with the document (records edited in place). */

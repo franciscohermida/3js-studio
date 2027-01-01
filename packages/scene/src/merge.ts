@@ -3,7 +3,8 @@
 // number as Max's Auto-Rename does, and a layer of the same name is the same layer. The caller applies the writes in one
 // undo step.
 import { animationOf, newAnimation, trackId, withKeys } from "./animation.ts";
-import { DEFAULT_LAYER, type Id, type SceneDocument, type Value } from "./document.ts";
+import { isCable, withPoints } from "./cables.ts";
+import { DEFAULT_LAYER, type Id, placedFilesOf, type SceneDocument, type Value } from "./document.ts";
 import type { Path } from "./paths.ts";
 
 export interface MergeOptions {
@@ -39,7 +40,7 @@ export function mergeWrites(doc: SceneDocument, incoming: SceneDocument, options
     if (Array.isArray(params.operands)) params.operands = params.operands.map((o) => (o && typeof o === "object" && !Array.isArray(o) && typeof o.id === "string" ? { ...o, id: id(o.id) } : o));
     // So do picked splines ({ node }: Path Deform's path, Array's spline), Loft's shapes ([{ at, node }]) and Conform's
     // targets (ids, and `id:base` where it stood before its stack): merged with them, or they would follow the scene's
-    // own nodes of the same id (a review, 2026-12-07).
+    // own nodes of the same id.
     const picked = (v: Value): Value => (v && typeof v === "object" && !Array.isArray(v) && typeof (v as { node?: unknown }).node === "string" ? { ...v, node: id((v as { node: string }).node) } : v);
     for (const [name, value] of Object.entries(params)) {
       if (name === "operands") continue;
@@ -57,6 +58,7 @@ export function mergeWrites(doc: SceneDocument, incoming: SceneDocument, options
     if (object.base.kind === "reference") object.base.object = id(object.base.object);
     // A generator's guides are nodes, merged with it.
     if (object.base.kind === "generator") object.base.guides = Object.fromEntries(Object.entries(object.base.guides).map(([key, guide]) => [key, id(guide)]));
+    if (isCable(object.base) && object.base.kind === "shape") object.base.params = withPoints(object.base.params, id);
     if (object.base.kind === "import" && options.source) object.base.source = options.source(object.base.source);
     writes.push({ path: `object:${object.id}`, value: object });
   }
@@ -82,9 +84,13 @@ export function mergeWrites(doc: SceneDocument, incoming: SceneDocument, options
     nodes.push(id(n.id));
     writes.push({
       path: `node:${id(n.id)}`,
-      value: { ...clone(n), id: id(n.id), name: named(n.name), parent: n.parent ? id(n.parent) : null, object: n.object ? id(n.object) : null, layer: layer(n.layer), ...(n.material ? { material: id(n.material) } : {}), ...(n.lookAt ? { lookAt: id(n.lookAt) } : {}) },
+      value: { ...clone(n), id: id(n.id), name: named(n.name), parent: n.parent ? id(n.parent) : null, object: n.object ? id(n.object) : null, layer: layer(n.layer), ...(n.material ? { material: id(n.material) } : {}), ...(n.follows ? { follows: { ...clone(n.follows), point: id(n.follows.point) } } : {}), ...(n.lookAt ? { lookAt: id(n.lookAt) } : {}) },
     });
   }
+
+  // The folder its placed scenes come from; a scene that places some from one already goes on with that (the caller refuses two that differ).
+  // Before what it places, as undo needs it (editor's model.ts).
+  if (incoming.placesFrom && incoming.placesFrom !== doc.placesFrom && placedFilesOf(incoming).length && (!doc.placesFrom || !placedFilesOf(doc).length)) writes.unshift({ path: "scene/placesFrom", value: incoming.placesFrom });
 
   if (incoming.selectionSets?.length) {
     const sets = [...(doc.selectionSets ?? []), ...incoming.selectionSets.map((s) => ({ ...s, nodes: s.nodes.map(id) }))];

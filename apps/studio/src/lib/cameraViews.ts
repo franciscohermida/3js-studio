@@ -24,6 +24,8 @@ import { shallowRef } from "vue";
 
 import { hosts } from "virtual:studio-hosts";
 import { addAsset, assetOf, assetVersion } from "./materials/assets.ts";
+import { diskBlob, diskKey, diskScene } from "./project/disk.ts";
+import { fetchForScene } from "./sceneAddresses.ts";
 import { actions, model, sceneView, selected, selection, viewCameras, viewports } from "./studio.ts";
 
 /**
@@ -51,12 +53,15 @@ export function retryBackdrops(): void {
 let openHost: () => string | undefined = () => undefined;
 void import("./assets.ts").then((m) => (openHost = () => m.openAsset.value?.host));
 
+/** A path the scene open from the disk names: read through what found it, not from an address. */
+const ON_DISK = "disk:";
 function imageSource(image: string): string | Uint8Array | null {
   if (/^[0-9a-f]{64}$/.test(image)) return assetOf(image)?.bytes ?? null;
   // In a shared scene anyone (or their agent) writes this, and every tab looking through the camera would fetch it: only
   // images the scene keeps, or data: URLs.
   if (/^\/s\//.test(location.pathname)) return /^data:image\//.test(image) ? image : null;
   if (/^(https?:|data:|blob:|\/)/.test(image)) return image;
+  if (diskScene.value) return `${ON_DISK}${diskKey()}|${image}`;
   const host = hosts.find((h) => h.name === openHost());
   return host ? `/@fs/${host.root.replace(/\/$/, "")}/${image}` : null;
 }
@@ -71,7 +76,7 @@ function backdropImage(image: string): { url: string; aspect: number } | null {
     if (performance.now() - known.failed < 5000) return null;
   } else if (known) return known;
   backdrops.set(key, "loading");
-  const fetched = typeof source === "string" ? fetch(source).then((r) => (r.ok ? r.blob() : Promise.reject(new Error(`${r.status}`)))) : Promise.resolve(new Blob([source as Uint8Array<ArrayBuffer>], { type: assetOf(image)?.type ?? "image/png" }));
+  const fetched = key.startsWith(ON_DISK) ? diskBlob(image).then((file) => file ?? Promise.reject(new Error("not found"))) : typeof source === "string" ? fetchForScene(source).then((r) => (r.ok ? r.blob() : Promise.reject(new Error(`${r.status}`)))) : Promise.resolve(new Blob([source as Uint8Array<ArrayBuffer>], { type: assetOf(image)?.type ?? "image/png" }));
   void fetched.then(async (blob) => {
     const bitmap = await createImageBitmap(blob);
     return { blob, bitmap };
@@ -271,7 +276,7 @@ export function showRenderCamera(): boolean | null {
   bind(at, id);
   if (!v.maximized) v.toggleMaximize(); // set, not toggled: a view already maximized stays so
   // The lights', cameras' and helpers' icon wires put out of sight (their light still shines), so the model is what is seen;
-  // they come back as they are redrawn on an edit. A Hide by Category of its own is in the backlog.
+  // they come back as they are redrawn on an edit.
   for (const n of Object.values(model.doc.nodes)) {
     const kind = n.object ? model.doc.objects[n.object]?.base.kind : undefined;
     if (kind !== "light" && kind !== "camera" && kind !== "helper") continue;

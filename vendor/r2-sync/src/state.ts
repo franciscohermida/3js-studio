@@ -28,7 +28,8 @@ import { readFile, writeFile } from "node:fs/promises";
  * *what I have* from *what I did*. With it,
  *
  *   - local matches the state → this machine did not touch it → never pushed, whatever the shared
- *     record says. The stale mirror above pushes nothing.
+ *     record says. The stale mirror above pushes nothing, and a file since deleted from the bucket
+ *     isn't sent back.
  *   - local differs from the state → authored here → pushed, as before.
  *   - remote differs from the state → changed elsewhere → held back, as before.
  *

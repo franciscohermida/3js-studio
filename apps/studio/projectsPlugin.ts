@@ -15,7 +15,9 @@
 //   GET  /@project/list?root=&dir=&deep=1  what a folder holds: files and folders, with sizes and times
 //   GET  /@project/file?root=&path=        a file, whole or a byte range (Range: bytes=a-b)
 //   PUT  /@project/file?root=&path=        writes a file, making its folders
-//   DELETE /@project/file?root=&path=      removes a folder or file, only under exports/ (an export that has been used)
+//   DELETE /@project/file?root=&path=      removes a folder or file under exports/ (an export that has been used), one of
+//                                          autosave's copies in autoback/, by its name, or a frame file a Mist Simulator
+//                                          wrote, by its name; nothing else
 //   GET  /@project/header?root=&path=      an OpenVDB file's header, as /@volumes/header reads one
 //
 // And, for a volume linked outside any project by its full path: GET /@volumes/header?path=<full path>[&frame=N].
@@ -25,7 +27,9 @@
 // to start (home, and the drives on Windows or / elsewhere). Folder names only: no file is listed or read, and nothing is
 // registered until a project is made or opened there. Only for this computer's own pages (isLocalRequest: a loopback
 // connection, a localhost Host and Origin, no proxy's headers), never a tab reached through a tunnel or from another device.
-import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+//
+// A local program, where there is one (src/lib/program/), answers the /@project routes too, by the same rules: the two change together.
+import { createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL, URL } from "node:url";
@@ -35,6 +39,8 @@ import { isLocalRequest } from "@boxofapps/page-mcp/vite";
 // For a plugin's local-server side (plugins/<name>/server.ts), which has no packages of its own.
 export { isLocalRequest };
 import type { Plugin } from "vite-plus";
+
+import { isBackPath } from "./src/lib/autobackFiles.ts";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const real = (path: string) => (existsSync(path) ? realpathSync.native(path) : path);
@@ -90,6 +96,37 @@ function within(root: string, full: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
 
+/** Where a folder of the project really is, as a path in the project's own real folder. The letter case a person made it in is the disk's, where it ignores it. */
+const placeOf = (root: string, dir: string) => relative(real(resolve(root)), real(dir)).replaceAll("\\", "/").toLowerCase();
+
+/**
+ * Whether a full path is something in the project's exports/ (not the folder itself), and so may be removed. Asked of where the
+ * path ends up, not of how it is written: "exports/../scenes" begins with exports too, and a link in there can lead out, or be
+ * exports/ itself.
+ */
+export function isExported(root: string, full: string): boolean {
+  const exports = resolve(root, PLACES.exports);
+  if (existsSync(exports) && placeOf(root, exports) !== PLACES.exports) return false;
+  return resolve(full) !== exports && within(exports, resolve(full)) && within(real(exports), real(dirname(resolve(full))));
+}
+
+/** Whether a full path is one of autosave's own files, by its name: in the project's autoback/ itself, no link on the way nor at the end. */
+export function isBack(root: string, full: string): boolean {
+  const path = relative(resolve(root), resolve(full)).replaceAll("\\", "/");
+  if (!isBackPath(path) || placeOf(root, dirname(resolve(full))) !== dirname(path).toLowerCase()) return false;
+  return !existsSync(full) || lstatSync(full).isFile();
+}
+
+/** A frame as a Mist Simulator names it (plugins/mist/studio/runs.ts; -5 is `00-5`), in its own folder: the only files of assets/ that may be removed. */
+const MIST_FRAME = /^assets\/mist\/[\w .-]+\/steam\.(?=[^.]{4})0*-?\d+\.vdb$/;
+
+/** Whether a full path is a Mist Simulator's frame file, by its name: in a simulator's own folder, no link on the way nor at the end. */
+export function isMistFrame(root: string, full: string): boolean {
+  const path = relative(resolve(root), resolve(full)).replaceAll("\\", "/");
+  if (!MIST_FRAME.test(path) || placeOf(root, dirname(resolve(full))) !== dirname(path).toLowerCase()) return false;
+  return !existsSync(full) || lstatSync(full).isFile();
+}
+
 /**
  * A path inside a root, as a full path; or why it isn't one. The nearest part of it that exists is followed through any
  * link, which must still land inside the root's own real folder.
@@ -97,11 +134,14 @@ function within(root: string, full: string): boolean {
 export function insideRoot(root: string, path: string): { full: string } | { error: string } {
   if (path.includes("\0")) return { error: "a path can't hold a NUL" };
   if (isAbsolute(path) || /^[A-Za-z]:/.test(path)) return { error: `${path} is a full path: name a file by its path inside the project` };
+  // On Windows a colon names a second stream of a file, which no listing shows.
+  if (process.platform === "win32" && path.includes(":")) return { error: `${path} holds a colon, which a file's name can't` };
   const full = resolve(root, path);
   if (!within(resolve(root), full)) return { error: `${path} leaves the project` };
   let probe = full;
-  while (!existsSync(probe) && dirname(probe) !== probe) probe = dirname(probe);
-  if (!within(real(resolve(root)), real(probe))) return { error: `${path} leads out of the project through a link` };
+  while (!lstatSync(probe, { throwIfNoEntry: false }) && dirname(probe) !== probe) probe = dirname(probe);
+  // A link to nowhere is there and can't be followed: it may lead anywhere once something is written through it.
+  if (!existsSync(probe) || !within(real(resolve(root)), real(probe))) return { error: `${path} leads out of the project through a link` };
   return { full };
 }
 
@@ -375,9 +415,8 @@ export const projectsPlugin: Plugin = {
           return answer(res, 200, { path, realPath: norm(full), bytes: bytes.length });
         }
         if (req.method === "DELETE") {
-          // Only what an export wrote: a person's scenes and assets are never deleted from here.
-          const parts = path.split("/").filter(Boolean);
-          if (parts[0] !== "exports" || parts.length < 2) return answer(res, 403, { error: "only a folder or file under exports/ can be removed here" });
+          // Only what an export, autosave or a simulation wrote: a person's scenes and assets are never deleted from here.
+          if (!isExported(root, full) && !isBack(root, full) && !isMistFrame(root, full)) return answer(res, 403, { error: "only a folder or file under exports/, an automatic copy in autoback/, or a Mist Simulator's frame can be removed here" });
           rmSync(full, { recursive: true, force: true });
           return answer(res, 200, { removed: path });
         }

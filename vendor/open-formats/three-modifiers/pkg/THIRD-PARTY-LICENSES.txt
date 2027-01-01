@@ -240,7 +240,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ================================================================================
-clipper2-rust 2.0.2
+clipper2-rust 2.0.4
 License: BSL-1.0
 Repository: https://github.com/larsbrubaker/clipper2-rust
 
@@ -740,7 +740,7 @@ Apache License
    END OF TERMS AND CONDITIONS
 
 ================================================================================
-itoa 1.0.18
+itoa 1.0.19
 License: MIT OR Apache-2.0
 Repository: https://github.com/dtolnay/itoa
 
@@ -950,7 +950,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ================================================================================
-memchr 2.8.3
+memchr 2.8.4
 License: Unlicense OR MIT
 Repository: https://github.com/BurntSushi/memchr
 
@@ -1930,7 +1930,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ================================================================================
-rustc-hash 2.1.3
+rustc-hash 2.1.5
 License: Apache-2.0 OR MIT
 Repository: https://github.com/rust-lang/rustc-hash
 
@@ -2140,7 +2140,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ================================================================================
-serde_core 1.0.229
+serde_core 1.0.230
 License: MIT OR Apache-2.0
 Repository: https://github.com/serde-rs/serde
 
@@ -2350,7 +2350,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ================================================================================
-serde_json 1.0.154
+serde_json 1.0.158
 License: MIT OR Apache-2.0
 Repository: https://github.com/serde-rs/json
 

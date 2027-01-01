@@ -15,6 +15,8 @@ import { shapeSpec } from "./shapes.ts";
 const length = (name: string, label: string, def: number): PrimitiveParameter => ({ name, label, kind: "number", unit: "length", default: def, min: 0 });
 const number = (name: string, label: string, def: number, min = 0, max?: number, hint?: string): PrimitiveParameter => ({ name, label, kind: "number", default: def, min, ...(max !== undefined && { max }), ...(hint && { hint }) });
 const flag = (name: string, label: string, def: boolean, hint?: string): PrimitiveParameter => ({ name, label, kind: "boolean", default: def, ...(hint && { hint }) });
+// A lamp's bulb lights the room the lamp stands in; one that is only the lamp's own scene's (to see it by while it is made) is left out of it.
+const placedToo = flag("placed", "Light Where Placed", true, "Lights the scenes this one is placed in too. Off keeps it to its own scene: a light to work by, or one the place has its own light for");
 const color = (def = "#ffffff"): PrimitiveParameter => ({ name: "color", label: "Color", kind: "color", default: def });
 const common = (intensity: number, hint: string): PrimitiveParameter[] => [flag("enabled", "On", true), color(), number("intensity", "Multiplier", intensity, 0, undefined, hint)];
 // Its part in a light bake (bake.ts, bakesDirect). Not on a Dome: an environment is always baked.
@@ -39,13 +41,13 @@ const lightCone: PrimitiveParameter[] = [
 const area = [flag("doubleSided", "Double-sided", false, "Shines from both faces"), flag("invisible", "Invisible", false, "Lights the scene without being seen by the camera")];
 
 export const lightSpecs: readonly PrimitiveSpec[] = [
-  { type: "planeLight", label: "Plane", steps: ["base"], parameters: [...common(10, "Radiance multiplier (image units)"), length("width", "Width", 0), length("length", "Length", 0), ...directional, ...area, ...affects, affectReflections, bakedLight] },
-  { type: "discLight", label: "Disc", steps: ["radius"], parameters: [...common(10, "Radiance multiplier (image units)"), length("radius", "Radius", 0), ...directional, ...area, ...affects, affectReflections, bakedLight] },
-  { type: "sphereLight", label: "Sphere", steps: ["radius"], parameters: [...common(10, "Radiance multiplier (image units)"), length("radius", "Radius", 0), flag("invisible", "Invisible", false), ...affects, affectReflections, bakedLight] },
+  { type: "planeLight", label: "Plane", steps: ["base"], parameters: [...common(10, "Radiance multiplier (image units)"), length("width", "Width", 0), length("length", "Length", 0), ...directional, ...area, ...affects, affectReflections, bakedLight, placedToo] },
+  { type: "discLight", label: "Disc", steps: ["radius"], parameters: [...common(10, "Radiance multiplier (image units)"), length("radius", "Radius", 0), ...directional, ...area, ...affects, affectReflections, bakedLight, placedToo] },
+  { type: "sphereLight", label: "Sphere", steps: ["radius"], parameters: [...common(10, "Radiance multiplier (image units)"), length("radius", "Radius", 0), flag("invisible", "Invisible", false), ...affects, affectReflections, bakedLight, placedToo] },
   { type: "domeLight", label: "Dome", steps: ["point"], parameters: [...common(1, "Environment brightness"), { name: "image", label: "Image", kind: "asset", default: "", hint: "An HDR, EXR or other image wrapped around the scene" }, { ...number("horizontalRotation", "Horiz. Rotation", 0, -360, 360, "Turns the image about the vertical, as V-Ray's bitmap does: where its lights fall and what reflections show"), unit: "degrees" }] },
-  { type: "omniLight", label: "Omni", steps: ["point"], parameters: [...common(20, "Radiant intensity: I / d² at d metres"), ...affects, bakedLight] },
-  { type: "spotLight", label: "Free Spot", steps: ["point"], parameters: [...common(20, "Radiant intensity: I / d² at d metres"), { ...number("hotspot", "Hotspot/Beam", 43, 0.5, 179), unit: "degrees" }, { ...number("falloff", "Falloff/Field", 45, 0.5, 179), unit: "degrees" }, ...affects, bakedLight] },
-  { type: "directLight", label: "Free Direct", steps: ["point"], parameters: [...common(3, "Irradiance along its direction"), ...lightCone, ...affects, bakedLight] },
+  { type: "omniLight", label: "Omni", steps: ["point"], parameters: [...common(20, "Radiant intensity: I / d² at d metres"), ...affects, bakedLight, placedToo] },
+  { type: "spotLight", label: "Free Spot", steps: ["point"], parameters: [...common(20, "Radiant intensity: I / d² at d metres"), { ...number("hotspot", "Hotspot/Beam", 43, 0.5, 179), unit: "degrees" }, { ...number("falloff", "Falloff/Field", 45, 0.5, 179), unit: "degrees" }, ...affects, bakedLight, placedToo] },
+  { type: "directLight", label: "Free Direct", steps: ["point"], parameters: [...common(3, "Irradiance along its direction"), ...lightCone, ...affects, bakedLight, placedToo] },
   // V-Ray's VRaySun with its VRaySky (Max's Sun Positioner with Physical Sun & Sky), as one light: where it points
   // sets the sun's height, colour and the sky's light, which the views and every tracer get alike (@3js-studio/renderers/sky).
   {
@@ -62,9 +64,9 @@ export const lightSpecs: readonly PrimitiveSpec[] = [
       { ...bakedLight, hint: `${bakedLight.hint}. The sky is always baked` },
     ],
   },
-  { type: "targetSpot", label: "Target Spot", steps: ["aim"], parameters: [...common(20, "Radiant intensity: I / d² at d metres"), { ...number("hotspot", "Hotspot/Beam", 43, 0.5, 179), unit: "degrees" }, { ...number("falloff", "Falloff/Field", 45, 0.5, 179), unit: "degrees" }, ...affects, bakedLight] },
-  { type: "targetDirect", label: "Target Direct", steps: ["aim"], parameters: [...common(3, "Irradiance along its direction"), ...lightCone, ...affects, bakedLight] },
-  { type: "iesLight", label: "Free Light", steps: ["point"], parameters: [...common(1, "Multiplies the photometric web's candela"), { name: "ies", label: "Web File", kind: "asset", default: "", hint: "An .ies file: how the fixture spreads its light" }, bakedLight] },
+  { type: "targetSpot", label: "Target Spot", steps: ["aim"], parameters: [...common(20, "Radiant intensity: I / d² at d metres"), { ...number("hotspot", "Hotspot/Beam", 43, 0.5, 179), unit: "degrees" }, { ...number("falloff", "Falloff/Field", 45, 0.5, 179), unit: "degrees" }, ...affects, bakedLight, placedToo] },
+  { type: "targetDirect", label: "Target Direct", steps: ["aim"], parameters: [...common(3, "Irradiance along its direction"), ...lightCone, ...affects, bakedLight, placedToo] },
+  { type: "iesLight", label: "Free Light", steps: ["point"], parameters: [...common(1, "Multiplies the photometric web's candela"), { name: "ies", label: "Web File", kind: "asset", default: "", hint: "An .ies file: how the fixture spreads its light" }, bakedLight, placedToo] },
 ];
 
 export const lightSpec = (type: string): PrimitiveSpec | undefined => lightSpecs.find((l) => l.type === type);
@@ -78,6 +80,20 @@ export const objectSpec = (type: string): PrimitiveSpec | undefined => primitive
 export const isLightType = (type: string): boolean => !!lightSpec(type);
 /** A Target Spot or Direct is a Spot or Direct aiming at a target: what its document record says it is. */
 export const lightTypeOf = (type: string): string => ({ targetSpot: "spotLight", targetDirect: "directLight" })[type] ?? type;
+
+/**
+ * Whether a light lights the scenes its own is placed in, at any depth, as well as its own. A Dome and a Sun & Sky never do: they are a scene's
+ * surroundings, and the scene it is placed in has its own.
+ */
+export const lightsWherePlaced = (type: string, params: Record<string, unknown>): boolean => type !== "domeLight" && type !== "sunLight" && params.placed !== false;
+
+/** A light's settings with its lengths (a rectangle's sides, a radius, a cone's beam) `times` as long: taken into another unit. */
+export function lightScaled<T>(type: string, params: Record<string, T>, times: number): Record<string, T> {
+  if (times === 1) return params;
+  const out = { ...params };
+  for (const p of lightSpec(type)?.parameters ?? []) if (p.unit === "length" && typeof out[p.name] === "number") out[p.name] = ((out[p.name] as number) * times) as T;
+  return out;
+}
 
 /** A Direct light's shaft across, in its own space (it shines down −Z): half-sizes along X and Y, full inside `hot`, nothing past `fall`. */
 export interface DirectCone {

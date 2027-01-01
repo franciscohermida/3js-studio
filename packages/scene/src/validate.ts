@@ -11,6 +11,13 @@ const slopeOk = (v: unknown) => v === undefined || Number.isFinite(v) || (Array.
 import { objectSpec } from "./lights.ts";
 import { nodeNoteProblem, noteProblem } from "./notes.ts";
 import { lookProblem } from "./look.ts";
+import { changesAreWhole, exposedProblem } from "./exposed.ts";
+import { interfaceProblem } from "./interface.ts";
+import { cableProblem, isCable } from "./cables.ts";
+import { followLoop, followsProblem } from "./follows.ts";
+import { handleProblem } from "./handles.ts";
+import { jointProblem } from "./joints.ts";
+import { surfacesProblem } from "./surfaces.ts";
 
 /** Frames a scene may name, and the longest segment or range: 100,000 frames is over an hour at 24. */
 const MAX_FRAME = 10_000_000;
@@ -23,22 +30,67 @@ const isTransform = (t: unknown): t is Transform =>
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /**
- * A count (segments, sides, steps) far past what the panel offers: every studio in a room would build it. Five times the
- * panel's most, for files that hold more than it lets you type.
+ * What is only too long or too many in a whole document, each thing said once, with how much it is: a room refuses it, as every studio there would build
+ * it. A count (segments, sides, steps) may be five times the panel's most, for files that hold more than it lets you type, and words
+ * (a Text's) a sign's worth, not a book.
  */
-function countProblem(type: string, params: Record<string, unknown>): string | null {
+export function limitProblems(doc: SceneDocument): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const [id, m] of Object.entries(doc.modifiers)) if ((m.name?.length ?? 0) > 200) out.set(`modifier ${id}'s name is too long`, m.name!.length);
+  for (const [what, list, most] of [["clips", doc.animation?.clips, 200], ["time tags", doc.animation?.tags, 1000]] as const) {
+    if (!list) continue;
+    if (list.length > most) out.set(`the animation has more than ${most} ${what}`, list.length);
+    for (const { name } of list) if (name.length > 100) out.set(`the name "${name.slice(0, 40)}…" of the animation's ${what} is too long`, name.length);
+  }
+  for (const [id, { base }] of Object.entries(doc.objects)) {
+    if (base.kind === "primitive" || base.kind === "shape")
+      for (const p of objectSpec(base.type)?.parameters ?? []) {
+        const v = (base.params as Record<string, unknown>)[p.name];
+        if ((p.kind === "text" || p.kind === "file") && typeof v === "string" && v.length > 2000) out.set(`object ${id}'s ${p.label} is too long`, v.length);
+        if (p.kind === "integer" && typeof v === "number" && v > (p.max ?? 200) * 5) out.set(`object ${id}'s ${p.label} is too many`, v);
+      }
+    if (base.kind !== "graph") continue;
+    const graph = `object ${id}'s graph`;
+    const { nodes, settings = {} } = base.graph;
+    if (Object.keys(nodes).length > 2000) out.set(`${graph} has more than 2000 nodes`, Object.keys(nodes).length);
+    if (Object.keys(settings).length > 200) out.set(`${graph} has more than 200 settings`, Object.keys(settings).length);
+    for (const [node, n] of Object.entries(nodes)) {
+      if (n.inputs.length > 64) out.set(`${graph}'s node ${node} has too many inputs`, n.inputs.length);
+      if ((n.name?.length ?? 0) > 200) out.set(`${graph}'s node ${node} has too long a name`, n.name!.length);
+    }
+    for (const [name, s] of Object.entries(settings)) if ((s.label?.length ?? 0) > 200) out.set(`${graph}'s setting ${name} has too long a label`, s.label!.length);
+  }
+  return out;
+}
+
+/**
+ * What an edit made wrong: a document that isn't whole, or something past the limits that wasn't before it, or further past (`before`, the document's
+ * limitProblems then). A scene already past one, made by its person, can still be edited everywhere else; a room's never is.
+ */
+export function editProblem(doc: SceneDocument, before: ReadonlyMap<string, number>): string | null {
+  return documentProblem(doc, { limits: false }) ?? [...limitProblems(doc)].find(([p, much]) => much > (before.get(p) ?? 0))?.[0] ?? null;
+}
+
+/** A primitive's or a shape's settings, each of its own kind. */
+function textProblem(type: string, params: Record<string, unknown>): string | null {
   for (const p of objectSpec(type)?.parameters ?? []) {
     const v = params[p.name];
-    // Words a client sends (a Text's) are laid out by every other client: a sign's worth, not a book.
-    if ((p.kind === "text" || p.kind === "file") && v !== undefined && (typeof v !== "string" || v.length > 2000)) return `${p.label} is too long`;
-    if (p.kind !== "integer" || v === undefined) continue;
-    if (!Number.isFinite(v) || (v as number) > (p.max ?? 200) * 5) return `${p.label} is too many`;
+    if ((p.kind === "text" || p.kind === "file") && v !== undefined && typeof v !== "string") return `${p.label} isn't text`;
+    if (p.kind === "integer" && v !== undefined && !Number.isFinite(v)) return `${p.label} isn't a number`;
   }
   return null;
 }
 
-/** The first problem found, or null when the document is whole. */
-export function documentProblem(doc: SceneDocument): string | null {
+/**
+ * The first problem found, or null when the document is whole. `limits` (on by default) also refuses what is only too long or too many
+ * (limitProblems), which protects everyone in a room from what one client sends. A person's own file is read without them: the studio let them make it, so
+ * refusing to open it again would lose their scene (a Text past 2,000 characters did).
+ */
+export function documentProblem(doc: SceneDocument, { limits = true }: { limits?: boolean } = {}): string | null {
+  return wholeProblem(doc) ?? (limits ? ([...limitProblems(doc).keys()][0] ?? null) : null);
+}
+
+function wholeProblem(doc: SceneDocument): string | null {
   if (!isRecord(doc) || doc.format !== "3js-studio.scene" || doc.v !== 1) return "not a scene document";
   for (const table of ["nodes", "objects", "modifiers", "layers"] as const) if (!isRecord(doc[table])) return `${table} is not a table`;
   if (!has(doc.layers, doc.currentLayer)) return "the current layer doesn't exist";
@@ -48,7 +100,7 @@ export function documentProblem(doc: SceneDocument): string | null {
     if (layer.parent !== null && !has(doc.layers, layer.parent)) return `layer ${id}'s parent doesn't exist`;
   }
   for (const [id, m] of Object.entries(doc.modifiers)) {
-    if (!isRecord(m) || m.id !== id || typeof m.type !== "string" || !isRecord(m.params) || typeof m.enabled !== "boolean" || (m.name !== undefined && (typeof m.name !== "string" || m.name.length > 200))) return `modifier ${id} is malformed`;
+    if (!isRecord(m) || m.id !== id || typeof m.type !== "string" || !isRecord(m.params) || typeof m.enabled !== "boolean" || (m.name !== undefined && typeof m.name !== "string")) return `modifier ${id} is malformed`;
   }
   for (const table of ["materials", "maps"] as const) {
     const records = doc[table];
@@ -56,9 +108,8 @@ export function documentProblem(doc: SceneDocument): string | null {
     if (!isRecord(records)) return `${table} is not a table`;
     for (const [id, r] of Object.entries(records)) {
       if (!isRecord(r) || r.id !== id || typeof r.name !== "string" || typeof r.type !== "string" || !isRecord(r.params) || !isRecord(r.maps)) return `${table} ${id} is malformed`;
-      // A Multi/Sub-Object's slots hold materials; every other wire comes from a map.
-      const from = table === "materials" && r.type === "multi" ? doc.materials : doc.maps;
-      if (Object.values(r.maps).some((m) => typeof m !== "string" || !has(from, wiredId(m).id))) return `${table} ${id} names a missing map`;
+      const from = slotsTake(table, r.type);
+      if (Object.values(r.maps).some((m) => !slotHolds(doc, from, m))) return `${table} ${id} names a missing map`;
     }
   }
   if (doc.viewExposure !== undefined && !(Number.isFinite(doc.viewExposure) && Math.abs(doc.viewExposure) <= 20)) return "the views' exposure is malformed";
@@ -111,8 +162,19 @@ export function documentProblem(doc: SceneDocument): string | null {
       if (seen.has(`${e.key}\n${e.path}`)) return `the asset exposes ${e.key} at ${e.path} twice`;
       seen.add(`${e.key}\n${e.path}`);
     }
+    if (doc.asset.interface !== undefined) {
+      const wrong = interfaceProblem(doc.asset.interface);
+      if (wrong) return wrong;
+      const twice = doc.asset.interface.inputs.find((i) => doc.asset!.exposed.some((e) => e.key === i.key));
+      if (twice) return `the asset publishes ${twice.key} both as an input and as an exposed setting`;
+    }
+    if (doc.asset.objects !== undefined) {
+      const wrong = exposedProblem(doc.asset.objects);
+      if (wrong) return wrong;
+    }
   }
   if (doc.extensions !== undefined && !isRecord(doc.extensions)) return "the scene's extensions are malformed";
+  if (doc.placesFrom !== undefined && !(typeof doc.placesFrom === "string" && doc.placesFrom.length > 0 && doc.placesFrom.length <= 200)) return "the folder its placed scenes come from is malformed";
   if (doc.units !== undefined && !Object.hasOwn(METRES_PER, doc.units)) return "the scene's units are malformed";
   if (doc.packs !== undefined && (!Array.isArray(doc.packs) || !doc.packs.every((p) => typeof p === "string" && /^[0-9a-f]{64}$/.test(p)))) return "the scene's packs are malformed";
   if (doc.animation !== undefined) {
@@ -125,20 +187,15 @@ export function documentProblem(doc: SceneDocument): string | null {
       // Sampling takes keys in time order; two at one time would divide a tangent by zero.
       if (track.keys.some((k, i) => i > 0 && !((k as { t: number }).t > (track.keys[i - 1] as { t: number }).t))) return `animation track ${id} has keys out of time order`;
     }
-    const named = (n: unknown) => typeof n === "string" && n.length > 0 && n.length <= 100;
-    if (a.clips !== undefined && (!Array.isArray(a.clips) || a.clips.length > 200 || !a.clips.every((c) => isRecord(c) && named(c.name) && Number.isFinite(c.start) && Number.isFinite(c.end) && (c.end as number) > (c.start as number) && Math.abs(c.start as number) <= MAX_FRAME && Math.abs(c.end as number) <= MAX_FRAME && (c.loop === undefined || typeof c.loop === "boolean")))) return "the animation's clips are malformed";
+    const named = (n: unknown) => typeof n === "string" && n.length > 0;
+    if (a.clips !== undefined && (!Array.isArray(a.clips) || !a.clips.every((c) => isRecord(c) && named(c.name) && Number.isFinite(c.start) && Number.isFinite(c.end) && (c.end as number) > (c.start as number) && Math.abs(c.start as number) <= MAX_FRAME && Math.abs(c.end as number) <= MAX_FRAME && (c.loop === undefined || typeof c.loop === "boolean")))) return "the animation's clips are malformed";
     if (a.clips && new Set((a.clips as { name: string }[]).map((c) => c.name)).size !== a.clips.length) return "two of the animation's clips share a name";
-    if (a.tags !== undefined && (!Array.isArray(a.tags) || a.tags.length > 1000 || !a.tags.every((g) => isRecord(g) && named(g.name) && Number.isFinite(g.t) && Math.abs(g.t as number) <= MAX_FRAME))) return "the animation's time tags are malformed";
+    if (a.tags !== undefined && (!Array.isArray(a.tags) || !a.tags.every((g) => isRecord(g) && named(g.name) && Number.isFinite(g.t) && Math.abs(g.t as number) <= MAX_FRAME))) return "the animation's time tags are malformed";
   }
-  if (isRecord(doc.maps)) {
-    const loop = mapCycle(doc.maps as Record<string, { maps: Record<string, unknown> }>);
-    if (loop) return `map ${loop} feeds itself through its wires`;
-  }
-  if (isRecord(doc.materials)) {
-    const multis = Object.fromEntries(Object.entries(doc.materials).filter(([, m]) => isRecord(m) && m.type === "multi")) as Record<string, { maps: Record<string, unknown> }>;
-    const loop = mapCycle(multis);
-    if (loop) return `material ${loop} holds itself through its slots`;
-  }
+  const fed = slotLoop(doc, "maps");
+  if (fed) return `map ${fed} feeds itself through its wires`;
+  const held = slotLoop(doc, "materials");
+  if (held) return `material ${held} holds itself through its slots`;
   for (const [id, o] of Object.entries(doc.objects)) {
     if (!isRecord(o) || o.id !== id || !isRecord(o.base) || !Array.isArray(o.modifiers)) return `object ${id} is malformed`;
     if (o.modifiers.some((m) => typeof m !== "string" || !has(doc.modifiers, m))) return `object ${id} names a missing modifier`;
@@ -147,8 +204,8 @@ export function documentProblem(doc: SceneDocument): string | null {
     const base = o.base;
     if (base.kind === "primitive") {
       if (typeof base.type !== "string" || !isRecord(base.params)) return `object ${id}'s primitive is malformed`;
-      const heavy = countProblem(base.type, base.params);
-      if (heavy) return `object ${id}'s ${heavy}`;
+      const wrong = textProblem(base.type, base.params);
+      if (wrong) return `object ${id}'s ${wrong}`;
     } else if (base.kind === "import") {
       if (typeof base.source !== "string" || typeof base.index !== "number") return `object ${id}'s import is malformed`;
     } else if (base.kind === "reference") {
@@ -162,11 +219,11 @@ export function documentProblem(doc: SceneDocument): string | null {
     } else if (base.kind === "output") {
       if (typeof base.key !== "string" || !base.key) return `object ${id}'s output is malformed`;
     } else if (base.kind === "scene") {
-      if (typeof base.file !== "string" || !/^(?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.scene\.json$/.test(base.file) || (base.values !== undefined && !isRecord(base.values))) return `object ${id}'s placed scene is malformed`;
+      if (typeof base.file !== "string" || !/^(?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.scene\.json$/.test(base.file) || (base.values !== undefined && !isRecord(base.values)) || (base.changes !== undefined && !changesAreWhole(base.changes))) return `object ${id}'s placed scene is malformed`;
     } else if (base.kind === "shape") {
       if (typeof base.type !== "string" || !isRecord(base.params)) return `object ${id}'s shape is malformed`;
-      const heavy = countProblem(base.type, base.params);
-      if (heavy) return `object ${id}'s ${heavy}`;
+      const wrong = textProblem(base.type, base.params) ?? (isCable(base) ? cableProblem(base.params) : null);
+      if (wrong) return `object ${id}'s ${wrong}`;
     } else if (base.kind === "spline") {
       if (!isRecord(base.shape) || !Array.isArray(base.shape.splines)) return `object ${id}'s spline is malformed`;
       if (base.shape.splines.some((s) => !splineIsWhole(s))) return `object ${id} has a malformed spline`;
@@ -193,6 +250,18 @@ export function documentProblem(doc: SceneDocument): string | null {
     if (n.object !== null && !has(doc.objects, n.object)) return `node ${id}'s object doesn't exist`;
     if (!has(doc.layers, n.layer)) return `node ${id}'s layer doesn't exist`;
     if (n.objectOffset !== undefined && !isTransform(n.objectOffset)) return `node ${id}'s object offset is malformed`;
+    if (n.joint !== undefined) {
+      const wrong = jointProblem(n.joint);
+      if (wrong) return `node ${id}'s joint ${wrong}`;
+    }
+    if (n.handle !== undefined) {
+      const wrong = handleProblem(n.handle);
+      if (wrong) return `node ${id}'s handle ${wrong}`;
+    }
+    if (n.follows !== undefined) {
+      const wrong = followsProblem(n.follows);
+      if (wrong) return `node ${id}'s follows ${wrong}`;
+    }
     if (n.group !== undefined && (!isRecord(n.group) || typeof n.group.open !== "boolean")) return `node ${id}'s group is malformed`;
     if (n.piece !== undefined && typeof n.piece !== "boolean") return `node ${id}'s piece flag is malformed`;
     if (n.extensions !== undefined && !isRecord(n.extensions)) return `node ${id}'s extensions are malformed`;
@@ -233,6 +302,8 @@ export function documentProblem(doc: SceneDocument): string | null {
       seen.add(n.id);
     }
   }
+  const each = followLoop(doc);
+  if (each) return `${each[0]} and ${each[1]} follow each other`;
   return null;
 }
 
@@ -243,24 +314,22 @@ const splineIsWhole = (s: unknown) =>
   Array.isArray(s.knots) &&
   s.knots.every((k) => isRecord(k) && ["smooth", "corner", "bezier", "bezierCorner"].includes(k.kind as string) && point(k.point) && (k.in == null || point(k.in)) && (k.out == null || point(k.out)));
 
-/** An id the table holds as its own key, not one it inherits ("constructor", "toString"). */
 /** A graph's shape: nodes with an operator, settings and inputs naming nodes of the same graph, and no loops. */
-function graphProblem(graph: unknown): string | null {
+export function graphProblem(graph: unknown): string | null {
   if (!isRecord(graph) || !isRecord(graph.nodes)) return "is malformed";
   const nodes = graph.nodes as Record<string, unknown>;
   const ids = Object.keys(nodes);
-  if (ids.length > 2000) return "has more than 2000 nodes";
   for (const [id, n] of Object.entries(nodes)) {
-    if (!isRecord(n) || typeof n.op !== "string" || !/^[a-z][\w.-]*@\d+$/i.test(n.op) || !isRecord(n.params) || !Array.isArray(n.inputs) || n.inputs.length > 64) return `node ${id} is malformed`;
+    if (!isRecord(n) || typeof n.op !== "string" || !/^[a-z][\w.-]*@\d+$/i.test(n.op) || !isRecord(n.params) || !Array.isArray(n.inputs)) return `node ${id} is malformed`;
     if (n.inputs.some((i) => i !== null && !has(nodes, i))) return `node ${id} takes a missing node`;
-    if ((n.bypass !== undefined && typeof n.bypass !== "boolean") || (n.name !== undefined && (typeof n.name !== "string" || n.name.length > 200))) return `node ${id} is malformed`;
+    if ((n.bypass !== undefined && typeof n.bypass !== "boolean") || (n.name !== undefined && typeof n.name !== "string")) return `node ${id} is malformed`;
   }
   if (graph.output !== null && !has(nodes, graph.output)) return "outputs a missing node";
   if (graph.ui !== undefined && !isRecord(graph.ui)) return "has a malformed ui";
   if (graph.settings !== undefined) {
-    if (!isRecord(graph.settings) || Object.keys(graph.settings).length > 200) return "has malformed settings";
+    if (!isRecord(graph.settings)) return "has malformed settings";
     for (const [name, s] of Object.entries(graph.settings))
-      if (!/^[A-Za-z_]\w{0,63}$/.test(name) || !isRecord(s) || !Number.isFinite(s.value) || (s.label !== undefined && (typeof s.label !== "string" || s.label.length > 200)) || ["min", "max", "step", "order"].some((k) => s[k] !== undefined && !Number.isFinite(s[k])) || (s.color !== undefined && (typeof s.color !== "string" || !/^#[0-9a-f]{6}$/i.test(s.color)))) return `has a malformed setting ${name}`;
+      if (!/^[A-Za-z_]\w{0,63}$/.test(name) || !isRecord(s) || !Number.isFinite(s.value) || (s.label !== undefined && typeof s.label !== "string") || ["min", "max", "step", "order"].some((k) => s[k] !== undefined && !Number.isFinite(s[k])) || (s.color !== undefined && (typeof s.color !== "string" || !/^#[0-9a-f]{6}$/i.test(s.color)))) return `has a malformed setting ${name}`;
   }
   // No node may take its own result, however far round.
   const state = new Map<string, 1 | 2>();
@@ -276,10 +345,27 @@ function graphProblem(graph: unknown): string | null {
   return null;
 }
 
+/** An id the table holds as its own key, not one it inherits ("constructor", "toString"). */
 const has = (table: unknown, id: unknown): boolean => typeof id === "string" && isRecord(table) && Object.hasOwn(table, id);
 
+// What a slot of a material or a map may hold. A script's writes are checked by these too (packages/script), so what it is let
+// write is what a file is let hold.
+
+/** The table a record's slots take from: a Multi/Sub-Object's slots hold materials; every other wire comes from a map. */
+export const slotsTake = (table: "materials" | "maps", type: string): "materials" | "maps" => (table === "materials" && type === "multi" ? "materials" : "maps");
+
+/** Whether a wire names a record there is, in the table its slot takes from. */
+export const slotHolds = (doc: SceneDocument, from: "materials" | "maps", wire: unknown): wire is string => typeof wire === "string" && has(doc[from], wiredId(wire).id);
+
+/** The first map that feeds itself through its wires, or material that holds itself through Multi/Sub-Objects' slots; only what `from` reaches when it is given. Null when none does. */
+export function slotLoop(doc: SceneDocument, table: "materials" | "maps", from?: string): string | null {
+  const records = doc[table];
+  if (!isRecord(records)) return null;
+  return mapCycle(table === "maps" ? records : Object.fromEntries(Object.entries(records).filter(([, m]) => isRecord(m) && m.type === "multi")), from === undefined ? undefined : [from]);
+}
+
 /** A wire from a map back into itself, through other maps: the first map on a loop, or null. */
-function mapCycle(maps: Record<string, { maps: Record<string, unknown> }>): string | null {
+function mapCycle(maps: Record<string, { maps: Record<string, unknown> }>, from = Object.keys(maps)): string | null {
   const state = new Map<string, 1 | 2>();
   const visit = (id: string): boolean => {
     if (state.get(id) === 2) return false;
@@ -289,7 +375,7 @@ function mapCycle(maps: Record<string, { maps: Record<string, unknown> }>): stri
     state.set(id, 2);
     return false;
   };
-  return Object.keys(maps).find(visit) ?? null;
+  return from.find(visit) ?? null;
 }
 
 const isIndexList = (list: unknown, below: number, min: number) =>
@@ -298,7 +384,7 @@ const isIndexList = (list: unknown, below: number, min: number) =>
 /** What is wrong with an Editable Poly's mesh, or null: every index in range, every list the right length. */
 function polyProblem(mesh: unknown): string | null {
   if (!isRecord(mesh)) return "is malformed";
-  const { positions, polygons, materials, smoothing, uv, edges } = mesh;
+  const { positions, polygons, materials, smoothing, uv, edges, surfaces } = mesh;
   if (!Array.isArray(positions) || positions.length % 3 || !positions.every((p) => typeof p === "number" && Number.isFinite(p))) return "has malformed positions";
   const vertices = positions.length / 3;
   if (!Array.isArray(polygons) || !polygons.every((p) => isIndexList(p, vertices, 3))) return "has a malformed polygon";
@@ -313,7 +399,7 @@ function polyProblem(mesh: unknown): string | null {
     if (!Array.isArray(faces) || faces.length !== polygons.length || !faces.every((f, k) => isIndexList(f, coords, 3) && (f as unknown[]).length === (polygons[k] as unknown[]).length)) return "has UV faces that don't match its polygons";
   }
   if (edges !== undefined && (!isIndexList(edges, vertices, 0) || (edges as unknown[]).length % 2)) return "has malformed edges";
-  return null;
+  return surfaces === undefined ? null : surfacesProblem(surfaces);
 }
 
 /**

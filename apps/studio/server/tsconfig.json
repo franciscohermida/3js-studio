@@ -4,5 +4,5 @@
     "lib": ["ES2023"],
     "types": ["../worker-configuration.d.ts"]
   },
-  "include": ["**/*.ts", "../src/lib/sync/protocol.ts"]
+  "include": ["**/*.ts", "../src/lib/sync/protocol.ts", "../src/lib/guideFiles.ts"]
 }

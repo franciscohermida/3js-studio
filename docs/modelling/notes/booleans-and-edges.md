@@ -8,7 +8,7 @@ Status: untested (2026-12-08).
 - **Edit Poly** and **Poly Select**;
 - **Cap Holes** and **Vertex Weld**.
 
-**Seen in runs:**
+**Seen in use:**
 - **Booleans:**
   - Put unions before subtractions in one modifier.
   - Make each cutter longer than what it cuts.
@@ -16,11 +16,11 @@ Status: untested (2026-12-08).
     it doesn't, the cut can take nothing away.
   - A part unioned flush onto a face needn't be sunk into it (three-modifiers 0.9.8, 2026-12-14): the Boolean dissolves
     the slivers it makes, and Chamfer and Smart Bevel clean their input's first. If `mesh_check` still finds slivers or
-    a bevel folds, `save_repro` with `before` naming the Boolean (it writes the input, the operands and the result) for
-    open-formats. Slivers that stay can be the model's own: a
-    flush part whose side runs into the body's chamfer leaves a real step a few µm high (mirror lamp tab, 2026-12-14);
+    a bevel folds, `save_repro` with `before` naming the Boolean writes the input, the operands and the result, for a bug
+    report. Slivers that stay can be the model's own: a
+    flush part whose side runs into the body's chamfer leaves a real step a few µm high (2026-12-14);
     keep the part clear of the chamfer's rise.
-  - **A bevel on a Boolean's result is unstable** (open-formats' random tests, 2026-12-20; until open-formats fixes it): in
+  - **A bevel on a Boolean's result is unstable** (the engine's random tests, 2026-12-20; until the engine fixes it): in
     156 of 2,000 cases a Chamfer or Smart Bevel above a Boolean changed under an exact 90° turn or a move, Chamfer
     sometimes left an open surface, and Smart Bevel panicked once. The Boolean alone is sound, apart from tiny volume drift.
     Where the design allows, bevel the parts before the Boolean; where it doesn't, check the bevelled result with
@@ -41,7 +41,8 @@ Status: untested (2026-12-08).
   Rectangle (Corner Radius) → Extrude → Chamfer
   `{ limitEffect: true, useMinAngle: true, minAngle, setMaterial: true, materialId: 4 }`, with ID 4 the edge's
   material in a Multi/Sub-Object. The part stays one live object; don't split it into a second mesh.
-- **A Rectangle with fully round ends:** a corner radius a hair under half its length.
+- **A Rectangle with fully round ends:** a corner radius a hair under half its length, for an Extrude. Under a Bevel of several levels leave more: a radius
+  of 7.4 mm on a 15 mm length left two triangles inside out, 7.0 did not ([profiles](profiles.md), "Bevel collapses narrow features").
 - **Parts meeting at a seam** (a front shell on a case body, a lid on a box):
   - make one body, round its edges once, then split it at the seam, so each part ends at the seam's walls and
     neither crosses past it;

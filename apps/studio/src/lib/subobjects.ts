@@ -7,7 +7,7 @@
 // takes away) and the transform tools act on what is picked: the centre, the gizmo, control points,
 // vertices (with soft selection, their neighbours by weight). One drag is one undo step.
 import { recordFor } from "@3js-studio/cook";
-import type { Id, PolyMesh, SubObjectSelection } from "@3js-studio/scene";
+import { type Id, marksOf, type PolyMesh, type SubObjectSelection, type SurfaceMarks } from "@3js-studio/scene";
 import { type PointerTool, type RegionSelect, segmentInRegion, type ToolHit } from "@3js-studio/viewport";
 import * as THREE from "three";
 import { type ModifierStack, type PolyEditStep, polyEdges, type SplineShape } from "@open-formats/three-modifiers";
@@ -16,7 +16,7 @@ import { ref, watch } from "vue";
 import { dragNote, fixedKnots, isSplineLevel, knotsOf, picksAfterCopy } from "./levels/spline.ts";
 import { type Frame, fromRows, type GizmoMode, HANDLERS, type Level, line, type Matrix, ORANGE, type Vec3 } from "./levels/index.ts";
 
-import { overlayFor, pickAt, type PolyLevel, regionAt, topologyOf, vertexAt, verticesOf } from "./poly/editPoly.ts";
+import { marksAfterMove, overlayFor, pickAt, type PolyLevel, regionAt, topologyOf, vertexAt, verticesOf } from "./poly/editPoly.ts";
 import { allAt, convertSelection, countAt, fromBytes, grow, invertAt, loop, ring, shrink, softWeights } from "@3js-studio/poly";
 import { canRun } from "./poly/engine.ts";
 import { dab, editSoftValue, lockedWeights, paintMode, paintSettings, paintedVersion, shadedFaces, softEditStage, surfaceAt } from "./poly/softEdit.ts";
@@ -271,11 +271,11 @@ function applyPick(found: number[], event: { ctrlKey: boolean; metaKey: boolean;
   setPicked(next);
 }
 
-function setPicked(next: Set<number>) {
+function setPicked(next: Set<number>, store = true) {
   pickedPoints.value = next;
   const s = subObject.value;
   const f = currentFrame();
-  if (s && f) {
+  if (store && s && f) {
     // A poly row keeps its picks in the document (what it passes up the stack; undoable, as in Max);
     // an FFD's control points are remembered for the session.
     if (isPolyLevel(s.level) && selectionPath(f)) storeSelection(f, { level: s.level, [kindOf(s.level)]: [...next].sort((a, b) => a - b) }, "Sub-object Selection");
@@ -345,7 +345,7 @@ export function pressSubObject(event: PointerEvent): boolean {
 }
 
 /** The parts under the pointer at the level in use; null when the level takes no click there. */
-function partsUnder(event: PointerEvent, click: boolean): number[] | null {
+export function partsUnder(event: PointerEvent, click: boolean): number[] | null {
   const s = subObject.value;
   if (!s) return null;
   const f = currentFrame();
@@ -452,6 +452,8 @@ let dragStart: {
   /** The row as the drag began (its params copied): a modifier family's drag works from it. */
   frame: Frame;
   positions: number[];
+  /** The mesh the drag moves, as it was: what its exact surfaces are carried from. */
+  mesh: PolyMesh | null;
   weights: Float32Array | null;
   /** An Edit Poly's steps before the drag: the drag's move is one more. */
   steps: PolyEditStep[];
@@ -544,10 +546,27 @@ export function attachSubObjectGizmo(): boolean {
     proxy: proxy.matrixWorld.clone(),
     frame: { ...f, params: structuredClone(f.params), min: f.min.clone(), max: f.max.clone(), gizmo: f.gizmo.clone() },
     positions: f.mesh ? [...f.mesh.positions] : [],
+    mesh: f.mesh ? { ...f.mesh } : null,
     weights: f.mesh && isPolyLevel(s.level) ? weightsFor(f, s.level) : null,
     steps: structuredClone(stepsOf(f.params)),
   };
   return true;
+}
+
+/** An Editable Poly's exact surfaces after a drag moved its vertices: once, as the drag ends and inside its step. */
+function carryMarks(): void {
+  const s = subObject.value;
+  const base = dragStart && s?.modifier === "base" ? model.doc.objects[dragStart.frame.object]?.base : undefined;
+  const before = dragStart?.mesh;
+  if (base?.kind !== "poly" || !before || !base.mesh.surfaces || marksOf(base.mesh) || base.mesh.polygons !== before.polygons) return;
+  let marks: SurfaceMarks | undefined;
+  try {
+    marks = marksAfterMove(before, base.mesh.positions);
+  } catch (error) {
+    // The move stands without them: an engine that fails here mustn't leave the drag's step open.
+    console.warn("The exact surfaces were dropped after a move", error);
+  }
+  model.set(`object:${dragStart!.frame.object}/base/mesh/surfaces`, marks);
 }
 
 /** The gizmo moved what is picked: the change goes into the modifier or the mesh, one undo step per drag. True when a level is in use. */
@@ -562,7 +581,10 @@ export function followSubObject(phase: "change" | "end"): boolean {
   if (phase === "end") {
     if (smartNormal) polyDrag?.smartExtrudeFinish();
     if (!splineShift) dragNote.value = "";
-    if (editing) model.commit();
+    if (editing) {
+      carryMarks();
+      model.commit();
+    }
     editing = false;
     if (splineShift && lastChange && dragStart?.frame.shape) {
       const now = currentFrame();
@@ -595,7 +617,7 @@ export function followSubObject(phase: "change" | "end"): boolean {
       const now = currentFrame();
       if (now?.mesh) {
         f = now;
-        dragStart = { ...dragStart, positions: [...now.mesh.positions], weights: null, steps: structuredClone(stepsOf(now.params)) };
+        dragStart = { ...dragStart, positions: [...now.mesh.positions], mesh: { ...now.mesh }, weights: null, steps: structuredClone(stepsOf(now.params)) };
       }
     }
   }
@@ -821,12 +843,12 @@ export function polySelect(kind: "grow" | "shrink" | "loop" | "ring"): void {
   else if (c.level === "edge" || c.level === "border") setPicked(kind === "loop" ? loop(c.mesh, c.t, sel) : ring(c.mesh, c.t, sel));
 }
 
-/** Sets what is picked at the level in use (an operation's result). */
-export function setPolyPicked(level: PolyLevel, picked: number[]): void {
+/** Sets what is picked at the level in use (an operation's result). Without `store` the document isn't told: it has these picks already. */
+export function setPolyPicked(level: PolyLevel, picked: number[], store = true): void {
   const s = subObject.value;
   if (!s) return;
   if (s.level !== level) subObject.value = { ...s, level };
-  setPicked(new Set(picked));
+  setPicked(new Set(picked), store);
 }
 
 /** Ctrl+A, Ctrl+D and Ctrl+I at a level act on its parts; false when no level is in use (they act on objects). */
@@ -842,6 +864,12 @@ export function subObjectSelect(kind: "all" | "none" | "invert"): boolean {
     setPicked(kind === "none" ? new Set() : kind === "all" ? all : new Set([...all].filter((k) => !pickedPoints.value.has(k))));
   }
   return true;
+}
+
+/** Whether a level with parts to pick is in use and none is picked. */
+export function nothingPicked(): boolean {
+  const s = subObject.value;
+  return !!s && !pickedPoints.value.size && (isPolyLevel(s.level) || isSplineLevel(s.level) || s.level === "points");
 }
 
 /** How much is picked at the level in use, as Max's Selection rollout says it ("4 Polygons Selected"). */

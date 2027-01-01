@@ -3,14 +3,20 @@
 // differs in one way: the view's selection and gizmo stay on top, so you keep working inside the
 // render. The tracer draws into its own canvas under the views' canvas, which leaves that view clear.
 import { type Tracer, type TracerId, tracerIdOf, tracerKind, type TraceProgress } from "@3js-studio/renderers";
+import { changesOnlyNotes } from "@3js-studio/scene";
 import { useLocalStorage } from "@vueuse/core";
 import * as THREE from "three";
 import { computed, ref, shallowRef, watch } from "vue";
 
-import { actions, docVersion, model, viewports } from "../studio.ts";
+import { currentTime } from "../animation.ts";
+import { openBeside } from "../program/window.ts";
+import { actions, codeMapChecks, docVersion, model, viewports } from "../studio.ts";
+import { codeMapsMove } from "./codeMapsInRay.ts";
 import { boaRaySource, directionalUnfollowed, lensOntoView, mode, startRender, stopRender } from "./render.ts";
 import { choiceOf, RENDERER_CHOICES } from "./renderers.ts";
+import { activeShadeTextures } from "./textureSize.ts";
 import { TraceScene } from "./traceScene.ts";
+import { shadeBegins, shadeEnds } from "./warm.ts";
 import { onVolumeFrame } from "../volumes/fileVolume.ts";
 
 /** Which tracer ActiveShade uses (Max's Assign Renderer slot). */
@@ -60,6 +66,7 @@ export async function startTraced(index: number, id: TracerId = activeShadeTrace
   const mine = ++run;
   activeShadeTracer.value = id;
   tracedView.value = index;
+  if (id === "boa-ray") shadeBegins();
   traceShowing.value = false;
   traceProgress.value = { phase: "preparing", samples: 0, firstImageMs: null, backend: "", problem: "", notes: [] };
   const fail = (error: unknown) => (traceProgress.value = { phase: "error", samples: 0, firstImageMs: null, backend: "", problem: error instanceof Error ? error.message : String(error), notes: [] });
@@ -90,13 +97,16 @@ export async function startTraced(index: number, id: TracerId = activeShadeTrace
     let exposure = viewExposure();
     const stopDoc = model.onChange((changes) => {
       // Notes are drawn over the views, never traced: drawing one doesn't start the image again.
-      if (changes.every((c) => c.path.startsWith("note:"))) return;
+      if (!changes.length || changesOnlyNotes(model.doc, changes)) return;
       // The view's exposure: the image shown again at it, not traced again (the tracers read the lights' own strengths).
       if (viewExposure() !== exposure) made.setViewExposure?.((exposure = viewExposure()));
       else edited = true;
     });
     // A sequence's volume shows another frame's file: sent again (the time alone changes no document).
     const stopFrames = onVolumeFrame(() => (edited = true));
+    // So do boa-ray's code maps that move, and one whose function the views' compiler has let through since the edit that wrote it.
+    const stopMaps = id === "boa-ray" ? watch([currentTime, codeMapChecks], ([, checks], [, before]) => (edited ||= checks !== before || codeMapsMove())) : () => {};
+    const stopTextures = id === "boa-ray" ? watch(activeShadeTextures, () => (edited = true)) : () => {};
     timer = window.setInterval(() => {
       const changed = mirror.sync();
       // Whether geometry changed, so three-gpu-pathtracer rebuilds its BVH only then (an edit in place is seen by version).
@@ -140,6 +150,8 @@ export async function startTraced(index: number, id: TracerId = activeShadeTrace
     stopping = () => {
       stopDoc();
       stopFrames();
+      stopMaps();
+      stopTextures();
     };
   } catch (error) {
     if (mine === run) fail(error);
@@ -161,6 +173,7 @@ export function stopTraced(): void {
   traceShowing.value = false;
   if (tracedView.value !== null) viewports.value?.setTraced(null);
   tracedView.value = null;
+  shadeEnds();
 }
 
 /** The view was resized or moved. Stops when it is no longer shown as a perspective view. */
@@ -197,7 +210,7 @@ export function registerActiveShadeActions(): void {
     if (mode.value === "activeShade") stopRender();
     else void startRender("activeShade");
   });
-  actions.register("render.compare", () => void window.open("/compare.html", "_blank", "noopener"));
+  actions.register("render.compare", () => void openBeside("/compare.html"));
   actions.register("render.activeShadeInView", () => {
     if (tracedView.value !== null) return stopTraced();
     const v = viewports.value;

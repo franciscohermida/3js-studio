@@ -1,10 +1,10 @@
-// The air a lamp's light falls through, as one thing for whatever shows it: the haze (filmLamps.ts fogPointGlow, seen straight or mirrored
+// The air a lamp's light falls through, as one thing for whatever shows it: the haze (airShading.ts fogPointGlow, seen straight or mirrored
 // in the water) and the motes of dust (dustSprites.ts) read the same light and the same air, so they show the same place.
 //
 // - The light: how much of the main lamp's rectangle each point of its way sees through the openings the scene puts before it, worked out
 //   once on the GPU (`lightVolume`) as a small volume along the light. Its edges are as soft as the lamp's size makes them there: sharp
-//   just under the opening, wider with every metre. What moves (a door) is left out, and stops the light live.
-// - The beam from above: its light through an uneven opening in the rock (skylight.ts), and the haze in it, worked out together each frame as
+//   just under the opening, wider with every metre. What moves is left out, and stops the light live.
+// - The beam from above: its light through an uneven opening in the rock (rockOpening.ts), and the haze in it, worked out together each frame as
 //   one volume along the beam (`LitAir`), so a ray through it takes one read a step.
 // - The haze is mostly even, with a few faint wisps. Each is a smooth unevenness carried by the air: from every point the air's slow eddies are
 //   followed back through time to where it came from, and read there, so what began as a soft shape is drawn out and folded as smoke is. Two
@@ -14,10 +14,10 @@ import * as THREE from "three";
 import { Storage3DTexture, type WebGPURenderer } from "three/webgpu";
 import { sampler, texture3D, uniform } from "three/tsl";
 
-import { type Lamp, type LampAt, type Occluder, packLamps, RECORD_TEXELS } from "./lamps.ts";
-import { FL_SOURCE } from "./shaders/filmLamps.ts";
-import { MASK, MASK_SLICES, openingLight } from "./skylight.ts";
-import { getWebGpuDevice, gpuTextureOf } from "./waterSurface.ts";
+import { isParallel, type Lamp, type LampAt, type Occluder, packLamps, RECORD_TEXELS } from "./lamps.ts";
+import { FL_SOURCE } from "./shaders/lampShading.ts";
+import { MASK, MASK_SLICES, openingLight } from "./rockOpening.ts";
+import { getWebGpuDevice, gpuTextureOf } from "./gpu.ts";
 
 export interface LightVolumeOptions {
   lamp: Lamp;
@@ -83,7 +83,7 @@ export async function lightVolume(renderer: WebGPURenderer, o: LightVolumeOption
   const tab = device.createTexture({ label: "light volume lamps", size: [RECORD_TEXELS, table.rows], format: "rgba32float", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
   device.queue.writeTexture({ texture: tab }, table.data.buffer as ArrayBuffer, { offset: table.data.byteOffset, bytesPerRow: RECORD_TEXELS * 16, rowsPerImage: table.rows }, [RECORD_TEXELS, table.rows]);
 
-  const parallel = o.lamp.kind === "round" || o.lamp.kind === "shaft";
+  const parallel = isParallel(o.lamp);
   const eye = o.at.centre;
   const aim = parallel ? o.at.facing.clone().normalize() : o.centre.clone().sub(eye).normalize();
   const D = o.centre.clone().sub(eye).dot(aim);
@@ -300,7 +300,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 `;
 
-/** The light and the air as shaders read them (filmLamps.ts), shared by the haze, the water that mirrors it, and the dust. */
+/** The light and the air as shaders read them (airShading.ts), shared by the haze, the water that mirrors it, and the dust. */
 export class LitAir {
   readonly #volume;
   readonly #made: Storage3DTexture;
@@ -333,7 +333,10 @@ export class LitAir {
     this.#made.generateMipmaps = false;
   }
 
-  /** The beam's volume: its opening's light worked out, its place in the lamps' space set (it moves with the door, not in the shot). */
+  /**
+   * The beam's volume: its opening's light worked out, its place in the lamps' space set (it moves with their place, never in it). Made again, it takes
+   * the place of the one before.
+   */
   async makeBeam(renderer: WebGPURenderer, o: SkyBeam): Promise<void> {
     const device = getWebGpuDevice(renderer);
     const half = o.radius * AIR.margin;
@@ -348,9 +351,6 @@ export class LitAir {
     const k = half / o.source;
     const data = new Float32Array(24);
     data.set([...source.toArray(), o.source, ...side.clone().multiplyScalar(k).toArray(), 0, ...up.clone().multiplyScalar(k).toArray(), o.glow.near, ...way.toArray(), o.glow.over, a0, a1, softest, o.depth]);
-    this.glow.value.set(o.glow.halo, o.glow.wide);
-    const row = (v: THREE.Vector3, add = 0): [number, number, number, number] => [v.x, v.y, v.z, add - v.dot(source)];
-    this.beam.value.set(...row(side.clone().multiplyScalar(1 / k)), ...row(up.clone().multiplyScalar(1 / k)), ...row(way.clone().multiplyScalar(1 / (a1 - a0)), -a0 / (a1 - a0)), ...row(way));
     const module = device.createShaderModule({ label: "beam air", code: BEAM_AIR });
     const pipeline = await device.createComputePipelineAsync({ label: "beam air", layout: "auto", compute: { module, entryPoint: "main" } });
     const uniforms = device.createBuffer({ label: "beam air", size: data.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -361,10 +361,17 @@ export class LitAir {
       layout: pipeline.getBindGroupLayout(0),
       entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: holeTex.createView() }, { binding: 2, resource: device.createSampler({ magFilter: "linear", minFilter: "linear" }) }, { binding: 3, resource: made.createView() }],
     });
+    // Set only now: until it is all made, what is drawn is the one before.
+    this.glow.value.set(o.glow.halo, o.glow.wide);
+    const row = (v: THREE.Vector3, add = 0): [number, number, number, number] => [v.x, v.y, v.z, add - v.dot(source)];
+    this.beam.value.set(...row(side.clone().multiplyScalar(1 / k)), ...row(up.clone().multiplyScalar(1 / k)), ...row(way.clone().multiplyScalar(1 / (a1 - a0)), -a0 / (a1 - a0)), ...row(way));
+    this.#free();
     this.#pass = { device, pipeline, group, uniforms, data, hole: holeTex };
+    // All of it is worked out on the next update.
+    this.#at = Number.NaN;
   }
 
-  /** The arguments a filmLamps.ts function takes of it, by name. */
+  /** The arguments an airShading.ts function takes of it, by name. */
   args() {
     const vol = texture3D(this.#volume);
     const haze = texture3D(this.#made as never);
@@ -400,6 +407,9 @@ export class LitAir {
   dispose(): void {
     this.#volume.dispose();
     this.#made.dispose();
+    this.#free();
+  }
+  #free(): void {
     this.#pass?.hole.destroy();
     this.#pass?.uniforms.destroy();
   }

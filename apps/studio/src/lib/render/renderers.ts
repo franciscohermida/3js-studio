@@ -1,7 +1,7 @@
 // The renderers a person picks from, one list for every place that offers them (Render Setup's Production and
 // ActiveShade, a view's ActiveShade menu): each tracer in @3js-studio/renderers' registry, and boa-ray twice, as Max lists
-// V-Ray and V-Ray GPU: boa-ray (the GPU when the scene allows, the CPU otherwise) and boa-ray GPU (always the GPU, MaterialX
-// graphs drawn plain: render.ts `boaRayOnGpu`). A list written in each place missed boa-ray GPU in the views' menu.
+// V-Ray and V-Ray GPU: boa-ray (the GPU when the scene allows, the CPU otherwise) and boa-ray GPU (always the GPU, a MaterialX
+// graph that reads an image drawn plain: render.ts `boaRayOnGpu`). A list written in each place missed boa-ray GPU in the views' menu.
 import { canRun, FORMER_ID, TRACERS, type TracerId } from "@3js-studio/renderers";
 import { computed, type Ref } from "vue";
 import { boaRayOnGpu } from "./render.ts";
@@ -14,7 +14,7 @@ export const RENDERER_CHOICES: RendererChoice[] = TRACERS.flatMap((t): RendererC
   t.id === "boa-ray"
     ? [
         { value: "boa-ray", tracer: t.id, gpu: false, label: "boa-ray", note: "The GPU when the scene allows, the CPU (its workers) otherwise; aims to match V-Ray", disabled: !canRun(t) },
-        { value: "boa-ray-gpu", tracer: t.id, gpu: true, label: "boa-ray GPU", note: "Always the GPU: MaterialX graphs drawn plain, the warnings say which", disabled: !hasWebGPU },
+        { value: "boa-ray-gpu", tracer: t.id, gpu: true, label: "boa-ray GPU", note: "Always the GPU: a MaterialX graph that reads an image is drawn plain, the warnings say which", disabled: !hasWebGPU },
       ]
     : [{ value: t.id, tracer: t.id, gpu: false, label: t.label, note: t.note, disabled: !canRun(t) }],
 );

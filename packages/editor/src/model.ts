@@ -4,7 +4,7 @@
 //
 // Listeners hear every change, whatever made it (an edit, undo, redo), with the paths that changed,
 // so a renderer updates only what moved.
-import { apply, type Change, emptyDocument, migrateDocument, type Path, type SceneDocument, type Value, write } from "@3js-studio/scene";
+import { apply, type Change, emptyDocument, migrateDocument, type Path, placedFilesOf, type SceneDocument, type Value, write, writeHeld } from "@3js-studio/scene";
 
 import { History } from "./history.ts";
 
@@ -40,6 +40,8 @@ export class SceneModel {
       this.#ending = false;
     }
   }
+  /** The step the writes being told belong to, where `settle` adds to one already done. */
+  settlingInto: number | null = null;
   #listeners = new Set<(changes: readonly Change[], cause: ChangeCause) => void>();
 
   constructor(doc: SceneDocument = emptyDocument()) {
@@ -48,12 +50,15 @@ export class SceneModel {
 
   /**
    * Sets a path (undefined removes it). Outside a `begin`/`commit` it is an undo step of its own,
-   * joined with the previous one when both carry the same `merge` key and come quickly.
+   * joined with the previous one when both carry the same `merge` key and come quickly. A jointed node turns only as its
+   * joint lets it, and brings what its published input drives (scene's joints.ts).
    */
   set(path: Path, value: Value | object | undefined, options: { label?: string; merge?: string } = {}): void {
     if (!this.#open) this.#endSession();
-    const change = write(this.doc, path, value);
-    const changes = [change, ...this.companions.flatMap((follow) => follow(change)).map((c) => write(this.doc, c.path, c.value))];
+    const made = writeHeld(this.doc, path, value);
+    // A handle pulled where it can't go: nothing turned.
+    if (!made.length) return;
+    const changes = [...made, ...made.flatMap((m) => this.companions.flatMap((follow) => follow(m))).map((c) => write(this.doc, c.path, c.value))];
     if (this.#open) {
       for (const c of changes) {
         // A drag writes the same path every frame: the step keeps the first `before` and the latest `after`.
@@ -80,6 +85,24 @@ export class SceneModel {
       }
     }
     if (changes.length) this.#emit(changes, "animate");
+  }
+
+  /**
+   * Writes that came of an edit a moment after it, worked out off the page's thread: told and sent as an edit is, and undone
+   * with the step they came of (`seq`, from the history's `last`); null for one that is nobody's step. `before` is what an undo
+   * puts back, where what stood there meanwhile was only drawn. False, with nothing written, when that step has been undone.
+   */
+  settle(seq: number | null, writes: readonly { path: Path; value: Value | object | undefined; before: Value | object | undefined }[]): boolean {
+    const changes: Change[] = writes.map((w) => ({ path: w.path, before: structuredClone(w.before) as Value, after: structuredClone(w.value) as Value }));
+    if (seq !== null && !this.history.also(seq, { undo: () => this.#emit(this.#applyAll([...changes].reverse(), "back"), "undo"), redo: () => this.#emit(this.#applyAll(changes, "forward"), "redo") })) return false;
+    const done = this.#applyAll(changes, "forward");
+    this.settlingInto = seq;
+    try {
+      if (done.length) this.#emit(done, "edit");
+    } finally {
+      this.settlingInto = null;
+    }
+    return true;
   }
 
   /**
@@ -202,6 +225,9 @@ export class SceneModel {
   #applyAll(changes: Change[], direction: "forward" | "back"): Change[] {
     const done: Change[] = [];
     for (const change of changes) {
+      // The folder placed scenes come from is everyone's who placed one since: it goes back only once none is left. A step
+      // writes it before what it places, so its own have gone by then.
+      if (change.path === "scene/placesFrom" && placedFilesOf(this.doc).length) continue;
       try {
         apply(this.doc, change, direction);
         done.push(change);

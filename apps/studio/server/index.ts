@@ -1,13 +1,17 @@
 // 3js Studio's Worker: the scene rooms at /agents/scene-room/<id> (the Agents SDK routes them),
 // a small API at /api, and the built app for everything else.
-import { routeAgentRequest } from "agents";
+import { getAgentByName, routeAgentRequest } from "agents";
 import { Hono } from "hono";
 
+import { LINK_HEADER } from "../src/lib/sync/protocol.ts";
 import { MAX_FILE, ROOM_ID, roomKey, SAFE_TYPE } from "./files.ts";
 import { sameSite } from "./origin.ts";
 import { publicFiles } from "./publicFiles.ts";
-import { addressKey, NO_SCENE, settleUpload, spendUpload, UPLOADING } from "./uploadBudget.ts";
+import type { Brought } from "./door.ts";
+import { addressKey, NO_SCENE, roomKnown, settleUpload, spendUpload, UPLOADING } from "./uploadBudget.ts";
 
+// Reached through a service binding only: no route below leads to it.
+export { Rooms } from "./Rooms.ts";
 export { SceneRoom } from "./SceneRoom.ts";
 export { UploadBudget } from "./uploadBudget.ts";
 
@@ -24,16 +28,39 @@ api.get("/health", (c) => c.json({ ok: true }));
  */
 const HASH = /^[0-9a-f]{64}$/;
 
-/**
- * The files of rooms shared before files were kept per room (2026-12-14), 26 of them, are at the bucket's root under
- * their hash alone: still read, by any room that names them, until they are deleted by hand. Nothing new goes there.
- */
-const read = async (env: Env, room: string | undefined, hash: string) => (room ? await env.FILES.get(roomKey(room, hash)) : null) ?? (await env.FILES.get(hash));
-const has = async (env: Env, room: string | undefined, hash: string) => !!((room ? await env.FILES.head(roomKey(room, hash)) : null) ?? (await env.FILES.head(hash)));
+/** What a request brings to be let in by: the word its link has, and a key as a bearer. Never read from an address, but for an agent's (SceneRoom.ts). */
+const broughtBy = (request: Request): Brought => ({ link: request.headers.get(LINK_HEADER) ?? undefined, key: /^Bearer (.+)$/i.exec(request.headers.get("authorization") ?? "")?.[1] });
+const roomOf = (env: Env, room: string) => getAgentByName(env.SceneRoom, room);
 
-async function get(env: Env, room: string | undefined, hash: string) {
-  const file = await read(env, room, hash);
-  if (!file) return new Response(null, { status: 404 });
+/** Rooms this isolate knows hold a scene or once did: asking a room itself would make one of any address asked about. */
+const known = new Set<string>();
+async function isKnown(env: Env, room: string): Promise<boolean> {
+  if (known.has(room)) return true;
+  if (!(await roomKnown(env, room))) return false;
+  if (known.size > 10_000) known.clear();
+  known.add(room);
+  return true;
+}
+const maySee = async (env: Env, room: string, brought: Brought): Promise<boolean> => (await roomOf(env, room)).maySee(brought);
+/** What a room that lets nobody in says of a file: that there is none, as of one it never had. */
+const NOT_HERE = 404;
+
+/**
+ * The files of rooms shared before files were kept per room (2026-12-14) are at the bucket's root under
+ * their hash alone: still read, by any room that names them, until they are deleted by hand. Nothing new goes there. They belong
+ * to no room, so a room's setting doesn't cover them. A file in a room's own place is read by who may look at the room.
+ */
+async function find<T>(from: (key: string) => Promise<T | null>, env: Env, room: string | undefined, hash: string, brought: Brought): Promise<T | null> {
+  const own = room ? await from(roomKey(room, hash)) : null;
+  // A room with a file is one that was made: it can be asked.
+  if (own) return (await maySee(env, room!, brought)) ? own : null;
+  return from(hash);
+}
+const has = async (env: Env, room: string | undefined, hash: string, brought: Brought) => !!(await find((key) => env.FILES.head(key), env, room, hash, brought));
+
+async function get(env: Env, room: string | undefined, hash: string, brought: Brought) {
+  const file = await find((key) => env.FILES.get(key), env, room, hash, brought);
+  if (!file) return new Response(null, { status: NOT_HERE });
   return new Response(file.body, {
     headers: {
       "content-type": file.httpMetadata?.contentType ?? "application/octet-stream",
@@ -41,8 +68,8 @@ async function get(env: Env, room: string | undefined, hash: string) {
       "x-content-type-options": "nosniff",
       "content-disposition": "attachment",
       "content-security-policy": "default-src 'none'; sandbox",
-      // Its name is its content: it can't change.
-      "cache-control": "public, max-age=31536000, immutable",
+      // Its name is its content: it can't change. Kept by the browser that was let in to it, and by nothing in between.
+      "cache-control": "private, max-age=31536000, immutable",
     },
   });
 }
@@ -57,6 +84,10 @@ async function put(env: Env, request: Request, room: string, hash: string) {
   if (!Number.isInteger(length) || length <= 0) return text("A file's length is needed.", 411);
   if (length > MAX_FILE) return text("Too big.", 413);
   const key = roomKey(room, hash);
+  // Only who may edit the scene adds to it. Asked of its setting alone: a room whose scene is gone goes on to the budget's
+  // "no scene" below, which a page sharing its scene there again takes as "not there yet" and asks once more.
+  if (!(await isKnown(env, room))) return text(NO_SCENE, 404);
+  if (!(await (await roomOf(env, room)).mayAdd(broughtBy(request)))) return text("Only who may edit this shared scene can add files to it.", 403);
   if (await env.FILES.head(key)) return new Response(null, { status: 200 });
   // Files go only into a room that holds a scene, and so will delete them when it expires (the budget knows which).
   const spent = await spendUpload(env, key, length, { address: addressKey(ip), room });
@@ -74,24 +105,68 @@ async function put(env: Env, request: Request, room: string, hash: string) {
     await settleUpload(env, key, false);
     return text("The bytes don't match the hash.", 400);
   }
-  await settleUpload(env, key, true);
+  // `false` and nothing else: while a new build goes out, the budget may still run the one before, which answers nothing.
+  if ((await settleUpload(env, key, true)) === false) {
+    await env.FILES.delete(key);
+    return text(NO_SCENE, 404);
+  }
   return new Response(null, { status: 201 });
 }
 
 api.on("HEAD", "/rooms/:room/files/:hash", async (c) => {
   const { room, hash } = c.req.param();
   if (!ROOM_ID.test(room) || !HASH.test(hash)) return c.body(null, 400);
-  return c.body(null, (await has(c.env, room, hash)) ? 200 : 404);
+  return c.body(null, (await has(c.env, room, hash, broughtBy(c.req.raw))) ? 200 : NOT_HERE);
 });
 api.get("/rooms/:room/files/:hash", (c) => {
   const { room, hash } = c.req.param();
-  return ROOM_ID.test(room) && HASH.test(hash) ? get(c.env, room, hash) : c.body(null, 400);
+  return ROOM_ID.test(room) && HASH.test(hash) ? get(c.env, room, hash, broughtBy(c.req.raw)) : c.body(null, 400);
 });
 api.put("/rooms/:room/files/:hash", (c) => {
   const { room, hash } = c.req.param();
   if (!ROOM_ID.test(room)) return c.text("That isn't a room's id.", 400);
   if (!HASH.test(hash)) return c.text("That isn't a file's hash.", 400);
   return put(c.env, c.req.raw, room, hash);
+});
+
+/**
+ * What a page asks before it opens a shared scene, and one that shows it while it does (RoomLook): what this person may do, and which version there
+ * is to see. A few bytes from the room's memory, so any number of people looking leave it its time for who is editing.
+ */
+api.get("/rooms/:room", async (c) => {
+  const { room } = c.req.param();
+  if (!ROOM_ID.test(room)) return c.body(null, 400);
+  const { success } = await c.env.ROOM_LOOKS.limit({ key: c.req.header("cf-connecting-ip") ?? "local" });
+  if (!success) return c.body(null, 429);
+  c.header("cache-control", "no-store");
+  if (!(await isKnown(c.env, room))) return c.json({ state: "none", access: "edit" });
+  return c.json(await (await roomOf(c.env, room)).look(broughtBy(c.req.raw)));
+});
+
+/**
+ * The scene as a file, for who may look and no more. The room says each time whether they may, and which version they are
+ * shown; the scene itself, which may be megabytes, comes from it once for each version and place in the world, and from the Worker's own cache for
+ * everyone after. The version is never the asker's to name: one from before something was taken out of the scene would still be had.
+ */
+api.get("/rooms/:room/scene", async (c) => {
+  const { room } = c.req.param();
+  if (!ROOM_ID.test(room)) return c.body(null, 400);
+  const { success } = await c.env.ROOM_LOOKS.limit({ key: c.req.header("cf-connecting-ip") ?? "local" });
+  if (!success) return c.body(null, 429);
+  if (!(await isKnown(c.env, room))) return c.body(null, NOT_HERE);
+  const stub = await roomOf(c.env, room);
+  const seq = await stub.shownTo(broughtBy(c.req.raw));
+  if (seq === null) return c.body(null, NOT_HERE);
+  const headers = { "content-type": "application/json", "cache-control": "no-store" };
+  const cache = await caches.open("scenes-shown");
+  // `v1` goes up when shownDocument leaves out more: what it made before would be served for an hour yet.
+  const at = (n: number) => `https://scenes-shown/v1/${room}/${n}`;
+  const kept = await cache.match(at(seq));
+  if (kept) return new Response(kept.body, { headers: { ...headers, "x-scene-seq": String(seq) } });
+  const shown = await stub.sceneShown();
+  if (!shown) return c.body(null, NOT_HERE);
+  c.executionCtx.waitUntil(cache.put(at(shown.seq), new Response(shown.text, { headers: { "cache-control": "max-age=3600" } })));
+  return new Response(shown.text, { headers: { ...headers, "x-scene-seq": String(shown.seq) } });
 });
 
 /**
@@ -112,8 +187,9 @@ api.on(["HEAD", "GET", "PUT"], "/files/:hash", async (c) => {
   if (!HASH.test(hash)) return c.body(null, 400);
   if (c.req.method === "PUT") return c.text("3js Studio has been updated: reload the page to share files.", 410);
   const room = roomOfPage(c.req.header("referer"));
-  if (c.req.method === "HEAD") return c.body(null, (await has(c.env, room, hash)) ? 200 : 404);
-  return get(c.env, room, hash);
+  // Such a tab brings nothing: of a room that isn't open to anyone it gets nothing.
+  if (c.req.method === "HEAD") return c.body(null, (await has(c.env, room, hash, {})) ? 200 : NOT_HERE);
+  return get(c.env, room, hash, {});
 });
 
 export default {

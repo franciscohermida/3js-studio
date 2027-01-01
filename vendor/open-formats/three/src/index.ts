@@ -402,7 +402,8 @@ function physicalMaterial(info: MaterialInfo, resolveTexture?: MAXLoaderOptions[
     material.iridescenceIOR = Math.min(Math.max(p.thinFilmIor, 1), 2.333);
     const nanometres = p.thinFilmThickness * 1000;
     // A thickness map scales the thickness, so it runs from none up to it.
-    material.iridescenceThicknessRange = ["thin_film_thickness" in p.maps ? 0 : nanometres, nanometres];
+    material.iridescenceThicknessMinimum = "thin_film_thickness" in p.maps ? 0 : nanometres;
+    material.iridescenceThicknessMaximum = nanometres;
     material.emissive.setRGB(...p.emissionColor, SRGBColorSpace);
     material.emissiveIntensity = p.emissionLuminance / 1000;
     material.opacity = p.geometryOpacity;
@@ -447,11 +448,14 @@ function physicalMaterial(info: MaterialInfo, resolveTexture?: MAXLoaderOptions[
     const texture = new TextureLoader().load(url, loaded, undefined, unavailable);
     if (colour) texture.colorSpace = SRGBColorSpace;
     texture.wrapS = texture.wrapT = RepeatWrapping;
-    // Max tiles and turns the image about its centre (*guess* for the offset's sign and scale).
+    // As Max places it: moved by the offset, turned clockwise about the middle, then tiled about it.
+    // three adds its offset last, so Max's is turned and tiled here.
+    const [u, v] = map.offset;
+    const [c, s] = [Math.cos(map.angle), Math.sin(map.angle)];
     texture.center.set(0.5, 0.5);
     texture.repeat.set(...map.tiling);
-    texture.offset.set(-map.offset[0] * map.tiling[0], -map.offset[1] * map.tiling[1]);
-    texture.rotation = map.angle;
+    texture.offset.set(-(c * u - s * v) * map.tiling[0], -(s * u + c * v) * map.tiling[1]);
+    texture.rotation = -map.angle;
     // Channel 2 is the geometry's `uv1`, 3 `uv2`, 4 `uv3` (see geometryFor).
     if (map.channel > 1) texture.channel = map.channel - 1;
     return texture;

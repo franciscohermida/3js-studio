@@ -7,9 +7,8 @@
 // (backToMax.ts, from `maxClass` and each setting's `maxProp`). A setting marked `map` has a slot a map can be
 // wired into (Max's map buttons beside a swatch or a number); a Multi/Sub-Object's slots take materials, one for each
 // material ID. A map setting whose slot has no value of its own (Mix's mask) is `kind: "slot"`.
-import { CODE_MAP_DEFAULT } from "./codeMap.ts";
 import { inputsOf, MATERIALX_MAPS } from "./materialx.ts";
-import type { Params } from "@3js-studio/scene";
+import { CODE_MAP_DEFAULT, codeInputs, type Params, wiresKept } from "@3js-studio/scene";
 
 export interface SettingSpec {
   name: string;
@@ -27,8 +26,14 @@ export interface SettingSpec {
   maxProp?: string;
   /** The MAXScript property of the map in its slot, when it isn't `${maxProp ?? name}_map` or one the class names. */
   maxMap?: string;
-  /** Kept by Max elsewhere than a property of the map (a Noise's Source and offsets are its XYZ generator's): Back to Max leaves it out. */
+  /** Not a plain property of Max's map (a Noise's Source and offsets are its XYZ generator's, a Camera Map's camera is a node): Back to Max doesn't write it with the others. */
   notInMax?: boolean;
+  /** A text of many lines (a Code Map's function): a box rather than a line. */
+  multiline?: boolean;
+  /** A number whose range is only what it starts with: a drag keeps to it, a value typed or set may be past it (a Code Map's input nobody gave a range). */
+  loose?: boolean;
+  /** A wire kept for an input the function doesn't take now (`keptSlots`). */
+  kept?: boolean;
 }
 
 export interface MaterialSpec {
@@ -82,18 +87,23 @@ const MORE_MAPS: MaterialSpec[] = [
   {
     // Max's Camera Map Per Pixel: its Texture (a Bitmap wired in) projected from a camera onto what wears it, the frame
     // shaped as the image; outside the frame, behind the camera or turned further from it than Angle Threshold, the
-    // Outside colour. A place's concept paintings, each laid on the ground and walls from its camera.
-    // The views only (a raster): no depth against the camera yet, so a surface the camera can't see still takes it.
+    // Outside colour. For a painting or a photo of a place, laid on its ground and walls from the camera it was made for.
+    // ZBuffer Mask keeps it off what the camera can't see (projectorDepth.ts), off by default as in Max. Max reads the depth from
+    // a file rendered beforehand (its `zbuffer`); here it is drawn from the scene, so Back to Max says one is to be rendered.
+    // Max's map has no Outside colour. Its properties: MAXScript Help, "Camera_Map_Per_Pixel : textureMap".
+    // The views and their bakes only: the renderers don't draw this map.
     type: "cameraMap",
     label: "Camera Map Per Pixel",
     family: "Max",
     maxClass: "Camera_Map_Per_Pixel",
     category: "map",
     settings: [
-      { name: "camera", label: "Camera", kind: "text", default: "", group: "Camera Map Per Pixel" },
-      slot("texture", "Texture", "Camera Map Per Pixel"),
+      { name: "camera", label: "Camera", kind: "text", default: "", group: "Camera Map Per Pixel", notInMax: true },
+      slot("texture", "Texture", "Camera Map Per Pixel", { maxMap: "texture" }),
       n("angleThreshold", "Angle Threshold", 90, "Camera Map Per Pixel", { min: 0, max: 90, step: 1 }),
-      c("outside", "Outside", "#808080", "Camera Map Per Pixel", { map: true }),
+      { name: "useZBuffer", label: "ZBuffer Mask", kind: "boolean", default: 0, group: "Camera Map Per Pixel" },
+      n("zFudge", "ZFudge", 1, "Camera Map Per Pixel", { min: 0.001, max: 10, step: 0.001, maxProp: "ZFudge" }),
+      c("outside", "Outside", "#808080", "Camera Map Per Pixel", { map: true, notInMax: true }),
     ],
   },
   {
@@ -305,19 +315,16 @@ const MORE_MAPS: MaterialSpec[] = [
       n("vTiling", "V Tiling", 1, "Coordinates", { maxProp: "coords.V_Tiling", step: 0.1 }),
       n("uOffset", "U Offset", 0, "Coordinates", { maxProp: "coords.U_Offset", step: 0.01 }),
       n("vOffset", "V Offset", 0, "Coordinates", { maxProp: "coords.V_Offset", step: 0.01 }),
+      n("angle", "W Angle", 0, "Coordinates", { maxProp: "coords.W_Angle" }),
     ],
   },
   {
-    // The Code Map (codeMap.ts): one WGSL function; its own inputs are named as the function's parameters are.
+    // The Code Map (codeMap.ts): one WGSL function. Its other settings are its function's own inputs (`settingsFor`).
     type: "code",
     label: "Code Map",
     category: "map",
     settings: [
-      { name: "code", label: "Code (WGSL)", kind: "text", default: CODE_MAP_DEFAULT, group: "Code" },
-      c("a", "A", "#1a1a1a", "Inputs", { map: true }),
-      c("b", "B", "#e0e0e0", "Inputs", { map: true }),
-      n("x", "X", 4, "Inputs", { map: true, step: 0.1 }),
-      n("y", "Y", 1, "Inputs", { map: true, step: 0.1 }),
+      { name: "code", label: "Code (WGSL)", kind: "text", multiline: true, default: CODE_MAP_DEFAULT, group: "Code" },
     ],
   },
 ];
@@ -573,6 +580,10 @@ const FIRST: MaterialSpec[] = [
       // Max's Tile checkboxes: off, the image shows once and black beyond it (a screen's picture on glass larger than it).
       { name: "uTile", label: "U Tile", kind: "boolean", default: 1, group: "Coordinates" },
       { name: "vTile", label: "V Tile", kind: "boolean", default: 1, group: "Coordinates" },
+      // Ours, not Max's: the picture in overlapping patches, each moved at random, so it doesn't repeat as a grid (breakUp.ts), and how
+      // far each may turn, in degrees (0 keeps a direction: planks, brushed metal).
+      { name: "breakUpTiling", label: "Break Up Tiling", kind: "boolean", default: 0, group: "Coordinates", notInMax: true },
+      { name: "patchTurn", label: "Patch Turn", kind: "number", default: 0, min: 0, max: 180, step: 5, group: "Coordinates", notInMax: true },
       // Max's Bitmap Coordinates' Map Channel: which UVs it reads (a baked texture its bake's, on 2).
       { name: "mapChannel", label: "Map Channel", kind: "number", default: 1, step: 1, group: "Coordinates" },
     ],
@@ -719,12 +730,30 @@ export const materialSpecs: MaterialSpec[] = [
 
 export const specOf = (type: string) => materialSpecs.find((s) => s.type === type);
 
+/** A record's settings: its type's, and for a Code Map the inputs its function names. */
+export function settingsFor(record: { type: string; params: Params }): SettingSpec[] {
+  const settings = specOf(record.type)?.settings ?? [];
+  if (record.type !== "code") return settings;
+  return [
+    ...settings,
+    ...codeInputs(record.params).map(({ name, kind, label, default: start, min, max, loose }): SettingSpec => ({
+      name, label, kind, default: start, group: "Inputs", map: true,
+      // As fast along its range as a material's 0 to 1.
+      ...(kind === "number" && { step: min === undefined || max === undefined || max <= min ? 0.1 : Number(((max - min) / 20).toPrecision(2)) }),
+      ...(min !== undefined && { min }), ...(max !== undefined && { max }), ...(loose && { loose }),
+    })),
+  ];
+}
+
+/** The wires a Code Map keeps for names its function doesn't take now, as slots to see them by and take them out of. */
+export const keptSlots = (record: { type: string; params: Params; maps: Record<string, string> }): SettingSpec[] =>
+  record.type === "code" ? wiresKept(record).map((name) => slot(name, name, "Inputs", { kept: true })) : [];
+
 /** The slots a record's node shows: the settings a map can feed, or a Multi/Sub-Object's material IDs. */
 export function slotsOf(record: { type: string; params: Params }): SettingSpec[] {
-  const spec = specOf(record.type);
   if (record.type !== "multi") {
     const own = inputsOf(record);
-    return spec?.settings.filter((s) => s.map && (!own || own.has(s.name)) && inUse(record, s.name)) ?? [];
+    return settingsFor(record).filter((s) => s.map && (!own || own.has(s.name)) && inUse(record, s.name));
   }
   const count = Math.max(1, Math.round(Number(record.params.count ?? 4)));
   return Array.from({ length: count }, (_, k): SettingSpec => ({ name: `slot${k + 1}`, label: `ID ${k + 1}`, kind: "number", default: 0, group: "" }));

@@ -166,6 +166,11 @@ export class MaxTransformControls extends EventDispatcher<GizmoEvents> {
     angle: number;
   } | null = null;
 
+  /** How far the rotation being dragged has gone, in radians, whole turns counted; 0 between drags. */
+  get rotationAngle(): number {
+    return this.#drag?.angle ?? 0;
+  }
+
   constructor(camera: Camera) {
     super();
     this.camera = camera;
@@ -525,7 +530,8 @@ export class MaxTransformControls extends EventDispatcher<GizmoEvents> {
     }
   }
 
-  pointerDown(pointer: Pointer): void {
+  /** Takes the handle `axis` names; `anywhere` when the press isn't on it (a drag on the object, or on nothing). */
+  pointerDown(pointer: Pointer, anywhere = false): void {
     if (!this.enabled || !this.object || !this.axis || (pointer.button ?? 0) !== 0) return;
     const object = this.object;
     object.updateWorldMatrix(true, false);
@@ -554,11 +560,14 @@ export class MaxTransformControls extends EventDispatcher<GizmoEvents> {
     } else if (this.mode === "rotate" && AXES.includes(this.axis as AxisName)) {
       // The point on the circle nearest the press, and which way a positive turn goes there on screen.
       const axis = this.axis as AxisName;
+      // Pressed anywhere else, the circle's point nearest the eye (the lowest one, seen face on), so a drag one way turns
+      // it one way from wherever it starts, as Max's.
       const ring = circle(axis, 1);
+      const toEye = new Vector3(0, -0.1, 1).applyQuaternion(this.camera.getWorldQuaternion(new Quaternion())).applyQuaternion(quaternion.clone().invert());
       let k = 0;
       let best = Infinity;
       ring.forEach((v, i) => {
-        const d = this.#toScreen(v).distanceTo(px);
+        const d = anywhere ? -v.dot(toEye) : this.#toScreen(v).distanceTo(px);
         if (d < best) [best, k] = [d, i];
       });
       const theta = (k / SEGMENTS) * Math.PI * 2;

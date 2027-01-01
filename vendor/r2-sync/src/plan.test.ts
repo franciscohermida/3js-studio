@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { computePlan } from "./plan.ts";
+import { exitCode, nextState } from "./sync.ts";
 import type { LocalFile, RemoteObject, SyncPlan } from "./types.ts";
 
 /**
@@ -197,5 +198,75 @@ describe("with a per-machine sync state", () => {
     const plan = computePlan("push", new Map([L("k", H.base)]), new Map([R("k", H.base)]), { state: stale });
     expect(plan.skipCount).toBe(1);
     expect(plan.skippedKeys).toEqual(["k"]);
+  });
+});
+
+/**
+ * `r2:push` is `boa-r2-sync … --apply && <write the record from the local folder>`, so the exit code is
+ * what keeps a stale copy's fingerprint out of the committed record.
+ */
+describe("the exit code of a run that held something back", () => {
+  const code = (
+    local: Map<string, LocalFile>,
+    remote: Map<string, RemoteObject>,
+    direction: "push" | "pull" = "push",
+    failed = 0,
+  ) => exitCode({ plan: computePlan(direction, local, remote, { baseline }), applied: 0, deleted: 0, failed });
+
+  it("stops a push when the file held back is here, in its old version", () => {
+    expect(code(new Map([L("k", H.base)]), new Map([R("k", H.theirs)]))).toBe(5);
+  });
+
+  it("lets a push through when the file is only missing here", () => {
+    // Some apps keep only part of the folder on a machine, on purpose, and their record keeps the rest.
+    expect(code(new Map([L("mine", H.mine)]), new Map([R("k", H.base)]))).toBe(0);
+  });
+
+  it("lets a pull through: the file held back is this machine's own unpublished work", () => {
+    expect(code(new Map([L("k", H.mine)]), new Map([R("k", H.base)]), "pull")).toBe(0);
+  });
+
+  it("still says a failed transfer and a divergence first", () => {
+    const local = new Map([L("k", H.base), L("both", H.mine)]);
+    const remote = new Map([R("k", H.theirs), R("both", H.theirs)]);
+    const plan = computePlan("push", local, remote, { baseline: new Map([...baseline, ["both", H.base]]) });
+    expect(plan.behind).toHaveLength(1);
+    expect(exitCode({ plan, applied: 0, deleted: 0, failed: 0 })).toBe(3);
+    expect(exitCode({ plan, applied: 0, deleted: 0, failed: 1 })).toBe(1);
+  });
+});
+
+describe("a file deleted from the bucket and still here", () => {
+  const other = R("other", H.base); // the bucket isn't empty: only this one file went
+  const run = (localHash: string, opts: { baseline?: Map<string, string>; state?: Map<string, string> }) =>
+    computePlan("push", new Map([L("k", localHash)]), new Map([other]), opts);
+
+  it("is not uploaded again when this machine hasn't touched it since", () => {
+    const plan = run(H.base, { baseline, state: new Map([["k", H.base]]) });
+    expect(where(plan, "k")).toBe("behind:deleted");
+    expect(exitCode({ plan, applied: 0, deleted: 0, failed: 0 })).toBe(5);
+  });
+
+  it("is uploaded when this machine changed it since", () => {
+    expect(where(run(H.mine, { baseline, state: new Map([["k", H.base]]) }), "k")).toBe("create:-");
+  });
+
+  it("is uploaded when only the shared record knows it, which is how an emptied bucket is filled again", () => {
+    expect(where(run(H.base, { baseline, state: new Map() }), "k")).toBe("create:-");
+  });
+
+  it("is forgotten once it is gone here too, so that bringing it back uploads it", () => {
+    const before = new Map([
+      ["k", H.base],
+      ["other", H.base],
+    ]);
+    const state = nextState(before, [], [], [], new Map(), new Map([other]), "push");
+    expect([...state.keys()]).toEqual(["other"]); // only missing here: still remembered
+    expect(where(run(H.base, { state }), "k")).toBe("create:-");
+  });
+
+  it("is kept by a pull", () => {
+    const plan = computePlan("pull", new Map([L("k", H.base)]), new Map([other]), { state: new Map([["k", H.base]]) });
+    expect(where(plan, "k")).toBe("behind:deleted");
   });
 });

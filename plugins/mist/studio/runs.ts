@@ -2,7 +2,7 @@
 // through the resolver, whichever backend holds it (the local server in development, the browser's folder in the published studio).
 // One run at a time (the Footsteps demo's box takes about 3 GB of the GPU). A run that stops, or ends, leaves a checkpoint beside its frames
 // (`resume/`: the air, the two frames of it kept, the droplets), and the next Start goes on from the last frame written while what
-// that state was made of still holds; Start Over clears the range and begins again.
+// that state was made of still holds; Start Over clears every frame it made before and begins again.
 import type { Id, Params } from "@3js-studio/scene";
 import * as THREE from "three";
 import { reactive, ref } from "vue";
@@ -120,6 +120,31 @@ export async function setupNow(id: Id) {
 
 const framePath = (folder: string, f: number) => `${folder}/steam.${String(f).padStart(4, "0")}.vdb`;
 
+/** The frame a file in a simulator's folder is, by the very name framePath gives it; null for any other file. */
+function frameNamed(path: string): number | null {
+  const frame = Number(/\/steam\.0*(-?\d+)\.vdb$/.exec(path)?.[1] ?? NaN);
+  return path === framePath(path.slice(0, path.lastIndexOf("/")), frame) ? frame : null;
+}
+
+/** Removes a simulator's frames (those `which` picks), and marks its checkpoint as spent; throws where it can't. */
+async function clearFrames(folder: string, which: (frame: number) => boolean): Promise<void> {
+  const backend = backendOf();
+  // Said in the checkpoint's own file, not by removing it: the local server removes frames only. Its parts are written over as the run
+  // ends. Written first, so the folder is there, and a listing that fails is a failure.
+  await backend.write(`${folder}/resume/state.json`, "null");
+  // Again until none is left: a listing stops at 5,000 files.
+  for (let first = ""; ; ) {
+    const old = (await backend.list(folder, false)).filter((e) => {
+      const frame = e.kind === "file" ? frameNamed(e.path) : null;
+      return frame !== null && which(frame);
+    });
+    if (!old.length) return;
+    if (old[0]!.path === first) throw new Error(`${first} is still there`);
+    first = old[0]!.path;
+    for (const e of old) await backend.remove(e.path);
+  }
+}
+
 /** What a checkpoint depends on: the setup but the frames written, its frames of air up to `air` (a hash). */
 function signature(s: Setup, air: number): string {
   const n = air - s.airFrom + 2;
@@ -177,7 +202,8 @@ function encode(out: FrameOut): Promise<Uint8Array> {
 
 /**
  * Starts a run: from the checkpoint where it still holds and the frames before it are there (`over` begins again), else from the
- * air's first frame, the range's frames cleared as it starts.
+ * air's first frame, the range's frames cleared as it starts; with `over`, every frame made before: those of an earlier, longer
+ * range would play on after the new ones.
  */
 export async function startRun(id: Id, { over = false } = {}): Promise<Status | { error: string }> {
   const why = cantRun(id);
@@ -220,9 +246,12 @@ async function work(id: Id, folder: string, setup: Setup, fileOffset: [number, n
       }
     }
     if (!resumed) {
-      state.message = "Clearing the range's frames…";
-      await backend.remove(`${folder}/resume`).catch(() => undefined);
-      for (let f = setup.from; f <= setup.to; f++) await backend.remove(framePath(folder, f)).catch(() => undefined);
+      state.message = over ? "Clearing the frames made before…" : "Clearing the range's frames…";
+      try {
+        await clearFrames(folder, (f) => over || (f >= setup.from && f <= setup.to));
+      } catch (error) {
+        throw new Error(`The frames made before couldn't be cleared, so nothing was run: ${error instanceof Error ? error.message : String(error)}`);
+      }
       solver.startAir();
       solver.startDroplets();
     }

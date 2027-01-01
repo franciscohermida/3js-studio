@@ -9,7 +9,7 @@ Status: untested (2026-12-08).
 - **Loft:** shapes carried along a path;
 - **Sweep:** a built-in section carried along a shape.
 
-**Seen in runs:**
+**Seen in use:**
 - **Lathe:** turned parts are a closed Line profile in XZ with `axis: [0, 0, 1]`. Use `weldCore` when the profile
   touches the axis. Write the profile counter-clockwise in XZ: a clockwise one came out inside out in an app's cooker
   (2026-12-09) without `mesh_check` flagging it; look at it lit from inside and out to be sure. Knobs, cups, glides and domes are all this.

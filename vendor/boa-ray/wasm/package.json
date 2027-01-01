@@ -13,7 +13,7 @@
     "type-check": "tsrs --noEmit -p tsconfig.json"
   },
   "peerDependencies": {
-    "onnxruntime-web": "1.30.0"
+    "onnxruntime-web": "1.31.1"
   },
   "peerDependenciesMeta": {
     "onnxruntime-web": {
@@ -21,10 +21,10 @@
     }
   },
   "devDependencies": {
-    "@types/node": "^26.6.5",
+    "@types/node": "^26.6.12",
     "@webgpu/types": "0.1.74",
-    "onnxruntime-web": "1.30.0",
-    "tsrs": "7.1.0",
+    "onnxruntime-web": "1.31.1",
+    "tsrs": "7.1.2",
     "typescript": "7.1.2"
   },
   "dependencies": {

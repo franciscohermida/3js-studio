@@ -13,6 +13,8 @@ const read = (command: string) => execSync(command, { cwd: root }).toString().tr
 const own = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { name: string; version: string; description: string; license: string; peerDependencies: Record<string, string> };
 rmSync(join(release, "dist"), { recursive: true, force: true });
 run("vp pack");
+// The notices of the code from other projects that goes in the bundle with the scene package: their licences ask for them in every copy.
+copyFileSync(join(root, "../scene/THIRD-PARTY-NOTICES.md"), join(release, "dist/THIRD-PARTY-NOTICES.md"));
 // The Text shape's typeface goes in the bundle; its licence (MgOpen's) asks for its notice in every copy.
 copyFileSync(join(root, "src/fonts/LICENSE"), join(release, "dist/FONTS-LICENSE"));
 writeFileSync(

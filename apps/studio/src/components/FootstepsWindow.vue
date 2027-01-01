@@ -12,6 +12,9 @@ import { docVersion, model, selected } from "../lib/studio.ts";
 
 registerFootstepActions();
 const handle = useTemplateRef<HTMLElement>("handle");
+/** It takes the focus as it opens, as a ToolWindow does, so Escape closes it. */
+const root = useTemplateRef<HTMLElement>("root");
+watch(root, (el) => el?.focus());
 const { style, raise } = useFloatingWindow("footsteps-window", handle, { x: 420, y: 140, width: 320, height: 380 }, { width: 280, height: 260 }, () => footstepsWindowOpen.value);
 
 const settings = ref<Along>(alongDefaults(model.doc));
@@ -52,10 +55,13 @@ const FIELDS: { key: "stepLength" | "width" | "first" | "every" | "strength"; la
 <template>
   <div
     v-if="footstepsWindowOpen"
+    ref="root"
+    tabindex="-1"
     class="fixed flex flex-col overflow-hidden rounded-[4px] border border-rule bg-panel text-[12px] text-ink shadow-xl"
     :style="style"
     role="dialog"
     aria-label="Footsteps Along Path"
+    @keydown.esc.stop="footstepsWindowOpen = false"
     @pointerdown="raise"
     @focusin="raise"
   >

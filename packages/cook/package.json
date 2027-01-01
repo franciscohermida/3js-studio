@@ -10,7 +10,7 @@
     "./space": "./src/space.ts"
   },
   "scripts": {
-    "type-check": "tsrs --noEmit",
+    "type-check": "tsrs --noEmit && tsrs --noEmit -p tsconfig.apps.json",
     "check": "vpx ./scripts/check-cook.ts",
     "release": "vpx ./scripts/release.ts"
   },
@@ -20,7 +20,7 @@
     "@3js-studio/poly": "workspace:*"
   },
   "peerDependencies": {
-    "@open-formats/geo": ">=0.3.10",
+    "@open-formats/geo": ">=0.3.18",
     "@open-formats/three-modifiers": ">=0.6.1",
     "three": ">=0.186.0",
     "three-mesh-bvh": ">=0.9.17"

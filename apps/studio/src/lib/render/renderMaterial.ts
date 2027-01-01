@@ -32,8 +32,11 @@ export const plainMaterialOf = (mesh: THREE.Mesh): Materials => {
   return Array.isArray(own) ? own.map(plain) : plain(own);
 };
 
-/** A copy of a tree, each mesh with the material it renders with rather than the one the views draw. */
-export function cloneAsRendered<T extends THREE.Object3D>(source: T): T {
+/**
+ * A copy of a tree, each mesh with the plain material it renders with rather than the one the views draw. `drawn` is told
+ * each copy's own material, its nodes with it, for what draws those into images.
+ */
+export function cloneAsRendered<T extends THREE.Object3D>(source: T, drawn?: (copy: THREE.Mesh, material: Materials) => void): T {
   const copy = source.clone(true) as T;
   const from: THREE.Object3D[] = [];
   source.traverse((o) => from.push(o));
@@ -41,7 +44,10 @@ export function cloneAsRendered<T extends THREE.Object3D>(source: T): T {
   // clone() keeps the children's order, so the two walks meet the same objects.
   copy.traverse((o) => {
     const original = from[k++];
-    if (o instanceof THREE.Mesh && original instanceof THREE.Mesh) o.material = twinOf(renderMaterialOf(original));
+    if (!(o instanceof THREE.Mesh) || !(original instanceof THREE.Mesh)) return;
+    const own = renderMaterialOf(original);
+    drawn?.(o, own);
+    o.material = twinOf(own);
   });
   return copy;
 }

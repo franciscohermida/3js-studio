@@ -1,13 +1,13 @@
 // Still water rung by footsteps, in real time: its waves from plugins/water (its tiles of idle water and breath, the same random draws,
 // and the steps on two grids that follow the viewer, field.ts), shaded as an OpenPBR water (a base
 // under a dielectric mirror: the scene's water material, or plugins/water's) and lit by the scene's lamps (lamps.ts: its plane lights
-// and flags, in groups the page gives them, each at its own keys). A planar reflection carries the door, and the water marches the
+// and flags, in groups the page gives them, each at its own keys). A planar reflection carries what stands in it, and the water marches the
 // light in the fog along its mirror rays.
 //
-// Spaces: three's world (Y up) for drawing; Max's (Z up, metres) for the water (mx = x, my = −z); the shot's own space, the door
-// at its origin, for the lamps and the grade (the door may stand anywhere in a walk).
+// Spaces: three's world (Y up) for drawing; Max's (Z up, metres) for the water (mx = x, my = −z); and a place's own (place.ts), where the
+// lamps are, which may stand anywhere on it.
 import * as THREE from "three";
-import { MeshBasicNodeMaterial, RenderTarget, type Storage3DTexture, StorageTexture, type WebGPURenderer } from "three/webgpu";
+import { MeshBasicNodeMaterial, RenderTarget, type StorageTexture, type WebGPURenderer } from "three/webgpu";
 import {
   abs,
   atan,
@@ -46,96 +46,29 @@ import {
 import { type GridFrame, type WaterField } from "../../../plugins/water/water/field.ts";
 import type { Water } from "../../../plugins/water/water/water.ts";
 import { type LampTable, PASS_ORDER } from "./lamps.ts";
+import { LAMP_ROWS, LampTexture } from "./lampTexture.ts";
 import { PlaneLight } from "./planeLight.ts";
+import { type FogFrame, fogIsLit } from "./fog.ts";
+import { getWebGpuDevice, gpuTextureOf, storageTexture } from "./gpu.ts";
 import type { LitAir } from "./litAir.ts";
-import { filmLampsDiffuse, filmLampsMirror, fogPointGlow } from "./shaders/filmLamps.ts";
+import type { Place } from "./place.ts";
+import { fogPointGlow } from "./shaders/airShading.ts";
+import { lampsDiffuse, lampsMirror } from "./shaders/lampShading.ts";
 
-/** What a shot's grade gives each light pass: a level, a colour, a mask. */
-export interface CompValues {
-  play: number;
-  play_far: number;
-  play_fade: number;
-  play_rings: number;
-  play_body: number;
-  play_top: number;
-  out_tint: [number, number, number];
-  out_far: number;
-  out_near: number;
-  out_side: number;
-  out_even: number;
-  gold: number;
-  gold_life: number;
-  gold_shoulder: number;
-  gold_lower: number;
-  gold_columns: [number, number][];
-  edge_inner: number;
-  edge_outer: number;
-  beam_door: number;
-  beam_far: number;
-  sheen: number;
-  sheen_cap: number;
-}
-
-/** A ring the gold pass follows: where its step landed (shot space), how long ago (seconds), and its column. */
-export interface GoldRing {
-  x: number;
-  y: number;
-  age: number;
-  column: number;
-  wide: number;
-}
-
-export interface WaterShot {
-  /** Where the door stands in the water's world (Max's axes) and which way its own X points (radians from the world's X). */
-  door: { x: number; y: number; yaw: number };
-  /** The surround's level (0 to 1, a factor on linear light) and the warm pass's level (1 full). */
-  surround: number;
-  warm: number;
-  /** Levels for the passes that only an ending has (gold, sheen) and the walker's own lamp. */
-  gold: number;
-  sheen: number;
-  walker: number;
-  rings: GoldRing[];
+/** What a frame's water is given besides its waves. */
+export interface WaterFrame {
+  /** Where the lamps' space stands on the water. */
+  place: Place;
+  /** A level for a group of lamps (lamps.ts PASS_ORDER), over their own keys; 1 where it isn't given. */
+  levels?: { e?: number; c?: number; w?: number };
   /** The idle breath's level. */
   breath: number;
   /**
-   * A faint light the eye carries (a walk's own): the water round it mirrors a dim dome of this radiance straight up (linear RGB),
+   * A faint light the eye carries (a walker's own): the water round it mirrors a dim dome of this radiance straight up (linear RGB),
    * falling as the mirror ray leans, so its ripples and rings show by their slopes; full within `inner` metres of the eye, gone by
    * `outer`. No source: nothing in it is brighter than the sky straight up.
    */
   near?: { radiance: THREE.Color; inner: number; outer: number };
-}
-
-function storageTex(w: number, h: number, wrap: THREE.Wrapping): StorageTexture {
-  const t = new StorageTexture(w, h);
-  t.type = THREE.HalfFloatType;
-  t.format = THREE.RGBAFormat;
-  t.minFilter = THREE.LinearFilter;
-  t.magFilter = THREE.LinearFilter;
-  t.wrapS = wrap;
-  t.wrapT = wrap;
-  t.generateMipmaps = false;
-  return t;
-}
-
-export function getWebGpuDevice(renderer: WebGPURenderer): GPUDevice {
-  const backend = (renderer as unknown as { backend?: { device?: GPUDevice } }).backend;
-  if (!backend?.device) throw new Error("The WebGPU renderer isn't started (no GPUDevice).");
-  return backend.device;
-}
-
-/** The GPUTexture behind a three StorageTexture, made now if it isn't yet. */
-export const ensureStorageGpuTexture = (renderer: WebGPURenderer, tex: StorageTexture): GPUTexture => gpuTextureOf(renderer, tex);
-
-export function gpuTextureOf(renderer: WebGPURenderer, tex: StorageTexture | Storage3DTexture): GPUTexture {
-  const r = renderer as unknown as { initTexture?(t: THREE.Texture): void; backend: { get(o: object): { texture?: GPUTexture } } };
-  let data = r.backend.get(tex);
-  if (!data?.texture) {
-    r.initTexture?.(tex);
-    data = r.backend.get(tex);
-  }
-  if (!data?.texture) throw new Error("Couldn't make the water's texture.");
-  return data.texture;
 }
 
 /** Catmull-Rom of a filtered texture at uv in 9 bilinear reads (the weights of the 4×4 taps folded in pairs). */
@@ -165,10 +98,20 @@ function catmullRom(tex: THREE.Texture, uv: any, size: any): any {
     .add(s(u3.x, u3.y).mul(w3.x.mul(w3.y)));
 }
 
-const LAMP_ROWS = 256;
-/** The plane the door's light, the warm light and the surround are baked over, in the shot's space: 1.1 cm texels over their reach. */
-// 2.2 cm texels: the lamps' light on the water is smooth at that scale (its lobes 10 cm and more, its shadows soft).
-const PLANE = { size: [320, 594] as [number, number], extent: [-3, -8, 4, 5] as [number, number, number, number] };
+/**
+ * Where the light of the baked groups (lamps.ts PASS_ORDER) is worked out: a part of the lamps' own ground (x0, y0, x1, y1, metres) wide enough
+ * for all of it that lands, and texels over it. 2.2 cm a texel holds it: a lamp's light is smooth at that scale (its lobes 10 cm and more, its shadows soft).
+ */
+export interface BakedArea {
+  extent: [number, number, number, number];
+  size: [number, number];
+}
+
+export interface RealtimeWaterOptions {
+  /** The water's own material (a scene's), in place of its tiles' (plugins/water's default). */
+  material?: Water["p"]["material"];
+  baked?: BakedArea;
+}
 
 export class RealtimeWater {
   readonly mesh: THREE.Mesh;
@@ -180,11 +123,10 @@ export class RealtimeWater {
   readonly #renderer: WebGPURenderer;
   readonly #tiles: Water;
   readonly #field: WaterField;
-  readonly #comp: CompValues;
   #checks = false;
   readonly #tex: { ambient: StorageTexture; breath0: StorageTexture; breath1: StorageTexture; mask: StorageTexture; fine: StorageTexture; wide: StorageTexture };
   readonly #gpuTex: Record<string, GPUTexture> = {};
-  readonly #lampTex: THREE.DataTexture;
+  readonly #lamps = new LampTexture();
   readonly #plane: PlaneLight;
   readonly #planeTex: [StorageTexture, StorageTexture, StorageTexture];
   #table: LampTable | null = null;
@@ -194,30 +136,24 @@ export class RealtimeWater {
   readonly #u = {
     fineFrame: uniform(new THREE.Vector4()), // origin x, y, cos, sin
     wideFrame: uniform(new THREE.Vector4()),
-    door: uniform(new THREE.Vector4(0, 0, 1, 0)), // x, y, cos, sin of the door's yaw
+    place: uniform(new THREE.Vector4(0, 0, 1, 0)), // x, y, cos, sin of its yaw
     breath: uniform(1),
-    surround: uniform(0),
-    warm: uniform(1),
-    gold: uniform(0),
-    sheen: uniform(0),
-    walker: uniform(0),
+    levels: { e: uniform(1), c: uniform(1), w: uniform(1) },
     near: uniform(new THREE.Vector3(0, 0, 0)),
     nearReach: uniform(new THREE.Vector2(2, 6)),
     reflections: uniform(1),
-    /** What to show instead, for checks: 0 the water; 1..7 a pass's direct light alone (a, e, b, c, d, f, w), 11..17 its mirror; 21..27 what each pass gives the water after the grade (a, e, b, c, d, the planar mirror, the fog's light mirrored); 31..37 a pass's mirror times Fresnel, over 16. */
+    /** What to show instead, for checks: 0 the water; 1..7 a pass's direct light alone (a, e, b, c, d, f, w), 11..17 its mirror; 21..27 what the water gives back of a group (a, e, none, c, none), the planar mirror, the fog's light mirrored; 31..37 a pass's mirror times Fresnel, over 16. */
     debug: uniform(0),
     /** For checks: 1 holds the surface's normal straight up (a still mirror). */
     flat: uniform(0),
     /** The sky's radiance (linear RGB), mirrored by the water. */
     sky: uniform(new THREE.Vector3(0, 0, 0)),
     reflMatrix: uniform(new THREE.Matrix4()),
-    ranges: [0, 1, 2, 3, 4, 5, 6].map(() => uniform(new THREE.Vector2(0, 0))), // PASS_ORDER: a, e, b, c, d, f, w (the walker's): first row, count
+    ranges: [0, 1, 2, 3, 4, 5, 6].map(() => uniform(new THREE.Vector2(0, 0))), // PASS_ORDER: first row, count
     occ: uniform(new THREE.Vector2(0, 0)),
-    rings: [0, 1, 2].map(() => uniform(new THREE.Vector4(0, 0, 0, -1))), // x, y, age, column
-    ringWide: uniform(new THREE.Vector3(0.22, 0.16, 0.08)),
-    /** The main lamp of the baked passes (e, b), where a rippled surface turns their light toward. */
-    lampDir: [uniform(new THREE.Vector3()), uniform(new THREE.Vector3()), uniform(new THREE.Vector3())],
-    /** The light in the fog (postProcess.ts setFog): where the waves mirror it. */
+    /** The main lamp of each baked group (a, e, b), where a rippled surface turns their light toward: straight up until it is set (lightFrom). */
+    lampDir: [0, 1, 2].map(() => uniform(new THREE.Vector3(0, 0, 1e3))),
+    /** The light in the fog (fog.ts): where the waves mirror it. */
     fog: { light: uniform(new THREE.Vector3()), intensity: uniform(new THREE.Vector3()), sigma: uniform(0), g: uniform(0), steps: uniform(0), occ: uniform(new THREE.Vector2()), reach: uniform(30) },
   };
   get u() {
@@ -226,41 +162,33 @@ export class RealtimeWater {
 
   readonly #air: LitAir;
   readonly #materialParams: Water["p"]["material"] | undefined;
+  readonly #baked: BakedArea;
 
-  /** `material`: the water's own (the scene's), in place of its params' (plugins/water's default); `air`: the light and the haze it mirrors. */
-  constructor(renderer: WebGPURenderer, tiles: Water, field: WaterField, comp: CompValues, material: Water["p"]["material"] | undefined, air: LitAir) {
+  /** `air`: the light and the haze it mirrors. */
+  constructor(renderer: WebGPURenderer, tiles: Water, field: WaterField, air: LitAir, options: RealtimeWaterOptions = {}) {
     this.#air = air;
-    this.#materialParams = material;
+    this.#materialParams = options.material;
+    this.#baked = options.baked ?? { extent: [-4, -4, 4, 4], size: [364, 364] };
     this.#renderer = renderer;
     this.#tiles = tiles;
     this.#field = field;
     const [fine, wide] = field.grids;
     const bn = tiles.breath?.tiles[0]?.n ?? 768;
     this.#tex = {
-      ambient: storageTex(tiles.ambient.n, tiles.ambient.n, THREE.RepeatWrapping),
-      breath0: storageTex(bn, bn, THREE.RepeatWrapping),
-      breath1: storageTex(bn, bn, THREE.RepeatWrapping),
-      mask: storageTex(96, 96, THREE.RepeatWrapping),
-      fine: storageTex(fine.spec.cells[0], fine.spec.cells[1], THREE.ClampToEdgeWrapping),
-      wide: storageTex(wide.spec.cells[0], wide.spec.cells[1], THREE.ClampToEdgeWrapping),
+      ambient: storageTexture(tiles.ambient.n, tiles.ambient.n, THREE.RepeatWrapping),
+      breath0: storageTexture(bn, bn, THREE.RepeatWrapping),
+      breath1: storageTexture(bn, bn, THREE.RepeatWrapping),
+      mask: storageTexture(96, 96, THREE.RepeatWrapping),
+      fine: storageTexture(fine.spec.cells[0], fine.spec.cells[1], THREE.ClampToEdgeWrapping),
+      wide: storageTexture(wide.spec.cells[0], wide.spec.cells[1], THREE.ClampToEdgeWrapping),
     };
     for (const [k, t] of Object.entries(this.#tex)) this.#gpuTex[k] = gpuTextureOf(renderer, t);
 
-    // Room for every lamp and occluder a shot has (about 90 rows for a film's six passes); a texture keeps its size.
-    this.#lampTex = new THREE.DataTexture(new Float32Array(8 * 4 * LAMP_ROWS), 8, LAMP_ROWS, THREE.RGBAFormat, THREE.FloatType);
-    this.#lampTex.minFilter = THREE.NearestFilter;
-    this.#lampTex.magFilter = THREE.NearestFilter;
-    this.#lampTex.needsUpdate = true;
-
-    // The warm pass's and the surround's light on the water, baked live where the door and its flags shape them (planeLight.ts).
-    const [pw, ph] = PLANE.size;
-    this.#planeTex = [0, 1, 2].map(() => storageTex(pw, ph, THREE.ClampToEdgeWrapping)) as [StorageTexture, StorageTexture, StorageTexture];
-    this.#plane = new PlaneLight(getWebGpuDevice(renderer), { size: PLANE.size, extent: PLANE.extent, passes: ["a", "e", "b"], rows: LAMP_ROWS });
+    // The baked groups' light on the water, live where what shadows it moves (planeLight.ts).
+    const [pw, ph] = this.#baked.size;
+    this.#planeTex = [0, 1, 2].map(() => storageTexture(pw, ph, THREE.ClampToEdgeWrapping)) as [StorageTexture, StorageTexture, StorageTexture];
+    this.#plane = new PlaneLight(getWebGpuDevice(renderer), { ...this.#baked, passes: ["a", "e", "b"], rows: LAMP_ROWS });
     this.#plane.setTargets(...this.#planeTex.map((t) => gpuTextureOf(renderer, t)));
-    // Where each baked pass's light comes from, for a rippled surface's turn of it: the line under the door, the light through it, the light round it.
-    this.u.lampDir[0]!.value.set(0.0, 0.0, 0.02);
-    this.u.lampDir[1]!.value.set(0.139, 6, 1.25);
-    this.u.lampDir[2]!.value.set(-0.1, 3.7, 0.6);
 
     this.reflectionTarget = new RenderTarget(512, 512, { type: THREE.HalfFloatType, format: THREE.RGBAFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: true });
     this.reflectionCamera.layers.enableAll();
@@ -270,8 +198,7 @@ export class RealtimeWater {
     // a millimetre of height moves nothing on screen).
     const geom = new THREE.PlaneGeometry(240, 240, 1, 1);
     geom.rotateX(-Math.PI / 2);
-    this.#comp = comp;
-    this.mesh = new THREE.Mesh(geom, this.#material(comp));
+    this.mesh = new THREE.Mesh(geom, this.#material());
     this.mesh.name = "RealtimeWater";
     this.mesh.frustumCulled = false;
     this.mesh.layers.enable(RealtimeWater.NOT_IN_REFLECTION);
@@ -281,7 +208,7 @@ export class RealtimeWater {
    * The water's surface. With `checks`, each pass can be shown alone (setDebug): kept out otherwise, since every one of those views writes the
    * waves out again in its own branch (24 times over, and most of the driver's seven seconds compiling it).
    */
-  #material(comp: CompValues, checks = false): MeshBasicNodeMaterial {
+  #material(checks = false): MeshBasicNodeMaterial {
     const mat = new MeshBasicNodeMaterial();
     mat.toneMapped = false;
     const u = this.#u;
@@ -293,7 +220,7 @@ export class RealtimeWater {
     const b0 = tiles.breath!.tiles[0]!;
     const b1 = tiles.breath!.tiles[1]!;
     const maskL = tiles.breath!.mask.L;
-    const lampTex = this.#lampTex;
+    const lampTex = this.#lamps.texture;
     const p = tiles.p;
     const wind = (b.wind * Math.PI) / 180;
     const mtl = this.#materialParams ?? p.material;
@@ -311,15 +238,15 @@ export class RealtimeWater {
       // ---- The waves at (mx, my): plugins/water's own sampling, its grids moved with the viewer ---------------------------------
       const amb = texture(t.ambient, vec2(mx, my).div(ambL)).xyz;
 
-      // The door's own space: where the breath curves round it, the lamps stand, and the grade measures.
-      const rx = mx.sub(u.door.x);
-      const ry = my.sub(u.door.y);
-      const dc = u.door.z;
-      const ds = u.door.w;
+      // The lamps' own space, where the breath curves round what stands in it.
+      const rx = mx.sub(u.place.x);
+      const ry = my.sub(u.place.y);
+      const dc = u.place.z;
+      const ds = u.place.w;
       const dx = rx.mul(dc).add(ry.mul(ds));
       const dy = rx.mul(ds).negate().add(ry.mul(dc));
 
-      // Breath: curved round the door, two turned tiles, its patches.
+      // Breath: curved round what stands there, two turned tiles, its patches.
       const bx = dx.sub(b.bend_centre[0]);
       const by = dy.sub(b.bend_centre[1]);
       const r = sqrt(bx.mul(bx).add(by.mul(by))).add(1e-6);
@@ -341,8 +268,8 @@ export class RealtimeWater {
       // The curved place, back in the world, where the tiles are read.
       const cdx = along.mul(C).sub(across.mul(S)).add(b.bend_centre[0]);
       const cdy = along.mul(S).add(across.mul(C)).add(b.bend_centre[1]);
-      const cmx = cdx.mul(dc).sub(cdy.mul(ds)).add(u.door.x);
-      const cmy = cdx.mul(ds).add(cdy.mul(dc)).add(u.door.y);
+      const cmx = cdx.mul(dc).sub(cdy.mul(ds)).add(u.place.x);
+      const cmy = cdx.mul(ds).add(cdy.mul(dc)).add(u.place.y);
       const J0 = ax.mul(C).add(S * S);
       const J1 = ay.mul(C).sub(C * S);
       const J2 = ax.mul(S).sub(S * C);
@@ -357,7 +284,7 @@ export class RealtimeWater {
         return vec3(v.x, v.y.mul(tc).sub(v.z.mul(ts)), v.y.mul(ts).add(v.z.mul(tc)));
       };
       const bt = tile(t.breath0, b0.L, b0.n, b0.turn).add(tile(t.breath1, b1.L, b1.n, b1.turn));
-      // The slopes turned by the curve in the door's axes, keeping their size.
+      // The slopes turned by the curve in that space's axes, keeping their size.
       const sdx = bt.y.mul(dc).add(bt.z.mul(ds));
       const sdy = bt.y.mul(ds).negate().add(bt.z.mul(dc));
       const bu = J0.mul(sdx).add(J2.mul(sdy));
@@ -385,35 +312,36 @@ export class RealtimeWater {
       const keep = float(1).div(float(1).add(fs2.add(F.x.mul(150).mul(F.x.mul(150))).div(b.rings * b.rings)));
       const wave = amb.add(F.mul(ease)).add(breath.mul(keep));
 
-      // ---- Shading, in the door's space -------------------------------------------------------------------------------------
-      // The normal: (−dh/dx, −dh/dy, 1) in Max's axes, turned into the door's.
+      // ---- Shading, in the lamps' space -------------------------------------------------------------------------------------
+      // The normal: (−dh/dx, −dh/dy, 1) in Max's axes, turned into that space's.
       const nwx = wave.y.negate();
       const nwy = wave.z.negate();
       // (For checks, `flat` holds it straight up: a still mirror, which shows each lamp's own shape.)
       const N = normalize(mix(vec3(nwx.mul(dc).add(nwy.mul(ds)), nwx.mul(ds).negate().add(nwy.mul(dc)), 1), vec3(0, 0, 1), u.flat));
       const camMx = cameraPosition.x;
       const camMy = cameraPosition.z.negate();
-      const crx = camMx.sub(u.door.x);
-      const cry = camMy.sub(u.door.y);
+      const crx = camMx.sub(u.place.x);
+      const cry = camMy.sub(u.place.y);
       const cam = vec3(crx.mul(dc).add(cry.mul(ds)), crx.mul(ds).negate().add(cry.mul(dc)), cameraPosition.y);
       const P = vec3(dx, dy, wave.x);
       const V = normalize(cam.sub(P));
       const NoV = clamp(dot(N, V), 1e-3, 1);
       const R = reflect(V.negate(), N);
       // The pixel's footprint: how far the mirror ray turns across it, and the surface's own spread, its GGX lobe's width in the mirror
-      // direction (2α: a facet's turn turns the mirror ray twice as far). With α alone a thin lamp mirrored sharp and too bright: the
-      // hinge's 6 mm line read three times a path tracer's.
+      // direction (2α: a facet's turn turns the mirror ray twice as far). With α alone a thin lamp mirrored sharp and too bright: a
+      // 6 mm line read three times a path tracer's.
       const fp = length(fwidth(R)).add(2 * alpha);
       const fres = float(f0).add(float(1 - f0).mul(pow(float(1).sub(NoV), 5)));
       const body = albedo.div(Math.PI).mul(float(1).sub(fres));
       const occ = u.occ;
       const planeT = this.#planeTex;
+      const area = this.#baked.extent;
       const pass = (i: number) => {
         const rg = u.ranges[i]!;
         if (i <= 2) {
           // Baked on the flat plane, turned by this surface's normal toward the pass's main lamp.
           const tex = planeT[i]!;
-          const puv = vec2(dx.sub(PLANE.extent[0]).div(PLANE.extent[2] - PLANE.extent[0]), dy.sub(PLANE.extent[1]).div(PLANE.extent[3] - PLANE.extent[1]));
+          const puv = vec2(dx.sub(area[0]).div(area[2] - area[0]), dy.sub(area[1]).div(area[3] - area[1]));
           const inPlane = smoothstep(0, 0.01, puv.x).mul(smoothstep(1, 0.99, puv.x)).mul(smoothstep(0, 0.01, puv.y)).mul(smoothstep(1, 0.99, puv.y));
           const Ld = normalize(u.lampDir[i]!.sub(P));
           // The surface's turn of that light, from its normal filtered over the pixel: where the ripples change faster than the pixels
@@ -421,41 +349,39 @@ export class RealtimeWater {
           const Nf = normalize(mix(N, vec3(0, 0, 1), clamp(length(fwidth(N)).mul(2), 0, 1)));
           const turn = max(dot(Nf, Ld), 0).div(max(Ld.z, 0.05));
           const E: any = texture(tex, puv).rgb.mul(inPlane).mul(turn);
-          const M: any = filmLampsMirror({ tab: textureLoad(lampTex), P, R, fp, a: float(alpha), first: int(rg.x), count: int(rg.y), occStart: int(occ.x), occCount: int(occ.y) });
+          const M: any = lampsMirror({ tab: textureLoad(lampTex), P, R, fp, a: float(alpha), first: int(rg.x), count: int(rg.y), occStart: int(occ.x), occCount: int(occ.y) });
           const light: any = body.mul(E).add(fres.mul(M));
           return { E, M, light };
         }
         if (i === 3 || i === 4 || i === 5) {
-          // The gold (inside its rings only), the sheen and the waves' pattern: what the water mirrors of them.
+          // Only what the water mirrors of them.
           const count = int(rg.y);
-          const M: any = filmLampsMirror({ tab: textureLoad(lampTex), P, R, fp, a: float(alpha), first: int(rg.x), count, occStart: int(occ.x), occCount: int(occ.y) });
+          const M: any = lampsMirror({ tab: textureLoad(lampTex), P, R, fp, a: float(alpha), first: int(rg.x), count, occStart: int(occ.x), occCount: int(occ.y) });
           const E: any = vec3(0);
           return { E, M, light: fres.mul(M) };
         }
-        const E: any = filmLampsDiffuse({ tab: textureLoad(lampTex), P, N, first: int(rg.x), count: int(rg.y), occStart: int(occ.x), occCount: int(occ.y) });
-        const M: any = filmLampsMirror({ tab: textureLoad(lampTex), P, R, fp, a: float(alpha), first: int(rg.x), count: int(rg.y), occStart: int(occ.x), occCount: int(occ.y) });
+        const E: any = lampsDiffuse({ tab: textureLoad(lampTex), P, N, first: int(rg.x), count: int(rg.y), occStart: int(occ.x), occCount: int(occ.y) });
+        const M: any = lampsMirror({ tab: textureLoad(lampTex), P, R, fp, a: float(alpha), first: int(rg.x), count: int(rg.y), occStart: int(occ.x), occCount: int(occ.y) });
         const light: any = body.mul(E).add(fres.mul(M));
         return { E, M, light };
       };
 
-      // Each group of lamps at its own keys, with no mask or level of a grade's: the door's own light and the shot's lamps in front of it
-      // (a), the lamps behind the door (e, `warm` a level of the page's), the lamps seen only in reflections (c, at `gold`).
-      const A = pass(0).light;
-      const W = pass(1).light.mul(u.warm);
-      const Gold = pass(3).light.mul(u.gold);
+      // Each group of lamps drawn (lamps.ts PASS_ORDER) at its own keys and the page's level for it.
+      const lightA = pass(0).light;
+      const lightE = pass(1).light.mul(u.levels.e);
+      const lightC = pass(3).light.mul(u.levels.c);
+      const lightW = pass(6).light.mul(u.levels.w);
 
-      // The walker's own lamp (a walk's only).
-      const Wk = pass(6).light.mul(u.walker);
-
-      // ---- The planar reflection of the door, its glow and the frame (the lamps are mirrored above, not in it) ---------------
-      // The mirrored camera's view of the point the ray reaches near the door's plane (or 3.5 m on), turned back to three's world.
-      const towardDoor = smoothstep(0.0, 0.15, R.y.mul(sign(P.y.negate())));
-      const tDoor = clamp(abs(P.y).div(max(abs(R.y), 1e-3)), 0.15, 12);
-      const reach = mix(float(3.5), tDoor, towardDoor);
+      // ---- The planar reflection of what stands in the water (the lamps are mirrored above, not in it) ----------------------
+      // The mirrored camera's view of the point the ray reaches near the place's own X, where a thing standing there faces along its Y (or
+      // 3.5 m on), turned back to three's world.
+      const toward = smoothstep(0.0, 0.15, R.y.mul(sign(P.y.negate())));
+      const tThere = clamp(abs(P.y).div(max(abs(R.y), 1e-3)), 0.15, 12);
+      const reach = mix(float(3.5), tThere, toward);
       const hit = P.add(R.mul(reach));
-      // Back to the world: door space to Max's world to three's.
-      const hmx = hit.x.mul(dc).sub(hit.y.mul(ds)).add(u.door.x);
-      const hmy = hit.x.mul(ds).add(hit.y.mul(dc)).add(u.door.y);
+      // Back to the world: the place's space to Max's world to three's.
+      const hmx = hit.x.mul(dc).sub(hit.y.mul(ds)).add(u.place.x);
+      const hmy = hit.x.mul(ds).add(hit.y.mul(dc)).add(u.place.y);
       const hw = vec3(hmx, max(hit.z, 0.005), hmy.negate());
       const clip = u.reflMatrix.mul(vec4(hw, 1));
       const ndc = clip.xy.div(max(clip.w, 1e-4));
@@ -463,8 +389,8 @@ export class RealtimeWater {
       const inside = smoothstep(0, 0.02, ruv.x).mul(smoothstep(1, 0.98, ruv.x)).mul(smoothstep(0, 0.02, ruv.y)).mul(smoothstep(1, 0.98, ruv.y)).mul(smoothstep(0, 0.05, clip.w));
       const mirror = texture(this.reflectionTarget.texture, clamp(ruv, 0.001, 0.999)).rgb.mul(inside).mul(u.reflections).mul(fres);
 
-      // The light in the fog, mirrored: its glow along the mirror ray and the lamps' shafts in it, as far as the door and its frame let the
-      // ray see (the rings' slopes catch DoorLight's shaft as gold).
+      // The light in the fog, mirrored: its glow along the mirror ray and the lamps' shafts in it, as far as the occluders let the
+      // ray see (a ring's slopes catch a shaft as gold).
       const fg = u.fog;
       const jitter = fract(sin(dot(screenUV, vec2(12.9898, 78.233))).mul(43758.5453));
       const Fog: any = (fogPointGlow({ tab: textureLoad(lampTex), o: P, dir: R, tMax: fg.reach, L: fg.light, I: fg.intensity, sigma: fg.sigma, g: fg.g, occStart: int(fg.occ.x), occCount: int(fg.occ.y), mask: int(1).toUint(), steps: int(fg.steps), jitter, seen: int(1).toUint(), ...this.#air.args() } as any) as any).mul(fres);
@@ -472,16 +398,16 @@ export class RealtimeWater {
       // A sky (an even radiance), mirrored by the waves.
       const Sky: any = u.sky.mul(fres);
 
-      // The eye's faint light (WaterShot.near): a dome brightest straight up (falling as the square of the mirror ray's height, so
+      // The eye's faint light (WaterFrame.near): a dome brightest straight up (falling as the square of the mirror ray's height, so
       // a ripple's slope shows), mirrored near the eye and caught a little by the body.
       const nearFade = float(1).sub(smoothstep(u.nearReach.x, u.nearReach.y, length(vec2(dx, dy).sub(cam.xy))));
       const Near: any = u.near.mul(nearFade).mul(fres.mul(pow(max(R.z, 0), 2)).add(body.mul(Math.PI / 2).mul(max(N.z, 0))));
 
-      const out = A.add(W).add(Gold).add(Wk).add(mirror).add(Fog).add(Sky).add(Near);
+      const out = lightA.add(lightE).add(lightC).add(lightW).add(mirror).add(Fog).add(Sky).add(Near);
 
       if (!checks) return vec4(out, 1);
       const dbg = u.debug;
-      const comps: any[] = [A, W, vec3(0), Gold, vec3(0), mirror, Fog];
+      const comps: any[] = [lightA, lightE, vec3(0), lightC, vec3(0), mirror, Fog];
       const pick0: any = comps.reduce((acc: any, c: any, i: number) => select(dbg.equal(i + 21), c, acc), out);
       // 31..37: a pass's mirror as the water gives it back (Fresnel times what it sees), linear over 16, for reading radiance.
       const pick: any = [0, 1, 2, 3, 4, 5, 6].reduce((acc: any, i) => select(dbg.equal(i + 1), pass(i).E.mul(0.05), select(dbg.equal(i + 11), pass(i).M.mul(0.02), select(dbg.equal(i + 31), pass(i).M.mul(fres).div(16), acc))), pick0);
@@ -494,10 +420,7 @@ export class RealtimeWater {
   setLamps(table: LampTable, key = ""): void {
     this.#table = table;
     this.#tableKey = key;
-    const rows = Math.min(LAMP_ROWS, Math.max(1, table.rows));
-    if (table.rows > LAMP_ROWS) throw new Error(`A shot of ${table.rows} lamps and occluders: the table holds ${LAMP_ROWS}.`);
-    (this.#lampTex.image.data as Float32Array).set(table.data.subarray(0, rows * 8 * 4));
-    this.#lampTex.needsUpdate = true;
+    this.#lamps.set(table);
     PASS_ORDER.split("").forEach((p, i) => {
       const r = table.passes[p];
       this.#u.ranges[i]!.value.set(r?.[0] ?? 0, r?.[1] ?? 0);
@@ -510,7 +433,7 @@ export class RealtimeWater {
     if (mode && !this.#checks) {
       this.#checks = true;
       (this.mesh.material as THREE.Material).dispose();
-      this.mesh.material = this.#material(this.#comp, true);
+      this.mesh.material = this.#material(true);
     }
     this.#u.debug.value = mode;
   }
@@ -518,35 +441,33 @@ export class RealtimeWater {
   /** Steps along each mirror ray through the fog (fewer than the eye's ray: the waves spread what the water mirrors). */
   fogSteps = 4;
 
-  /** The light in the fog this frame, in the lamps' space (as postProcess.ts setFog has it, with the occluders that stop it), for the waves to mirror. */
-  setFog(f: { light: THREE.Vector3; intensity: THREE.Color; sigma: number; g: number; occ: [number, number]; lamps?: boolean; reach?: number }): void {
+  /** The light in the fog this frame, for the waves to mirror. */
+  setFog(f: FogFrame): void {
     const u = this.#u.fog;
     u.occ.value.set(f.occ[0], f.occ[1]);
     u.light.value.copy(f.light);
     u.intensity.value.set(f.intensity.r, f.intensity.g, f.intensity.b);
     u.sigma.value = f.sigma;
     u.g.value = f.g;
-    u.reach.value = f.reach ?? 30;
-    u.steps.value = Math.max(f.intensity.r, f.intensity.g, f.intensity.b) > 1e-6 || f.lamps ? this.fogSteps : 0;
+    u.reach.value = f.reach;
+    u.steps.value = fogIsLit(f) ? this.fogSteps : 0;
   }
 
-  /** The shot's state this frame. */
-  setShot(shot: WaterShot): void {
+  /** Where a baked group's light mostly comes from (the lamps' space), for a rippled surface's turn of it. */
+  lightFrom(group: "a" | "e", at: THREE.Vector3): void {
+    this.#u.lampDir[group === "a" ? 0 : 1]!.value.copy(at);
+  }
+
+  /** The frame's own state. */
+  setFrame({ place, levels, breath, near }: WaterFrame): void {
     const u = this.#u;
-    u.door.value.set(shot.door.x, shot.door.y, Math.cos(shot.door.yaw), Math.sin(shot.door.yaw));
-    u.surround.value = shot.surround;
-    u.warm.value = shot.warm;
-    u.gold.value = shot.gold;
-    u.sheen.value = shot.sheen;
-    u.walker.value = shot.walker;
-    u.near.value.set(shot.near?.radiance.r ?? 0, shot.near?.radiance.g ?? 0, shot.near?.radiance.b ?? 0);
-    u.nearReach.value.set(shot.near?.inner ?? 2, shot.near?.outer ?? 6);
-    u.breath.value = shot.breath;
-    u.rings.forEach((r, i) => {
-      const g = shot.rings[i];
-      r.value.set(g?.x ?? 0, g?.y ?? 0, g ? g.age : -1, g?.column ?? 0);
-    });
-    u.ringWide.value.set(shot.rings[0]?.wide ?? 0.22, shot.rings[1]?.wide ?? 0.16, shot.rings[2]?.wide ?? 0.08);
+    u.place.value.set(place.x, place.y, Math.cos(place.yaw), Math.sin(place.yaw));
+    u.levels.e.value = levels?.e ?? 1;
+    u.levels.c.value = levels?.c ?? 1;
+    u.levels.w.value = levels?.w ?? 1;
+    u.near.value.set(near?.radiance.r ?? 0, near?.radiance.g ?? 0, near?.radiance.b ?? 0);
+    u.nearReach.value.set(near?.inner ?? 2, near?.outer ?? 6);
+    u.breath.value = breath;
   }
 
   /**
@@ -605,7 +526,7 @@ export class RealtimeWater {
 
   /** The lamp table (lamps.ts packLamps) as the shaders read it, and its occluders' rows: for other passes that light by it. */
   get lampTexture(): THREE.DataTexture {
-    return this.#lampTex;
+    return this.#lamps.texture;
   }
   /** The lamp table the water's light was last baked from, on the GPU, and its rows: lamps, then occluders (first row, count). */
   get lampTableGpu(): { table: GPUTexture; rows: number; occ: [number, number] } | null {
@@ -616,16 +537,11 @@ export class RealtimeWater {
     return [this.#u.occ.value.x, this.#u.occ.value.y];
   }
 
-  /** The cook's textures, by name (for a GPU timer's or a check's eyes). */
-  get textures() {
-    return this.#tex;
-  }
-
   dispose(): void {
     this.mesh.geometry.dispose();
     (this.mesh.material as THREE.Material).dispose();
     this.reflectionTarget.dispose();
-    this.#lampTex.dispose();
+    this.#lamps.dispose();
     this.#plane.destroy();
     for (const t of this.#planeTex) t.dispose();
     for (const t of Object.values(this.#tex)) t.dispose();

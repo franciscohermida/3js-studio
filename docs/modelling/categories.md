@@ -9,10 +9,13 @@ Lists of the notes a kind of object usually needs. No recipes: each object is bu
   [plate-on-a-curve](notes/plate-on-a-curve.md), [mechanisms](notes/mechanisms.md) (frets),
   [small-detail](notes/small-detail.md), [materials](notes/materials.md).
 - **Machines and appliances** (espresso machines, cameras, watches): [profiles](notes/profiles.md),
-  [booleans-and-edges](notes/booleans-and-edges.md), [small-detail](notes/small-detail.md),
+  [booleans-and-edges](notes/booleans-and-edges.md), [gap-lines](notes/gap-lines.md), [small-detail](notes/small-detail.md),
   [mechanisms](notes/mechanisms.md), [glass](notes/glass.md), [plate-on-a-curve](notes/plate-on-a-curve.md),
-  [wear](notes/wear.md).
+  [wear](notes/wear.md), [cables](notes/cables.md) (its lead, and the "Lead" point it leaves from).
 - **Vehicles** (bicycles, locomotives): [bent-tubes](notes/bent-tubes.md), [mechanisms](notes/mechanisms.md)
   (chains, spokes, rods), [repeats](notes/repeats.md), [profiles](notes/profiles.md).
-- **Any object:** [building-scripts](notes/building-scripts.md); for a model an app loads,
+- **Plants:** [trees](notes/trees.md), [repeats](notes/repeats.md), [code-maps](notes/code-maps.md) (bark).
+- **Land and rock** (cliffs, caves, boulders): [volumes](notes/volumes.md), [code-maps](notes/code-maps.md) (stone, moss).
+- **Any object:** [building-scripts](notes/building-scripts.md); for a surface with detail or movement of its own,
+  [code-maps](notes/code-maps.md); for a model an app loads,
   [app-cooking](notes/app-cooking.md) and [baking](notes/baking.md).

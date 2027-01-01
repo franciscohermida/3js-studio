@@ -24,11 +24,18 @@ when the set has no UVs there. See the result with `look`'s `bake` ("baked", "ba
 3. **`studio.bakeLight([set], { size, samples, light: "bounce" | "all" })`, in a later call:** a lightmap of the light
    the set receives, drawn in the views (View > Show Baked Lighting).
 4. **`studio.bakeMaterial([set], { size })`:** procedural materials baked into base colour, roughness and metalness
-   bitmaps on channel 2, with a new material made of them.
+   bitmaps on channel 2, with a new material made of them. `elements` adds `"normal"`, `"height"` and `"emission"`.
+
+**A material as a game's textures (2026-12-28):** the `bake_material` page tool, no object and no unwrap needed:
+`{ material: "Rock", tile: { metres: 4 }, size: 2048, folder: "rock" }` writes colour, roughness, metalness, normal and
+height. The normal is tangent space with green up. The height is 16 bits; its black and white in metres are in the answer
+and in the `.json` beside the files: give the game those, not a guess. For several tiles blended by height, give
+them all the same `range: [-0.2, 0.2]`. Read `repeats` and `edges`: false means the pattern doesn't come back at that size,
+which is the map's to fix ([code maps](code-maps.md)). Read `notes`: a slot with no height is left out, and why.
 
 A Bitmap map has Max's Map Channel, so a baked map reads channel 2 while the texturing stays on 1.
 
-**Seen in runs:**
+**Seen in use:**
 - **Per-vertex occlusion on big flat faces** (cooker 0.2.33 and the views, 2026-12-14): the bake splits the
   triangles where occlusion strays from the blend of their corners (`refine`, on by default; `refine: false` turns it
   off; `{ tolerance, minEdge, levels, maxTriangles }` tune it; the report says `added` and `capped`), and the cooked
@@ -42,9 +49,12 @@ A Bitmap map has Max's Map Channel, so a baked map reads channel 2 while the tex
 - **Whatever stays in the scene counts as the asset:** a preview floor plane occludes the model's underside in the
   bake. Take preview planes and lights out of an asset before it ships.
 
+**Path traced light (`lightmap-traced`), the one to finish with.** Look for seams, leaks and blotches before you
+call it done, and read `warnings`. Try a small atlas and few passes first (a recipe of your own with `size` 1024 and `noise` 0.2).
+
 **For a .glb:** a baked atlas over a whole room is coarse (about 130 m² at 2048² is 6 mm a texel); tiled bitmaps at
-real-world size ([uvs](uvs.md)) keep floors and walls sharp, and the bake suits props. Whether baked images reach the
-file is unchecked; see [materials](materials.md) for what the export carries.
+real-world size ([uvs](uvs.md)) keep floors and walls sharp, and the bake suits props. A material needs no bake for a .glb: the export draws
+what the file can't hold into images itself ([materials](materials.md)). A recipe is still the way to light, occlusion, and one atlas for many objects.
 
 **Open:** a lightmap's size and samples against its look at the viewer's camera; what an app's cooker carries of channel 2
 and the baked material ([app-cooking](app-cooking.md)).

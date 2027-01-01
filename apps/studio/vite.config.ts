@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { type IncomingMessage, request } from "node:http";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL, URL } from "node:url";
 
@@ -10,12 +12,18 @@ import { build as viteBuild, defineConfig, type Plugin } from "vite-plus";
 
 // The page's tools for an agent at /__mcp, dev only: the page-tools bridge (@boxofapps/page-mcp; docs/scripting.md).
 import { isLocalRequest, pageMcp } from "@boxofapps/page-mcp/vite";
-import { LEAN_INSTRUCTIONS } from "@3js-studio/script/agent-text";
+import { LEAN_INSTRUCTIONS, PAGE_INSTRUCTIONS } from "@3js-studio/script/agent-text";
+import { GUIDE_TOOL, type GuideFiles, guideSkill, isGuideFile, readGuide } from "@3js-studio/script/guide";
+import { answerModern, type McpCall, type RpcAnswer, speaksModern, VERSION_HEADER } from "@3js-studio/script/mcp-modern";
+import { rewriteJson } from "./src/lib/jsonText.ts";
 
-const here = fileURLToPath(new URL(".", import.meta.url));
-const repo = fileURLToPath(new URL("../..", import.meta.url));
-/** Where a folder really is: a worktree's neighbours are links (scripts/worktree.ts), and modules are served from their real path. */
+/**
+ * Where a folder really is, in the letter case it has on the disk: a worktree's neighbours may be links, Windows takes
+ * a folder typed in any case, and modules are known by their real path. A module imported by another spelling is a second module.
+ */
 const real = (path: string) => (existsSync(path) ? realpathSync.native(path) : path);
+const here = real(fileURLToPath(new URL(".", import.meta.url)));
+const repo = real(fileURLToPath(new URL("../..", import.meta.url)));
 // The engine, open-formats (README, "Setup").
 const openFormats = real(fileURLToPath(new URL("../../vendor/open-formats", import.meta.url)));
 // Its generated .max fixtures, where the checkout has them (Samples lists none otherwise).
@@ -23,7 +31,7 @@ const samples = join(openFormats, "fixtures/max");
 // boa-ray, the renderer (Render, ActiveShade): its @boxofapps/ray-wasm package.
 const boaRay = real(fileURLToPath(new URL("../../vendor/boa-ray", import.meta.url)));
 // The page tools' bridge (@boxofapps/page-mcp): its source is served from where its link points.
-const pageMcpLib = realpathSync(fileURLToPath(new URL("./node_modules/@boxofapps/page-mcp", import.meta.url)));
+const pageMcpLib = real(fileURLToPath(new URL("./node_modules/@boxofapps/page-mcp", import.meta.url)));
 
 // While developing, open-formats' generated .max fixtures can be opened from the Samples menu:
 //   /@samples        the list of names;
@@ -210,6 +218,37 @@ interface HostConfig {
 }
 const hostsFile = join(here, "hosts.local.json");
 const hosts: HostConfig[] = existsSync(hostsFile) ? ((JSON.parse(readFileSync(hostsFile, "utf8")) as { hosts?: HostConfig[] }).hosts ?? []) : [];
+/**
+ * Plugins kept in other repos (plugins/README.md): each a folder with its plugin.json and studio/index.ts. For development, as
+ * the hosts are: a build carries none. The page may read under the package each is in, whose code and files it imports.
+ */
+const outsidePlugins = (existsSync(hostsFile) ? ((JSON.parse(readFileSync(hostsFile, "utf8")) as { plugins?: string[] }).plugins ?? []) : []).map(real).flatMap((folder) => {
+  const files = [join(folder, "plugin.json"), join(folder, "studio/index.ts")] as const;
+  if (!files.every((f) => existsSync(f))) return console.warn(`hosts.local.json: no plugin in ${folder} (plugin.json and studio/index.ts).`), [];
+  const { name } = JSON.parse(readFileSync(files[0], "utf8")) as { name: string };
+  if (existsSync(join(repo, "plugins", name))) return console.warn(`hosts.local.json: the studio has a plugin ${name} of its own, so ${folder} is left out.`), [];
+  let root = resolve(folder);
+  while (!existsSync(join(root, "package.json")) && dirname(root) !== root) root = dirname(root);
+  return [{ name, manifest: files[0], code: files[1], root: dirname(root) === root ? resolve(folder) : root }];
+});
+const outsidePlugin: Plugin = {
+  name: "3js-studio:outside-plugins",
+  resolveId: (id) => (id === "virtual:studio-plugins" ? "\0virtual:studio-plugins" : undefined),
+  load(id) {
+    if (id !== "\0virtual:studio-plugins") return;
+    const list = this.environment?.mode === "build" ? [] : outsidePlugins;
+    return `export const outside = [${list.map((p) => `{ manifest: ${readFileSync(p.manifest, "utf8")}, load: () => import(/* @vite-ignore */ ${JSON.stringify(`/@fs/${p.code.replaceAll("\\", "/")}`)}) }`).join(", ")}];`;
+  },
+  // Not a hot update of the studio, as with a host's files: the page is told, and the next load has it.
+  hotUpdate({ file, modules }) {
+    if (this.environment.name !== "client" || !modules.length) return;
+    const inside = (root: string) => !relative(root, file).startsWith("..") && !isAbsolute(relative(root, file));
+    const plugin = outsidePlugins.find((p) => inside(p.root));
+    if (!plugin) return;
+    this.environment.hot.send({ type: "custom", event: "3js-studio:plugin-changed", data: { plugin: plugin.name, file: relative(plugin.root, file).replaceAll("\\", "/") } });
+    return [];
+  },
+};
 const SETPIECE = /^[\w.-]+\.json$/;
 /** An asset's file: a scene document, in a folder of its own (`crate/v2.scene.json`); no step outside the folder. */
 const ASSET = /^(?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.scene\.json$/;
@@ -222,85 +261,8 @@ function assetFiles(dir: string, under = ""): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? assetFiles(join(dir, e.name), `${under}${e.name}/`) : ASSET.test(`${under}${e.name}`) || SCRIPT.test(`${under}${e.name}`) ? [`${under}${e.name}`] : []));
 }
 
-/**
- * JSON as a host's own tools write it, so a save changes only what changed: two-space indents, and an array or object
- * that fits on a line (a point, a params block) kept on one.
- */
-function compactJson(value: unknown, indent = ""): string {
-  const inline = oneLine(value);
-  if (value === null || typeof value !== "object" || inline.length + indent.length <= 110) return inline;
-  const next = `${indent}  `;
-  if (Array.isArray(value)) return `[\n${value.map((v) => next + compactJson(v, next)).join(",\n")}\n${indent}]`;
-  return `{\n${Object.entries(value).map(([k, v]) => `${next}${JSON.stringify(k)}: ${compactJson(v, next)}`).join(",\n")}\n${indent}}`;
-}
-
-/** Where each top-level key's value lies in a JSON object's text: [start, end) by key; null if it isn't one. */
-function topLevelSpans(text: string): Map<string, [number, number]> | null {
-  const spans = new Map<string, [number, number]>();
-  let i = text.indexOf("{");
-  if (i < 0) return null;
-  let depth = 0;
-  let key: string | null = null;
-  let start = -1;
-  for (; i < text.length; i++) {
-    const c = text[i]!;
-    if (c === '"') {
-      // A string: skipped whole; at depth 1 before a colon, it is a key.
-      let j = i + 1;
-      while (j < text.length && text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
-      if (depth === 1 && key === null) key = JSON.parse(text.slice(i, j + 1)) as string;
-      i = j;
-    } else if (c === ":" && depth === 1 && key !== null && start < 0) {
-      start = i + 1;
-      while (/\s/.test(text[start]!)) start++;
-    } else if (c === "{" || c === "[") depth++;
-    else if (c === "}" || c === "]") {
-      if (depth === 1 && key !== null && start >= 0) spans.set(key, [start, text.slice(0, i).trimEnd().length]);
-      depth--;
-    } else if (c === "," && depth === 1 && key !== null && start >= 0) {
-      spans.set(key, [start, text.slice(0, i).trimEnd().length]);
-      key = null;
-      start = -1;
-    }
-  }
-  return spans;
-}
-
-/**
- * The new JSON written into the old text: a top-level key whose value is unchanged keeps its text exactly as it was
- * (a host formats its files its own way), a changed one is written anew; anything else (a key added or gone, or no
- * old file) writes the whole anew.
- */
-function rewrite(old: string | null, next: Record<string, unknown>): string {
-  if (old === null) return `${compactJson(next)}\n`;
-  let before: Record<string, unknown>;
-  try {
-    before = JSON.parse(old) as Record<string, unknown>;
-  } catch {
-    return `${compactJson(next)}\n`;
-  }
-  const spans = topLevelSpans(old);
-  const keys = Object.keys(next);
-  if (!spans || keys.length !== Object.keys(before).length || keys.some((k) => !spans.has(k))) return `${compactJson(next)}\n`;
-  let text = old;
-  // From the end, so earlier spans stay where they are.
-  for (const k of keys.sort((a, b) => spans.get(b)![0] - spans.get(a)![0])) {
-    if (JSON.stringify(before[k]) === JSON.stringify(next[k])) continue;
-    const [start, end] = spans.get(k)!;
-    text = text.slice(0, start) + compactJson(next[k], "  ") + text.slice(end);
-  }
-  return text;
-}
-
-/** A value on one line, spaced as people write it: `[1, 2]`, `{ "a": 1 }`. */
-function oneLine(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(oneLine).join(", ")}]`;
-  if (value && typeof value === "object") {
-    const entries = Object.entries(value).filter(([, v]) => v !== undefined);
-    return entries.length ? `{ ${entries.map(([k, v]) => `${JSON.stringify(k)}: ${oneLine(v)}`).join(", ")} }` : "{}";
-  }
-  return JSON.stringify(value) ?? "null";
-}
+/** What tells one state of a file from another. */
+const markOf = (bytes: Buffer): string => `"${createHash("sha1").update(bytes).digest("base64url")}"`;
 
 const hostsPlugin: Plugin = {
   name: "3js-studio:hosts",
@@ -350,7 +312,13 @@ const hostsPlugin: Plugin = {
       const path = join(dir, file);
       // When it was last written, for Recover to tell an autosave older than its asset's file (recovering one such
       // autosave once put back a model older than the saved file, 2026-12-12).
-      if ((req.method === "GET" || req.method === "HEAD") && existsSync(path)) res.setHeader("Last-Modified", statSync(path).mtime.toUTCString());
+      const markNow = () => {
+        res.setHeader("Last-Modified", statSync(path).mtime.toUTCString());
+        res.setHeader("ETag", markOf(readFileSync(path)));
+      };
+      if ((req.method === "GET" || req.method === "HEAD") && existsSync(path)) markNow();
+      // Asked for each time: with that date alone, a browser answers from its cache for a tenth of the file's age.
+      res.setHeader("Cache-Control", "no-cache");
       if (req.method === "GET" || req.method === "HEAD") return existsSync(path) ? send(200, readFileSync(path, "utf8"), "application/json") : send(404, "No such file");
       if (req.method !== "PUT") return send(405, "GET or PUT");
       // A new version never overwrites one that is there.
@@ -360,8 +328,15 @@ const hostsPlugin: Plugin = {
       req.on("data", (chunk: Buffer) => chunks.push(chunk));
       req.on("end", () => {
         try {
+          // Saved over only as the page knows it: written again since by another tab or a program, it is refused (newerFile.ts).
+          const known = req.headers["if-match"];
+          if (known && existsSync(path) && markOf(readFileSync(path)) !== known) {
+            markNow();
+            return send(412, `${file} was written again since`);
+          }
           mkdirSync(dirname(path), { recursive: true });
-          writeFileSync(path, rewrite(existsSync(path) ? readFileSync(path, "utf8") : null, JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>));
+          writeFileSync(path, rewriteJson(existsSync(path) ? readFileSync(path, "utf8") : null, JSON.parse(Buffer.concat(chunks).toString("utf8"))));
+          markNow();
           // Said in the dev server's terminal too, where a save is easy to check.
           const at = new Date().toLocaleTimeString();
           console.log(`[3js-studio] saved ${path} at ${at}`);
@@ -375,12 +350,15 @@ const hostsPlugin: Plugin = {
   },
 };
 
+/** Scene files come through as base64 (open_scene_file, merge_scene_file): a .max scene's meshes or a sky's HDR make one tens of MB. */
+const MAX_MCP_BODY = 256_000_000;
+
 // The lean set of the page's tools at /__mcp-lean (dev only), for an agent that models in a few tools and one language:
 // build with run_script, read the API with script_reference, check with measure, mesh_check and
-// look, step back with undo. About 1,500 tokens of schemas against about 9,000 for /__mcp's whole set; in
-// testing (2026-12-07) agents passed as many tasks the lean way in a median of 1 call against 4. The
-// same tab and tools as /__mcp, which this passes each request to (x-page-tab included); only what is listed changes.
-const LEAN = new Set(["pages", "use_tab", "run_script", "script_reference", "measure", "mesh_check", "look"]);
+// look, step back with undo; modelling_guide for how to model well. About 3,600 tokens of schemas against about 31,000
+// for /__mcp's whole set; in testing (2026-12-07) agents passed as many tasks the lean way in a median of 1 call against
+// 4. The same tab and tools as /__mcp, which this passes each request to (x-page-tab included); only what is listed changes.
+const LEAN = new Set(["pages", "use_tab", "modelling_guide", "run_script", "script_reference", "measure", "mesh_check", "look"]);
 const NEW_SCENE = {
   name: "new_scene",
   description: "Starts a new, empty scene (File > New), replacing the one open: call it before a building script, not inside one.",
@@ -391,66 +369,133 @@ const UNDO = {
   description: "Takes back the last step (Edit > Undo): a run_script without await is one step.",
   inputSchema: { type: "object", properties: {} },
 };
-const leanMcpPlugin: Plugin = {
-  name: "3js-studio:lean-mcp",
-  apply: "serve",
-  configureServer(server) {
-    server.middlewares.use("/__mcp-lean", (req, res) => {
-      // The bridge's own test (this machine, this server's host, no tunnel or proxy, no other site's page) and its
-      // content type: this passes calls on to /__mcp without the headers that test reads, so it is made here first (a
-      // review, 2026-12-07: another site's page could reach run_script through here).
-      if (!isLocalRequest(req)) {
-        res.statusCode = 403;
-        res.end();
-        return;
-      }
-      if (req.method !== "POST" || !String(req.headers["content-type"] ?? "").startsWith("application/json")) {
-        res.statusCode = req.method !== "POST" ? 405 : 415;
-        res.end();
-        return;
-      }
+
+/** The modelling guide's files as they are on disk now, so an edit is served at once, and with no tab open. */
+function guideFiles(): GuideFiles {
+  const folder = join(repo, "docs/modelling");
+  const paths = readdirSync(folder, { recursive: true, encoding: "utf8" }).map((path) => path.replaceAll("\\", "/"));
+  return Object.fromEntries(paths.filter(isGuideFile).map((path) => [path, readFileSync(join(folder, path), "utf8")]));
+}
+
+/**
+ * A call passed to this server's own /__mcp; null where that has no body to give (a notification). Not fetch: a render
+ * may take half an hour to answer (`waitSeconds`), and fetch gives up on an answer's headers after five minutes. The
+ * caller has checked the request it came from (isLocalRequest): this one carries none of the headers that test reads.
+ */
+function throughBridge(req: IncomingMessage, call: McpCall): Promise<RpcAnswer | null> {
+  const tab = req.headers["x-page-tab"] ?? req.headers["x-studio-tab"];
+  return new Promise((done, failed) => {
+    // The port this request came in on: the server's own, also when it fell back from 8440.
+    const passed = request({ host: "localhost", port: req.socket.localPort, path: "/__mcp", method: "POST", headers: { "content-type": "application/json", ...(typeof tab === "string" && { "x-page-tab": tab }) } }, (answer) => {
       const chunks: Buffer[] = [];
-      req.on("data", (c: Buffer) => chunks.push(c));
-      req.on("end", async () => {
-        const reply = (body: unknown) => {
-          res.setHeader("content-type", "application/json");
-          res.end(JSON.stringify(body));
-        };
-        let msg: { id?: unknown; method?: string; params?: { name?: string; arguments?: unknown } };
+      answer.on("data", (c: Buffer) => chunks.push(c));
+      answer.on("error", failed);
+      answer.on("end", () => {
         try {
-          msg = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-        } catch {
-          return reply({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Not JSON." } });
-        }
-        // One call a request: a batch would pass the set's filter by.
-        if (!msg || typeof msg !== "object" || Array.isArray(msg)) return reply({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "One request at a time here." } });
-        try {
-          // Undo is run_action's edit.undo; a tool outside the set is refused, as if it weren't there.
-          if (msg.method === "tools/call" && msg.params?.name === "undo") msg = { ...msg, params: { name: "run_action", arguments: { action: "edit.undo" } } };
-          else if (msg.method === "tools/call" && msg.params?.name === "new_scene") msg = { ...msg, params: { name: "run_action", arguments: { action: "file.new" } } };
-          else if (msg.method === "tools/call" && !LEAN.has(String(msg.params?.name)))
-            return reply({ jsonrpc: "2.0", id: msg.id ?? null, result: { isError: true, content: [{ type: "text", text: `${msg.params?.name} isn't in the lean set (${[...LEAN, "new_scene", "undo"].join(", ")}); the whole set is at /__mcp.` }] } });
-          const tab = req.headers["x-page-tab"];
-          // The port this request came in on: the server's own, also when it fell back from 8440.
-          const answer = await fetch(`http://localhost:${req.socket.localPort}/__mcp`, {
-            method: "POST",
-            headers: { "content-type": "application/json", ...(typeof tab === "string" ? { "x-page-tab": tab } : {}) },
-            body: JSON.stringify(msg),
-          });
-          if (msg.id === undefined || answer.status === 202) {
-            res.statusCode = answer.status;
-            return res.end();
-          }
-          const body = (await answer.json()) as { result?: { tools?: { name: string }[]; instructions?: string } };
-          if (msg.method === "tools/list" && body.result?.tools) body.result.tools = [...body.result.tools.filter((t) => LEAN.has(t.name)), NEW_SCENE, UNDO];
-          if (msg.method === "initialize" && body.result)
-            body.result.instructions = LEAN_INSTRUCTIONS;
-          reply(body);
+          done(chunks.length ? (JSON.parse(Buffer.concat(chunks).toString("utf8")) as RpcAnswer) : null);
         } catch (error) {
-          if (!res.headersSent) reply({ jsonrpc: "2.0", id: msg.id ?? null, error: { code: -32603, message: `The lean set couldn't reach /__mcp: ${error instanceof Error ? error.message : String(error)}` } });
+          failed(error as Error);
         }
       });
     });
+    passed.on("error", failed);
+    passed.end(JSON.stringify(call));
+  });
+}
+
+/** A call answered here where it is the guide's, and passed on where it isn't: an agent learns to model before a tab is open. */
+async function withGuide(call: McpCall, pass: (call: McpCall) => Promise<RpcAnswer | null>): Promise<RpcAnswer> {
+  if (call.method === "tools/call" && call.params?.name === GUIDE_TOOL.name) return { result: readGuide(guideFiles(), call.params.arguments?.note) };
+  const answer = (await pass(call)) ?? {};
+  const result = answer.result as { tools?: { name: string }[] } | undefined;
+  if (call.method === "tools/list" && result?.tools) result.tools = [{ ...GUIDE_TOOL, annotations: { readOnlyHint: true } } as { name: string }, ...result.tools.filter((t) => t.name !== GUIDE_TOOL.name)];
+  return answer;
+}
+
+/** A call as the lean set answers it, in MCP's revision with `initialize`. */
+async function leanAnswer(req: IncomingMessage, call: McpCall): Promise<RpcAnswer | null> {
+  // Undo is run_action's edit.undo; a tool outside the set is refused, as if it weren't there.
+  if (call.method === "tools/call" && call.params?.name === "undo") call = { ...call, params: { name: "run_action", arguments: { action: "edit.undo" } } };
+  else if (call.method === "tools/call" && call.params?.name === "new_scene") call = { ...call, params: { name: "run_action", arguments: { action: "file.new" } } };
+  else if (call.method === "tools/call" && !LEAN.has(String(call.params?.name)))
+    return { result: { isError: true, content: [{ type: "text", text: `${call.params?.name} isn't in the lean set (${[...LEAN, "new_scene", "undo"].join(", ")}); the whole set is at /__mcp.` }] } };
+  const body = await throughBridge(req, call);
+  const result = body?.result as { tools?: { name: string }[]; instructions?: string } | undefined;
+  if (call.method === "tools/list" && result?.tools) result.tools = [...result.tools.filter((t) => LEAN.has(t.name)), NEW_SCENE, UNDO];
+  if (call.method === "initialize" && result) result.instructions = LEAN_INSTRUCTIONS;
+  return body;
+}
+
+/**
+ * The page's MCP addresses as this server answers them itself: all of /__mcp-lean, and at /__mcp the requests in MCP's
+ * later revision, whose clients can load the modelling guide as a skill (packages/script/src/mcpModern.ts). Every other
+ * request to /__mcp goes on to the bridge, its body unread.
+ */
+const mcpPlugin: Plugin = {
+  name: "3js-studio:mcp",
+  apply: "serve",
+  configureServer(server) {
+    for (const lean of [true, false])
+      server.middlewares.use(lean ? "/__mcp-lean" : "/__mcp", (req, res, next) => {
+        const version = req.headers[VERSION_HEADER];
+        const modern = typeof version === "string" && speaksModern(version);
+        if (!lean && !modern) return next();
+        // The bridge's own test (this machine, this server's host, no tunnel or proxy, no other site's page) and its
+        // content type: this passes calls on to /__mcp without the headers that test reads, so it is made here first,
+        // or another site's page could reach run_script through here.
+        if (!isLocalRequest(req)) {
+          res.statusCode = 403;
+          res.end();
+          return;
+        }
+        if (req.method !== "POST" || !String(req.headers["content-type"] ?? "").startsWith("application/json")) {
+          res.statusCode = req.method !== "POST" ? 405 : 415;
+          res.end();
+          return;
+        }
+        const chunks: Buffer[] = [];
+        let size = 0;
+        req.on("data", (c: Buffer) => {
+          size += c.length;
+          if (size <= MAX_MCP_BODY) chunks.push(c);
+        });
+        req.on("end", async () => {
+          const reply = (body: unknown, status = 200) => {
+            res.statusCode = status;
+            res.setHeader("content-type", "application/json");
+            res.end(JSON.stringify(body));
+          };
+          if (size > MAX_MCP_BODY) return reply({ jsonrpc: "2.0", id: null, error: { code: -32600, message: `The request is over ${MAX_MCP_BODY / 1e6} MB.` } }, 413);
+          let call: McpCall;
+          try {
+            call = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          } catch {
+            return reply({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Not JSON." } });
+          }
+          // One call a request: a batch would pass the set's filter by.
+          if (!call || typeof call !== "object" || Array.isArray(call)) return reply({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "One request at a time here." } });
+          // A notification has no answer.
+          if (call.id === undefined) {
+            res.statusCode = 202;
+            return res.end();
+          }
+          const tools = (c: McpCall) => withGuide(c, (passed) => (lean ? leanAnswer(req, passed) : throughBridge(req, passed)));
+          try {
+            if (!modern && !speaksModern(null, call)) return reply({ jsonrpc: "2.0", id: call.id, ...(await tools(call)) });
+            const { status, body } = await answerModern(
+              call,
+              (name) => {
+                const value = req.headers[name];
+                return Array.isArray(value) ? value[0] : value;
+              },
+              { name: "studio-page", instructions: lean ? LEAN_INSTRUCTIONS : PAGE_INSTRUCTIONS, skill: () => guideSkill(guideFiles()), tools },
+            );
+            reply(body, status);
+          } catch (error) {
+            if (!res.headersSent) reply({ jsonrpc: "2.0", id: call.id ?? null, error: { code: -32603, message: `The page's tools couldn't be reached at /__mcp: ${error instanceof Error ? error.message : String(error)}` } });
+          }
+        });
+      });
   },
 };
 
@@ -497,7 +542,7 @@ const fullReloadPlugin: Plugin = {
   handleHotUpdate({ file, server }) {
     const path = file.replaceAll("\\", "/");
     if (!/\.(ts|js|mjs|json)$/.test(path)) return;
-    const ours = path.startsWith(repo.replaceAll("\\", "/")) || path.startsWith(openFormats.replaceAll("\\", "/"));
+    const ours = [repo, openFormats].some((folder) => path.startsWith(`${folder.replaceAll("\\", "/")}/`));
     if (!ours || path.includes("/node_modules/")) return;
     // Only a file a page has loaded: a new module nothing imports yet, a script or a bench's result reloaded every tab,
     // and cut off a 45-minute render in one (2026-12-12).
@@ -505,6 +550,20 @@ const fullReloadPlugin: Plugin = {
     // Each tab writes its autosave, then reloads itself (files.ts): a plain full reload lost the last three seconds.
     server.ws.send({ type: "custom", event: "3js-studio:reload" });
     return [];
+  },
+};
+
+/**
+ * An edit to the modelling guide changes no tab: its notes are in the page's modules and the Worker's, and Vite would
+ * update the app in place around them (what fullReloadPlugin prevents) in every tab that has read them. The next load has
+ * the new words, and this server's own addresses read them from disk.
+ */
+const guidePlugin: Plugin = {
+  name: "3js-studio:guide",
+  apply: "serve",
+  hotUpdate({ file }) {
+    const path = relative(join(repo, "docs/modelling"), file).replaceAll("\\", "/");
+    if (isGuideFile(path)) return [];
   },
 };
 
@@ -522,6 +581,26 @@ for (const name of existsSync(pluginsDir) ? readdirSync(pluginsDir) : []) {
 const siteFile = join(here, "site.ts");
 const site: { plugins: Plugin[]; pages: Record<string, string> } = existsSync(siteFile) ? await import(pathToFileURL(siteFile).href) : { plugins: [], pages: {} };
 
+// A service of accounts beside the studio, on the same site (docs/embedding.md): the path the page asks it under. Checked, as a wrong one
+// would only show as nobody ever being signed in (Git Bash on Windows turns a leading / into a folder of its own).
+const accountService = process.env.STUDIO_ACCOUNT_SERVICE ?? "";
+if (accountService && !/^(\/[\w-]+)+$/.test(accountService)) throw new Error(`STUDIO_ACCOUNT_SERVICE is a path of the site, such as /account, not "${accountService}".`);
+
+// The studio can also be built into a program that a person installs, which serves the page itself and does on their computer what a tab can't.
+// installed.ts beside this file builds that page. A checkout without the file has no such program, and the page speaks of none.
+const installedFile = join(here, "installed.ts");
+const hasProgram = existsSync(installedFile);
+const installed: { version: string; news: string; plugins: Plugin[] } = hasProgram ? (await import(pathToFileURL(installedFile).href)).installedStudio({ here, repo, pageMcpLib }) : { version: "", news: "", plugins: [] };
+/** `virtual:program-news`: what is new in the installed studio alone. */
+const programNewsPlugin: Plugin = {
+  name: "3js-studio:program-news",
+  resolveId: (id) => (id === "virtual:program-news" ? "\0virtual:program-news" : undefined),
+  load(id) {
+    if (id !== "\0virtual:program-news") return;
+    return `export default ${JSON.stringify(installed.news)};`;
+  },
+};
+
 // Port 8440.
 // The folder by its real name. Started from a path in another case (a terminal opened in a folder spelt in other letter case than its real name), the
 // server watched files under that spelling while the linked packages were served under the real one, so an edit to
@@ -533,19 +612,18 @@ try {
 }
 
 export default defineConfig({
-  root: realpathSync.native(here),
+  root: here,
+  define: { __ACCOUNT_SERVICE__: JSON.stringify(installed.version ? "" : accountService), __INSTALLED__: JSON.stringify(installed.version), __LOCAL_PROGRAM__: JSON.stringify(hasProgram) },
   // samplesPlugin before cloudflare(), so /@samples is served before requests reach the Worker.
-  plugins: [vue({ ...templateCompilerOptions }), tailwindcss(), samplesPlugin, sessionsPlugin, hostsPlugin, leanMcpPlugin, sandboxPlugin, fullReloadPlugin,
+  plugins: [vue({ ...templateCompilerOptions }), tailwindcss(), samplesPlugin, sessionsPlugin, hostsPlugin, outsidePlugin, mcpPlugin, sandboxPlugin, fullReloadPlugin, guidePlugin, programNewsPlugin, ...installed.plugins,
     (await import("./projectsPlugin.ts")).projectsPlugin, // Projects on this computer, and volumes' headers (projectsPlugin.ts).
     ...pluginServers,
-    ...site.plugins,
+    ...(installed.version ? [] : site.plugins),
     pageMcp({
       name: "studio-page",
-      instructions:
-        "3js Studio as the user has it open in their own browser tab: the scene they are working on, its objects, stacks, materials, keys and render settings, the selection and the time, any menu action, and pictures of the views (look, capture_views). Each change is one undo step in their tab, which they can take back. What it can build: list_object_types (primitives, shapes, lights, cameras), list_modifier_types (every modifier by what it is for, and how a 3ds Max modeller chooses: parametric objects and modifiers first, a Boolean for holes and cuts, Editable Poly when the topology itself is the design), graph_operators (procedural graphs) and list_actions (the menus and keys). Read list_modifier_types before modelling anything.",
-      // Scene files come through as base64 (open_scene_file, merge_scene_file): a .max scene's meshes or a sky's HDR make one tens of MB.
-      maxBody: 256_000_000,
-    }), cloudflare()],
+      instructions: PAGE_INSTRUCTIONS,
+      maxBody: MAX_MCP_BODY,
+    }), ...(installed.version ? [] : [cloudflare()])],
   // The linked engine packages carry their own copy of three in their node_modules; one copy for
   // the whole app, or instanceof checks and shared state break between the two.
   // One copy of each across the studio and a host's module, which imports its own (a host's vendored engine and cooker):
@@ -565,10 +643,10 @@ export default defineConfig({
   optimizeDeps: { exclude: ["@open-formats/geo", "@meimu/mutracer", "three-gpu-pathtracer", "three-mesh-bvh", "three-mesh-bvh/webgpu", "three-mesh-bvh/worker"], include: ["three", "three/webgpu", "three/tsl", "oidn-webgpu"] },
   // The compare page (src/compare) is a page of its own, loading none of the editor. Client only: at the
   // top level this would also be the Worker's entry.
-  environments: { client: { build: { rollupOptions: { input: { main: join(here, "index.html"), compare: join(here, "compare.html"), ...site.pages } } } } },
+  environments: { client: { build: { rollupOptions: { input: { main: join(here, "index.html"), ...(!installed.version && { compare: join(here, "compare.html"), ...site.pages }) } } } } },
   // STUDIO_FROZEN=1 serves the code as it stood when each module was first asked for, and watches nothing: for a long job in
   // a tab, which an edit here, in open-formats or in boa-ray would otherwise reload.
-  server: { port: 8440, ...(process.env.STUDIO_FROZEN && { watch: null }), fs: { allow: [repo, openFormats, boaRay, pageMcpLib, ...hosts.map((h) => h.root)] } },
+  server: { port: 8440, ...(process.env.STUDIO_FROZEN && { watch: null }), fs: { allow: [repo, openFormats, boaRay, pageMcpLib, ...hosts.map((h) => h.root), ...outsidePlugins.map((p) => p.root)] } },
   // boa-ray renders in module workers that import its WebAssembly.
   worker: { format: "es" },
 });

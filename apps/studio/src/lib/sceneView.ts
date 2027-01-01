@@ -11,6 +11,9 @@
 // meshes, splines and materials), handed over by `importedParts`, inside the same Max space.
 import {
   baseObjectOf,
+  CABLE,
+  laidOf,
+  cableShape,
   type DisplayFlags,
   displayFlagsOf,
   stackState,
@@ -27,7 +30,9 @@ import {
   type Params,
   type SceneDocument,
   type SceneNode,
+  readsOwnSpace,
 } from "@3js-studio/scene";
+import type { OwnNormal } from "@3js-studio/materials";
 import { LAYER } from "@3js-studio/viewport";
 import { attribute, diffuseColor, float, lights, texture, uniform, uv, vec4 } from "three/tsl";
 import { MeshBasicNodeMaterial, MeshLambertNodeMaterial, MeshPhongNodeMaterial, MeshPhysicalNodeMaterial, MeshStandardNodeMaterial } from "three/webgpu";
@@ -37,9 +42,13 @@ import { bakedIrradiance, wearBakedLight } from "./bakedLight.ts";
 import * as THREE from "three";
 
 import { densityMapsOf, disposeVisual, lightVisual } from "./lightView.ts";
+import { type PlacedLights, placedLightId } from "./placedLights.ts";
 import { type Batch, edgesBatch, surfaceBatch } from "./batches.ts";
+import { type Drawable, Merges, type Stand, standOf, Standins } from "./merges.ts";
+import { roughBoxes } from "./roughBox.ts";
+import { Waiting } from "./waiting.ts";
 import { setRenderMaterial } from "./render/renderMaterial.ts";
-import { evaluateGraph, graphInstances, graphLookupIn, graphMerges, graphThreeGeometry, inStackSpace, maxPrimitive, recordFor, textShape, operandNodesOf, operandsOf, picksOf, primitiveGeometry, selectionSpec, smoothingOf, toModifier, transformShape, withPickedShapes } from "@3js-studio/cook";
+import { cableStack, CarriedTube, takesLine, evaluateGraph, GRAPH_SMOOTHING, graphInstances, graphLookupIn, graphMerges, graphSays, graphThreeGeometry, takeNormals, inStackSpace, maxPrimitive, recordFor, textShape, operandNodesOf, operandsOf, picksOf, primitiveGeometry, selectionSpec, smoothingOf, toModifier, transformShape, withPickedShapes } from "@3js-studio/cook";
 import { toBytes } from "@3js-studio/poly";
 import { buffersOf, type CookedObject, fromCooked, type OperandNote, passedSelection, type PassedSelection, toCooked } from "./cookMessage.ts";
 
@@ -57,6 +66,8 @@ interface Evaluated {
   edges: THREE.BufferGeometry;
   /** Counts evaluations, so a Reference knows when what it is made from changed. */
   version: number;
+  /** The row of its stack its geometry was taken at; undefined at its end. */
+  upTo?: number;
   /** For a file's object: each material id's index on the loader's mesh. */
   materials: Map<number, number> | null;
   /** For an object cooked off the page: what the engine said of each modifier row, and the base's selection, as the worker's stack had them. */
@@ -64,6 +75,10 @@ interface Evaluated {
   baseSelection?: PassedSelection | null;
   /** A graph object's packed copies: a geometry and its copies' matrices each, drawn instanced in the object's space. */
   instances?: { geometry: THREE.BufferGeometry; matrices: Float32Array; count: number }[];
+  /** What a graph object's cook had to say: the nodes that failed, or why it came out empty. */
+  said?: string[];
+  /** A graph's surface with normals of its own, which is what draws while no modifier is on. */
+  shaded?: THREE.BufferGeometry;
 }
 
 /** A parametric shape's splines; none while its sizes make none (the first moment of a drag). */
@@ -76,6 +91,7 @@ function operandNotesOf(stack: ModifierStack, row: number): OperandNote[] {
 function shapeOf(type: string, params: Record<string, unknown>): SplineShape {
   try {
     if (type === "text") return textShape(params);
+    if (type === CABLE) return cableShape(params) as unknown as SplineShape;
     return shapeFrom({ type, ...params } as ShapeSettings);
   } catch {
     return { splines: [] };
@@ -115,7 +131,8 @@ interface ViewCopy {
 const viewCopies = new WeakMap<THREE.Material, Map<string, ViewCopy>>();
 /** The material a view copy stands for, so a clone of a mesh drawn through one finds it. */
 const copyOf = new WeakMap<THREE.Material, THREE.Material>();
-const withoutCopy = (m: THREE.Material) => copyOf.get(m) ?? m;
+/** The scene's own material of one a node wears as a copy (See-Through, culled, baked), or the one given. */
+export const withoutCopy = (m: THREE.Material): THREE.Material => copyOf.get(m) ?? m;
 /** What a file's loader gave each of its meshes, for when no material of the document is assigned. */
 const fileMaterials = new WeakMap<THREE.Mesh, THREE.Material | THREE.Material[]>();
 /** A node's baked light as the views draw it: its lightmap and a multiplier. */
@@ -183,14 +200,23 @@ function viewMaterial(base: THREE.Material, flags: DisplayFlags, baked: BakedLig
 }
 /**
  * Tangents for a mesh whose material reads them (a MaterialX normal map's default tangent is the geometry's): without
- * them three reads zero and the surface draws black. Made from the UVs, once per geometry.
+ * them three reads zero and the surface draws black. Made from the UVs, once per geometry. A placed scene's meshes too
+ * (generators.ts).
  */
-function giveTangents(mesh: THREE.Mesh, base: THREE.Material | THREE.Material[]) {
+export function giveTangents(mesh: Pick<THREE.Mesh, "geometry">, base: THREE.Material | THREE.Material[]) {
   const g = mesh.geometry;
   if (g.attributes.tangent || !g.attributes.uv || !g.attributes.normal || !g.attributes.position) return;
   if (!(Array.isArray(base) ? base : [base]).some((m) => m.userData.needsTangents)) return;
   if (!g.index) g.setIndex([...Array(g.attributes.position.count).keys()]);
   g.computeTangents();
+}
+/** A light as `SceneView.lights` gives it. */
+export interface LitBy {
+  id: string;
+  node: Id;
+  type: string;
+  params: Params;
+  space: THREE.Matrix4;
 }
 /** Everything baked for a node that a view's look can show (bake/light.ts `looksFor`). */
 export type BakeLooks = { light?: BakedLight; occlusion?: THREE.Texture; complete?: THREE.Texture; vertexOcclusion?: Float32Array };
@@ -291,8 +317,15 @@ function showAs(mesh: THREE.Mesh, base: THREE.Material | THREE.Material[], displ
 function syncViewCopy(base: THREE.Material, flags: DisplayFlags, copy: THREE.Material, baked: BakedLight | null = null) {
   const made = viewCopies.get(base)?.get(copyKey(flags, baked));
   if (!made) return;
+  // What it casts is its own (castShadows.ts), which the settings of one worn by nothing are without.
+  const own = copy as THREE.Material & { maskShadowNode?: unknown };
+  const { shadowSide, maskShadowNode } = own;
   if (copy.type !== base.type && asNode(base)) copySettings(base, copy);
   else copy.copy(base);
+  // An ordinary material's own normal for the views, which three's copy leaves behind.
+  if (!(base as { isNodeMaterial?: boolean }).isNodeMaterial) (copy as OwnNormal).normalNode = (base as OwnNormal).normalNode ?? null;
+  own.shadowSide = shadowSide;
+  if ("maskShadowNode" in own) own.maskShadowNode = (base as typeof own).maskShadowNode ?? maskShadowNode;
   if (baked) {
     intensityOf(baked);
     if (baked.live) (copy as unknown as { lightsNode: unknown }).lightsNode = lightsOf(baked.live);
@@ -311,6 +344,8 @@ function syncViewCopy(base: THREE.Material, flags: DisplayFlags, copy: THREE.Mat
 }
 
 export interface SceneViewOptions {
+  /** Its geometry is read and nothing it holds is drawn: no batches are made of it. */
+  onlyCooks?: boolean;
   /** Called after anything was drawn again. */
   onDrawn?: () => void;
   /** How far up the stack to show an object (Show End Result off); undefined for the whole stack. */
@@ -319,6 +354,8 @@ export interface SceneViewOptions {
   importedParts?: (node: SceneNode) => THREE.Object3D[];
   /** A host's generator's drawing (generators.ts), in the world's coordinates: hung under the node, its turn undone. */
   generatedParts?: (node: SceneNode) => THREE.Object3D | null;
+  /** What a node placing a scene lights with (placedLights.ts), hung in its object space. */
+  placedLights?: (node: Id) => PlacedLights | undefined;
   /** The geometry under a file's object's modifiers, and its material ids' places on the loader's mesh. */
   importedBase?: (source: string, index: number) => { base: Uint8Array; materials: Map<number, number> } | null;
   /** Whether the views draw a node, beside the document's hiding (the notes layer's switches); drawn when left out. */
@@ -339,6 +376,10 @@ export interface SceneViewOptions {
   graphShows?: (object: Id) => Id | undefined;
   /** What a graph object reads of the scene (generators.ts `graphContextFor`); Object Merge alone when not given. */
   graphContext?: (object: Id) => import("@3js-studio/cook").GraphContext;
+  /** Whether a graph object is cooked by a worker alone, which it is then asked for (`drawn`: it was before, and stays drawn as it was until that lands). */
+  graphElsewhere?: (object: Id, drawn: boolean) => boolean;
+  /** What a worker just made of a graph object (`graphLooks` says how it is drawn), handed over once; null: it is evaluated here. */
+  graphCooked?: (object: Id) => { geometry: THREE.BufferGeometry; instances: { geometry: THREE.BufferGeometry; matrices: Float32Array; count: number }[]; said: string[] } | null;
   /** The attribute a graph object shows as colour, or undefined. */
   graphColour?: (object: Id) => string | undefined;
   /** The attributes a graph object's material reads (Attribute maps): kept on what it draws. */
@@ -351,7 +392,7 @@ export interface SceneViewOptions {
   cookOffPage?: (objects: Id[], land: (id: Id, cooked: CookedObject) => void) => Promise<void>;
   /**
    * Readies what an object cooked off the page draws before it shows (the views' renderer compiling its materials, apart from
-   * the frame): it stays hidden until this is done. Left out, it shows at once.
+   * the frame): it stays hidden until this is done, its shape in a plain material meanwhile (waiting.ts). Left out, it shows at once.
    */
   prepareDrawn?: (drawn: THREE.Object3D) => Promise<void>;
 }
@@ -362,8 +403,33 @@ const hiddenTab = () => globalThis.document?.visibilityState === "hidden";
 /** Max's object space (Z up) as three's (Y up). */
 const TO_THREE = new THREE.Matrix4().makeRotationX(-Math.PI / 2);
 
+/**
+ * A graph's surface as the views hold any other (its polygons, their edges), shaded by the graph's own normals. The engine
+ * works normals out by angle, so they go through a stack of their own as an attribute; the object's stack doesn't carry
+ * them, as they would go on into what is made from it.
+ */
+function withOwnNormals(made: THREE.BufferGeometry): THREE.BufferGeometry {
+  const input = new THREE.BufferGeometry();
+  input.setIndex(made.index);
+  for (const [name, attribute] of Object.entries(made.attributes)) input.setAttribute(name === "normal" ? OWN_NORMAL : name, attribute);
+  for (const g of made.groups) input.addGroup(g.start, g.count, g.materialIndex);
+  const stack = ModifierStack.fromGeometry(input, { smoothing: GRAPH_SMOOTHING });
+  try {
+    const geometry = stack.geometry();
+    takeNormals(geometry, geometry.getAttribute(OWN_NORMAL));
+    geometry.deleteAttribute(OWN_NORMAL);
+    return geometry;
+  } finally {
+    stack.dispose();
+  }
+}
+const OWN_NORMAL = "graphNormal";
+
 /** A graph's attribute shown as colour: the vertex colours alone, lit. */
 const attributeColours = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, metalness: 0 });
+
+/** Whether a mesh is the wireframe of packed copies, which the wireframe views draw beside the copies themselves. */
+export const isCopyWire = (o: THREE.Object3D): boolean => o.userData.copyWire === true;
 
 /** Instanced copies' wireframe until their node's colour is set. */
 const instanceWire = new THREE.MeshBasicMaterial({ wireframe: true });
@@ -438,22 +504,41 @@ export class SceneView {
     return this.#drawn.get(id)?.space;
   }
 
-  /** What draws a node, without its children: its surface and edges, or what the file drew. */
+  /**
+   * What draws a node, without its children: its surface and edges and a graph's packed copies, or what the file drew. Of the
+   * copies, the InstancedMeshes that draw their wireframe come too (`isCopyWire`): whoever counts surfaces passes those over.
+   */
   partsOf(id: Id): THREE.Object3D[] {
     const drawn = this.#drawn.get(id);
     if (!drawn) return [];
-    // Shown as a box: the box's lines too, so selection whitens them.
-    if (!drawn.imported) return drawn.box ? [drawn.surface, drawn.edges, drawn.box.lines] : [drawn.surface, drawn.edges];
     const out: THREE.Object3D[] = [];
-    for (const part of drawn.imported)
-      part.traverse((o) => (o instanceof THREE.Mesh || o instanceof THREE.Line) && out.push(o));
+    if (drawn.imported) {
+      for (const part of drawn.imported) part.traverse((o) => (o instanceof THREE.Mesh || o instanceof THREE.Line) && out.push(o));
+    } else out.push(drawn.surface, drawn.edges, ...(drawn.instanced?.meshes ?? []), ...(drawn.instanced?.wires ?? []));
+    // Shown as a box: the box's lines too, so selection whitens them.
     if (drawn.box) out.push(drawn.box.lines);
+    return out;
+  }
+
+  /**
+   * Everything the views draw for a node, its light's or camera's icon aside: its parts, and what a generator, a placed scene or
+   * a plugin kept in another repo drew for it. The one list of it: a picture that asks for less leaves out what the views show.
+   */
+  drawnFor(id: Id): THREE.Object3D[] {
+    const out = this.partsOf(id);
+    for (const child of this.#drawn.get(id)?.space.children ?? [])
+      if (child.userData.generated || child.userData.plugin) child.traverse((o) => (o instanceof THREE.Mesh || o instanceof THREE.Line) && !o.userData.helper && out.push(o));
     return out;
   }
 
   /** What draws a light or camera, for selection to whiten: not one of its parts, or it would count in its bounds and centre. */
   iconOf(id: Id): THREE.Object3D | undefined {
     return this.#drawn.get(id)?.light?.group;
+  }
+
+  /** What a graph object's cook had to say as it was drawn (the nodes that failed, or why it came out empty); nothing for any other. */
+  graphSaid(object: Id): readonly string[] {
+    return this.#evaluated.get(object)?.said ?? [];
   }
 
   /** The stack an object was evaluated with, for errors and notes per modifier; a file's object runs its stack now, if it hasn't yet. */
@@ -504,7 +589,28 @@ export class SceneView {
   endsInShape(object: Id): boolean {
     const evaluated = this.#evaluated.get(object);
     if (evaluated && !evaluated.stack) return evaluated.geometry === this.#empty && evaluated.edges !== this.#empty;
-    return !!this.stackOf(object)?.shape();
+    return !!this.shapeNow(object);
+  }
+
+  /** An object's shape as its stack leaves it, for what picks one; a cable's is its line. */
+  shapeNow(object: Id): SplineShape | null {
+    return this.stackOf(object)?.shape() ?? this.#cableLine(object);
+  }
+
+  /** A cable's line as its stack leaves it: its own stack holds its tube, unless one of its modifiers takes the line. */
+  #cableLine(id: Id): SplineShape | null {
+    const doc = this.#doc();
+    const object = doc.objects[id];
+    if (object?.base.kind !== "shape" || object.base.type !== CABLE) return null;
+    const records = object.modifiers.flatMap((m) => doc.modifiers[m] ?? []);
+    if (takesLine(records)) return null;
+    const stack = cableStack(object.base.params, true);
+    try {
+      for (const m of records) stack.push(toModifier(recordFor(object, m)), m.enabled);
+      return stack.shape();
+    } finally {
+      stack.dispose();
+    }
   }
 
   /** Whether an object's stack has run. */
@@ -535,7 +641,7 @@ export class SceneView {
     const object = doc.nodes[picked]?.object;
     if (!object || object === id) return null;
     if (!this.#evaluated.get(object)?.stack) this.#evaluate(object);
-    const shape = this.#evaluated.get(object)?.stack?.shape();
+    const shape = this.#evaluated.get(object)?.stack?.shape() ?? this.#cableLine(object);
     if (!shape) return null;
     if (!inStackSpace(type, name)) return shape;
     const owner = Object.values(doc.nodes).find((n) => n.object === id);
@@ -637,6 +743,42 @@ export class SceneView {
    */
   generatedMesh?: (node: Id) => { version: number; geometry: THREE.BufferGeometry } | null;
 
+  /**
+   * A node's surfaces at its stack's end, hidden or not (its mesh, and a graph's packed copies), each with the matrix that
+   * stands it in the world, for a graph that lists the object (Volume from Objects); `matrix` is the node's own, and `key`
+   * changes with the mesh. Null while it has none. `graphEnd` makes a graph's mesh as the cooker reads it, or null for one
+   * that can't be made here: read as it is drawn then, as is one with modifiers.
+   */
+  surfaceOf(id: Id, graphEnd: (object: Id) => THREE.BufferGeometry | null): { surfaces: () => { geometry: THREE.BufferGeometry; matrix: THREE.Matrix4 }[]; matrix: THREE.Matrix4; key: string } | null {
+    const object = this.#doc().nodes[id]?.object;
+    const kind = object ? this.#doc().objects[object]?.base.kind : undefined;
+    if (!object || !kind) return null;
+    if (kind === "generator" || kind === "output" || kind === "scene") {
+      const made = this.generatedMesh?.(id);
+      const matrix = new THREE.Matrix4();
+      return made?.geometry.getAttribute("position")?.count ? { surfaces: () => [{ geometry: made.geometry, matrix }], matrix, key: made.geometry.uuid } : null;
+    }
+    // A file's object runs its stack for this, as a Boolean's operand does.
+    if (!this.#evaluated.has(object) && !this.#pending.has(object)) {
+      this.#wanted.add(object);
+      this.#evaluate(object);
+    }
+    const made = this.#evaluated.get(object);
+    if (!made) return null;
+    // Shown part of the way up its stack (Show End Result off), its end is made for this.
+    const ends = made.stack && this.#options.upTo?.(object) !== undefined;
+    const geometry = ends ? made.stack!.geometry() : made.geometry;
+    const matrix = this.#objectSpace(id), copies = made.instances ?? [];
+    const plain = kind === "graph" && !this.#doc().objects[object]!.modifiers.some((m) => this.#doc().modifiers[m]?.enabled !== false);
+    if (!plain && !geometry.getAttribute("position")?.count && !copies.length) return null;
+    const surfaces = () => {
+      const whole = plain ? graphEnd(object) : null;
+      if (whole) return [{ geometry: whole, matrix }];
+      return [{ geometry, matrix }, ...copies.flatMap((c) => Array.from({ length: c.count }, (_, k) => ({ geometry: c.geometry, matrix: matrix.clone().multiply(new THREE.Matrix4().fromArray(c.matrices, k * 16)) })))];
+    };
+    return { surfaces, matrix, key: `${made.geometry.uuid}${ends ? ":end" : ""}` };
+  }
+
   /** A host app cooked these nodes again: the objects whose Conform reads them run again. */
   generatedChanged(nodes: Iterable<Id>): void {
     const doc = this.#doc();
@@ -648,6 +790,55 @@ export class SceneView {
       }),
     );
     if (readers.length) this.update(readers.map((o) => ({ path: `object:${o.id}/modifiers`, before: undefined, after: undefined }) as unknown as Change));
+  }
+
+  /** Whether what is written now is only cables' lines, each on its way between two places it rests (cables.ts). */
+  carrying = false;
+  /** The cables on their way, each object's mesh carried along the line as it goes; its stack runs again once it rests. */
+  #carried = new Map<Id, CarriedTube>();
+  /**
+   * Draws cables whose lines moved and nothing else did, each in the mesh it had: a frame of a drag has no time for its stack.
+   * False when one can't be drawn so (it has no mesh, or something is made from it).
+   */
+  carry(changes: readonly Change[]): boolean {
+    const doc = this.#doc();
+    const lines: { id: Id; line: number[]; tube: CarriedTube }[] = [];
+    let began = false;
+    for (const { path, before } of changes) {
+      const id = /^object:([^/]+)\/base\/params\/laid$/.exec(path)?.[1];
+      const base = id ? doc.objects[id]?.base : undefined, laid = base?.kind === "shape" ? laidOf(base.params) : null;
+      if (!id || !laid) return false;
+      let tube = this.#carried.get(id);
+      if (!tube) {
+        const evaluated = this.#evaluated.get(id), from = laidOf({ laid: before } as Params);
+        if (!from || !evaluated?.geometry.getAttribute("position")?.count || this.#isRead(id)) return false;
+        tube = new CarriedTube(evaluated.geometry, from.line, new THREE.Matrix4());
+        const edges = new THREE.BufferGeometry();
+        edges.setAttribute("position", tube.geometry.getAttribute("position"));
+        edges.setIndex(evaluated.edges.index);
+        if (evaluated.edges !== this.#empty) evaluated.edges.dispose();
+        evaluated.geometry.dispose();
+        Object.assign(evaluated, { geometry: tube.geometry, edges });
+        this.#carried.set(id, tube);
+        for (const node of Object.values(doc.nodes)) if (node.object === id) this.#drawNode(node.id);
+        began = true;
+      }
+      lines.push({ id, line: laid.line, tube });
+    }
+    for (const { id, line, tube } of lines) {
+      tube.along(line, new THREE.Matrix4());
+      const evaluated = this.#evaluated.get(id)!;
+      evaluated.edges.boundingSphere = tube.geometry.boundingSphere;
+      evaluated.version++;
+      this.#baseChanged.add(id);
+    }
+    if (began) this.#scheduleBatches();
+    return true;
+  }
+  /** Whether another object is made from this one: a Reference, a Boolean, a modifier with a picked spline. */
+  #isRead(id: Id): boolean {
+    const doc = this.#doc();
+    return Object.values(doc.objects).some((o) => (o.base.kind === "reference" && o.base.object === id) || o.modifiers.some((m) => doc.modifiers[m] && [...operandNodesOf(doc.modifiers[m]!), ...picksOf(doc.modifiers[m]!).map((p) => p.node)].some((n) => doc.nodes[n]?.object === id)));
   }
 
   update(changes: readonly Change[] | "all"): void {
@@ -674,6 +865,7 @@ export class SceneView {
       this.#wanted.clear();
       this.#pending.clear();
       this.#preparing.clear();
+      this.waiting.clear();
       for (const id of [...this.#evaluated.keys()]) this.#dropObject(id);
       for (const id of Object.keys(doc.objects)) if (differs(id)) this.#wanted.add(id);
       Object.keys(doc.objects).forEach((id) => (objects.add(id), this.#baseChanged.add(id)));
@@ -831,6 +1023,7 @@ export class SceneView {
     if (!keptOnly && !this.#pending.size) this.#scheduleBatches();
     this.#options.onDrawn?.();
     if (offPage.size) {
+      this.#showWaiting(offPage);
       const sent = order.filter((id) => offPage.has(id));
       // Whatever didn't land (the worker failed, or stopped) cooks here, so nothing stays undrawn.
       void this.#options.cookOffPage!(sent, (id, cooked) => this.#arrive(id, cooked)).catch(() => undefined).then(() => this.#cookHere(sent));
@@ -855,6 +1048,62 @@ export class SceneView {
       out.add(id);
     }
     return out;
+  }
+
+  /** What the views draw in place of what isn't ready yet: boxes, then plain shapes (waiting.ts). */
+  readonly waiting = new Waiting(() => this.#options.onDrawn?.());
+
+  /** A box for each node whose object a worker is cooking, until it lands. */
+  #showWaiting(objects: ReadonlySet<Id>) {
+    const doc = this.#doc();
+    const boxOf = roughBoxes(doc);
+    for (const { id, object } of Object.values(doc.nodes)) {
+      if (!object || !objects.has(object)) continue;
+      // Booleans are what an opening waits for.
+      const cuts = doc.objects[object]!.modifiers.filter((m) => doc.modifiers[m]?.type === "boolean").length;
+      this.waiting.addBox(
+        id,
+        {
+          space: () => this.#drawn.get(id)?.space.matrixWorld,
+          box: () => boxOf(object),
+          // Until its plain shape takes its place, which can be a draw after it lands.
+          still: () => (this.#pending.has(object) || this.#preparing.has(id)) && this.#doc().nodes[id]?.object === object,
+          shows: () => this.showsNode(id),
+          color: () => this.waitingColor(id),
+        },
+        1 + 5 * cuts,
+      );
+    }
+  }
+
+  /** Whether a node is one the views show now, drawn yet or not: not hidden, nor left out by Isolate. */
+  showsNode(id: Id): boolean {
+    const node = this.#doc().nodes[id];
+    return !!node && this.#visible(node);
+  }
+
+  /** The options for a view that only cooks, over a copy of the document (played controls): what reads files and the scene as this one does, and nothing drawn. */
+  asCooked(): SceneViewOptions {
+    const { importedBase, graphContext, graphAttributes } = this.#options;
+    return { onlyCooks: true, ...(importedBase && { importedBase }), ...(graphContext && { graphContext }), ...(graphAttributes && { graphAttributes }) };
+  }
+
+  /** Whether a node would show if it weren't hidden itself: its layer and Isolate still count. */
+  wouldShow(id: Id): boolean {
+    const node = this.#doc().nodes[id];
+    return !!node && !this.#preparing.has(id) && this.#visible({ ...node, hidden: false });
+  }
+
+  /** What an object's stack gave last: its surface and its lines, null where it has none. The view's own: read, never kept. */
+  madeOf(object: Id): { geometry: THREE.BufferGeometry | null; edges: THREE.BufferGeometry | null; instances: Evaluated["instances"] } | null {
+    const made = this.#evaluated.get(object);
+    const own = (g: THREE.BufferGeometry) => (g === this.#empty ? null : g);
+    return made ? { geometry: own(made.geometry), edges: own(made.edges), instances: made.instances } : null;
+  }
+
+  /** The colour of a node's lines while it waits: white when selected, as its own will be. */
+  waitingColor(id: Id): string {
+    return this.#kept.has(id) ? "#ffffff" : (this.#drawn.get(id)?.color ?? "#ffffff");
   }
 
   /** Objects still waiting for the worker, cooked here and drawn. */
@@ -894,6 +1143,17 @@ export class SceneView {
    */
   arriving(): { objects: number; preparing: number } {
     return { objects: this.#pending.size, preparing: this.#preparing.size };
+  }
+
+  /** The box around what the views show but don't hold yet, from the sizes told without cooking (roughBox.ts); null with none. What has landed counts as it is (`isPreparing`). */
+  arrivingBox(): THREE.Box3 | null {
+    return this.waiting.boxOf((id) => !this.#preparing.has(id));
+  }
+
+  /** Whether `o` is a node's drawing kept hidden only while the views' renderer prepares its materials. */
+  isPreparing(o: THREE.Object3D): boolean {
+    const id = o.userData.studioId as Id | undefined;
+    return !!id && this.#preparing.has(id) && this.#drawn.get(id)?.space === o && this.showsNode(id);
   }
 
   /** An object cooked off the page has arrived: drawn in its turn, a few a frame, so no frame draws many new things at once. */
@@ -960,12 +1220,18 @@ export class SceneView {
       const drawn = this.#drawn.get(node.id);
       if (!drawn) continue;
       drawn.group.updateMatrixWorld(true);
-      // Hidden until the views' renderer has its materials ready, so its first frame doesn't build them. A hidden tab draws no
-      // frame, so there it shows at once.
+      // Hidden until the views' renderer has its materials ready, so its first frame doesn't build them; its shape shows in the
+      // plain material meanwhile. A hidden tab draws no frame, so there it shows at once.
       const prepare = this.#options.prepareDrawn;
       if (prepare && drawn.space.visible && !hiddenTab()) {
         drawn.space.visible = false;
         this.#preparing.set(node.id, drawn);
+        this.waiting.addPart(node.id, {
+          flags: () => displayFlagsOf(this.#doc().nodes[node.id] ?? node),
+          drawables: () => [drawn.surface, drawn.edges, ...(drawn.box ? [drawn.box.lines] : [])],
+          still: () => this.#preparing.get(node.id) === drawn,
+          shows: () => this.showsNode(node.id),
+        });
         void prepare(drawn.space)
           // Shown all the same (its first frame builds what the compile didn't), and said.
           .catch((error) => console.error(`3js Studio: ${node.name ?? node.id}'s materials couldn't be compiled ahead of its first draw:`, error))
@@ -1019,98 +1285,173 @@ export class SceneView {
     }
   }
 
-  /** Where the batches are drawn from: added to the views' scene by whoever holds them. */
-  readonly batchGroup = new THREE.Group();
-  #batches = new Map<string, { batch: Batch; count: number }>();
-  #batched: THREE.Object3D[] = [];
+  /** What the views draw in many objects' place (batches.ts, merges.ts): added to their scene by whoever holds them, and shown only while they draw. */
+  readonly batchGroup = Object.assign(new THREE.Group(), { visible: false });
+  #batches = new Map<string, { batch: Batch; count: number; stands: Stand[] }>();
+  #standins = new Standins(this.root, () => this.#scheduleBatches());
+  #merges = new Merges(this.#standins, this.batchGroup);
   #batchTimer: ReturnType<typeof setTimeout> | null = null;
   /** Nodes that stay out: what is selected, so a drag moves it by itself. */
   #kept = new Set<Id>();
 
-  /** Batches catch up a little after what changed, at most every so often: a spinner's drag doesn't rebuild per frame. */
+  /**
+   * Batches catch up a little after what changed, at most every so often: a spinner's drag doesn't rebuild per frame. What
+   * changed draws by itself until then (`Standins.begin`).
+   */
   #scheduleBatches() {
-    if (this.#batchTimer) return;
+    if (this.#batchTimer || this.#options.onlyCooks) return;
     this.#batchTimer = setTimeout(() => {
       this.#batchTimer = null;
       this.#rebuildBatches();
-      this.#options.onDrawn?.();
+      this.#mergeSome();
     }, 150);
   }
 
-  /** The nodes that keep their own drawing, as the selection changes: at once, so nothing moves in a stale batch. */
+  /** The merges the last look asked for, a few milliseconds at a time; the views draw once all are made. */
+  #mergeSome() {
+    // Looked at again meanwhile: that one goes on.
+    if (this.#batchTimer) return;
+    if (this.#merges.work(6)) setTimeout(() => this.#mergeSome(), 8);
+    else this.#options.onDrawn?.();
+  }
+
+  /** The nodes drawn somewhere else than the document has them for a while (played controls): out of the batches, with all that hangs from them. */
+  keepApart(ids: Iterable<Id>) {
+    const next = new Set(ids);
+    if (next.size === this.#apart.size && [...next].every((id) => this.#apart.has(id))) return;
+    this.#apart = next;
+    this.#scheduleBatches();
+  }
+  #apart: ReadonlySet<Id> = new Set();
+
+  /** Something drawn beside the document changed (what a generator made): the batches look again. */
+  drawingsChanged() {
+    this.#scheduleBatches();
+  }
+
+  /** The nodes that keep their own drawing, as the selection changes: whitened or moved, they are out of their batch by the next draw. */
   keepUnbatched(ids: readonly Id[]) {
     const next = new Set(ids);
     if (next.size === this.#kept.size && [...next].every((id) => this.#kept.has(id))) return;
     this.#kept = next;
-    if (Object.keys(this.#doc().nodes).length >= BATCH_SCENE) this.#rebuildBatches();
+    this.#scheduleBatches();
   }
 
-  /** While the views draw, what a batch draws stands aside. */
-  hideBatched(drawing: boolean) {
-    for (const o of this.#batched) o.visible = !drawing;
+  /**
+   * While the views draw, what a batch draws stands aside. World matrices are brought up to date once for all the views: three
+   * does it again for each, which for a scene of thousands of objects costs as much as drawing it. `whole` runs with the
+   * matrices up to date and nothing aside yet, for a draw of the scene's own surfaces.
+   */
+  hideBatched(drawing: boolean, whole?: () => void) {
+    this.batchGroup.visible = drawing;
+    if (drawing) {
+      this.root.updateMatrixWorld();
+      this.root.updateMatrixWorld = () => {};
+      try {
+        whole?.();
+      } catch (error) {
+        // The draw won't come, nor its end, which would give these back.
+        this.batchGroup.visible = false;
+        delete (this.root as { updateMatrixWorld?: unknown }).updateMatrixWorld;
+        throw error;
+      }
+      this.waiting.begin(this.batchGroup);
+      this.#merges.check();
+      this.#standins.begin();
+    } else {
+      this.waiting.end();
+      this.#standins.end();
+      // The class's own again.
+      delete (this.root as { updateMatrixWorld?: unknown }).updateMatrixWorld;
+    }
   }
 
   /**
    * Nodes showing the same geometry with the same look, and not selected, animated or set apart by their display
-   * flags, drawn as one instanced draw per group. A scene with few nodes keeps a draw for each.
+   * flags, drawn as one instanced draw per group; what is left, and what generators and placed scenes drew, merged by
+   * material (merges.ts). A scene with little to draw keeps a draw for each.
    */
   #rebuildBatches() {
     const doc = this.#doc();
-    this.#batched = [];
-    const groups = new Map<string, { make: (matrices: THREE.Matrix4[]) => Batch; matrices: THREE.Matrix4[]; sources: THREE.Object3D[] }>();
-    if (Object.keys(doc.nodes).length >= BATCH_SCENE) {
-      const apart = new Set(this.#kept);
-      const tracks = Object.values(doc.animation?.tracks ?? {});
-      if (tracks.length) {
-        const showing = new Map<Id, Id[]>();
-        for (const n of Object.values(doc.nodes)) if (n.object) showing.set(n.object, [...(showing.get(n.object) ?? []), n.id]);
-        for (const track of tracks) {
-          const owner = /^node:([^/]+)/.exec(track.path)?.[1];
-          if (owner) apart.add(owner);
-          const object = /^object:([^/]+)/.exec(track.path)?.[1];
-          if (object) for (const id of showing.get(object) ?? []) apart.add(id);
-          const modifier = /^modifier:([^/]+)/.exec(track.path)?.[1];
-          if (modifier) for (const o of Object.values(doc.objects)) if (o.modifiers.includes(modifier)) for (const id of showing.get(o.id) ?? []) apart.add(id);
-        }
+    const copies = Object.keys(doc.nodes).length >= BATCH_SCENE;
+    const groups = new Map<string, { make: (matrices: THREE.Matrix4[]) => Batch; matrices: THREE.Matrix4[]; sources: Drawable[] }>();
+    const single: Drawable[] = [];
+    this.root.updateMatrixWorld();
+    const apart = new Set([...this.#kept, ...this.#apart]);
+    if (this.#carried.size) for (const n of Object.values(doc.nodes)) if (n.object && this.#carried.has(n.object)) apart.add(n.id);
+    const tracks = Object.values(doc.animation?.tracks ?? {});
+    if (tracks.length) {
+      const showing = new Map<Id, Id[]>();
+      for (const n of Object.values(doc.nodes)) if (n.object) showing.set(n.object, [...(showing.get(n.object) ?? []), n.id]);
+      for (const track of tracks) {
+        const owner = /^node:([^/]+)/.exec(track.path)?.[1];
+        if (owner) apart.add(owner);
+        const object = /^object:([^/]+)/.exec(track.path)?.[1];
+        if (object) for (const id of showing.get(object) ?? []) apart.add(id);
+        const modifier = /^modifier:([^/]+)/.exec(track.path)?.[1];
+        if (modifier) for (const o of Object.values(doc.objects)) if (o.modifiers.includes(modifier)) for (const id of showing.get(o.id) ?? []) apart.add(id);
       }
-      const isApart = (id: Id): boolean => {
-        for (let n = doc.nodes[id]; n; n = n.parent ? doc.nodes[n.parent] : undefined) if (apart.has(n.id)) return true;
-        return false;
-      };
-      const add = (key: string, source: THREE.Object3D, make: (matrices: THREE.Matrix4[]) => Batch) => {
-        let group = groups.get(key);
-        if (!group) groups.set(key, (group = { make, matrices: [], sources: [] }));
-        source.updateWorldMatrix(true, false);
-        group.matrices.push(source.matrixWorld);
-        group.sources.push(source);
-      };
-      for (const [id, drawn] of this.#drawn) {
-        const node = doc.nodes[id];
-        if (!node || !drawn.space.visible || drawn.box || drawn.light || isApart(id)) continue;
-        const flags = displayFlagsOf(node);
-        // A baked node draws with its own lightmap: never in a batch.
-        if (flags.seeThrough || flags.backfaceCull || flags.boxMode || node.bake) continue;
-        let hidden = false;
-        for (let p: THREE.Object3D | null = drawn.group; p; p = p.parent) if (!p.visible) hidden = true;
-        if (hidden) continue;
-        for (const mesh of drawn.imported ? this.#importedMeshes(drawn) : [drawn.surface]) {
-          if (mesh.geometry === this.#empty || !mesh.visible) continue;
-          const material = mesh.material;
-          const look = Array.isArray(material) ? material.map((m) => m.uuid).join() : material.uuid;
-          add(`s:${mesh.geometry.uuid}:${look}`, mesh, (matrices) => surfaceBatch(mesh.geometry, material, matrices));
+    }
+    const isApart = (id: Id): boolean => {
+      for (let n = doc.nodes[id]; n; n = n.parent ? doc.nodes[n.parent] : undefined) if (apart.has(n.id)) return true;
+      return false;
+    };
+    const reading = new Map<Id, boolean>();
+    const ownSpace = (material: Id | null | undefined): boolean => {
+      if (!material) return false;
+      let reads = reading.get(material);
+      if (reads === undefined) reading.set(material, (reads = readsOwnSpace(doc, material)));
+      return reads;
+    };
+    const add = (key: string, source: Drawable, make: (matrices: THREE.Matrix4[]) => Batch) => {
+      let group = groups.get(key);
+      if (!group) groups.set(key, (group = { make, matrices: [], sources: [] }));
+      group.matrices.push(source.matrixWorld);
+      group.sources.push(source);
+    };
+    for (const [id, drawn] of this.#drawn) {
+      const node = doc.nodes[id];
+      if (!node || !drawn.space.visible || drawn.box || drawn.light || isApart(id)) continue;
+      const flags = displayFlagsOf(node);
+      // A baked node draws with its own lightmap: never in a batch.
+      if (flags.seeThrough || flags.backfaceCull || flags.boxMode || node.bake) continue;
+      let hidden = false;
+      for (let p: THREE.Object3D | null = drawn.group; p; p = p.parent) if (!p.visible) hidden = true;
+      if (hidden) continue;
+      // A host's node material may read anything of the object it draws: those draw one by one.
+      const hosts = (mesh: Drawable) => (mesh.material as { isNodeMaterial?: boolean }).isNodeMaterial && (!!mesh.userData.hostMaterial || !!this.#options.hostMaterialFor?.(node));
+      for (const part of drawn.space.children)
+        if (part.userData.generated && part.visible)
+          for (const o of part.children as Drawable[]) if (o.visible && ((o as THREE.Mesh).isMesh ? o.layers.mask === 1 << LAYER.content : (o as THREE.LineSegments).isLineSegments && o.layers.mask === 1 << LAYER.edges) && !hosts(o)) single.push(o);
+      // An instanced draw takes each copy's matrix before the shader reads the object's own space: such a surface draws by itself.
+      const own = ownSpace(node.material);
+      for (const mesh of drawn.imported ? this.#importedMeshes(drawn) : [drawn.surface]) {
+        if (mesh.geometry === this.#empty || !mesh.visible) continue;
+        const material = mesh.material;
+        if (hosts(mesh)) continue;
+        if (own) {
+          single.push(mesh);
+          continue;
         }
-        for (const lines of drawn.imported ? this.#importedEdges(drawn) : [drawn.edges]) {
-          if (lines.geometry === this.#empty || !lines.visible || lines.userData.spline) continue;
-          const material = lines.material as THREE.LineBasicMaterial;
-          add(`e:${lines.geometry.uuid}:${material.uuid}`, lines, (matrices) => edgesBatch(lines.geometry, material, matrices));
-        }
+        const look = Array.isArray(material) ? material.map((m) => m.uuid).join() : material.uuid;
+        const { castShadow, receiveShadow } = mesh;
+        add(`s:${mesh.geometry.uuid}:${look}:${castShadow}:${receiveShadow}`, mesh, (matrices) => surfaceBatch(mesh.geometry, material, matrices, { castShadow, receiveShadow }));
+      }
+      for (const lines of drawn.imported ? this.#importedEdges(drawn) : [drawn.edges]) {
+        if (lines.geometry === this.#empty || !lines.visible || lines.userData.spline) continue;
+        const material = lines.material as THREE.LineBasicMaterial;
+        add(`e:${lines.geometry.uuid}:${material.uuid}`, lines, (matrices) => edgesBatch(lines.geometry, material, matrices));
       }
     }
     const used = new Set<string>();
+    for (const { stands } of this.#batches.values()) for (const stand of stands) this.#standins.forget(stand);
     for (const [key, group] of groups) {
-      if (group.sources.length < BATCH_GROUP) continue;
+      if (!copies || group.sources.length < BATCH_GROUP) {
+        single.push(...group.sources);
+        continue;
+      }
       used.add(key);
-      const held = this.#batches.get(key);
+      let held = this.#batches.get(key);
       if (held?.count === group.matrices.length) held.batch.setMatrices(group.matrices);
       else {
         if (held) {
@@ -1119,9 +1460,11 @@ export class SceneView {
         }
         const batch = group.make(group.matrices);
         this.batchGroup.add(batch.object);
-        this.#batches.set(key, { batch, count: group.matrices.length });
+        this.#batches.set(key, (held = { batch, count: group.matrices.length, stands: [] }));
       }
-      this.#batched.push(...group.sources);
+      const { batch } = held;
+      held.stands = group.sources.map((source, k) => standOf(source, () => batch.blank(k)));
+      for (const stand of held.stands) this.#standins.add(stand);
     }
     for (const [key, held] of this.#batches) {
       if (used.has(key)) continue;
@@ -1129,6 +1472,7 @@ export class SceneView {
       held.batch.dispose();
       this.#batches.delete(key);
     }
+    this.#merges.plan(single);
   }
 
   /** Draws nodes again from the document (a tool's preview moved their drawing only). */
@@ -1136,6 +1480,11 @@ export class SceneView {
     for (const id of ids) this.#drawNode(id);
     this.root.updateMatrixWorld(true);
     this.#options.onDrawn?.();
+  }
+
+  /** How a graph object is drawn: the node shown (its output when left out), the attribute it is coloured by, and those its materials read. */
+  graphLooks(id: Id): { at?: Id; colour?: string; attributes: string[] } {
+    return { at: this.#options.graphShows?.(id), colour: this.#options.graphColour?.(id), attributes: this.#options.graphAttributes?.(id) ?? [] };
   }
 
   /** Evaluates an object again (after Show End Result or the selected stack row changed). */
@@ -1152,7 +1501,7 @@ export class SceneView {
     }
     for (const node of Object.values(doc.nodes))
       if (node.object && objects.includes(node.object)) this.#drawNode(node.id);
-    this.#rebuildBatches();
+    this.#scheduleBatches();
     this.#options.onDrawn?.();
   }
 
@@ -1196,9 +1545,9 @@ export class SceneView {
     const doc = this.#doc();
     for (const [id, drawn] of this.#drawn) {
       const node = doc.nodes[id];
-      if (node) drawn.space.visible = this.#visible(node);
+      if (node) drawn.space.visible = this.#visible(node) && !this.#preparing.has(id);
     }
-    this.#rebuildBatches();
+    this.#scheduleBatches();
     this.#options.onDrawn?.();
   }
 
@@ -1208,6 +1557,8 @@ export class SceneView {
   }
 
   dispose(): void {
+    if (this.#batchTimer) clearTimeout(this.#batchTimer);
+    this.#merges.dispose();
     for (const id of [...this.#drawn.keys()]) this.#forget(id);
     for (const id of [...this.#evaluated.keys()]) this.#dropObject(id);
     for (const { surface, wire } of this.#materials.values()) {
@@ -1219,6 +1570,7 @@ export class SceneView {
   #evaluate(id: Id) {
     // Cooked here now: what the worker sends for it is let go (`#land`).
     this.#pending.delete(id);
+    this.#carried.delete(id);
     const doc = this.#doc();
     const object = doc.objects[id];
     if (!object) return;
@@ -1238,7 +1590,9 @@ export class SceneView {
     // paths written say whether it changed.
     const base = source
       ? `reference:${object.base.kind === "reference" ? object.base.object : ""}:${source.version}`
-      : "own";
+      : object.base.kind === "shape" && object.base.type === CABLE && takesLine(object.modifiers.flatMap((m) => doc.modifiers[m] ?? []))
+        ? "own:line"
+        : "own";
     const changed = this.#baseChanged.delete(id);
     const preview = this.#options.editPreview?.();
     const previewed = preview?.object === id ? preview : null;
@@ -1254,11 +1608,22 @@ export class SceneView {
       .map((m) => (m.type === "conform" && Array.isArray(m.params.before) ? { ...m, params: { ...m.params, before: (m.params.before as Id[]).map((t) => `${t}:base`) } } : m));
     let evaluated = this.#evaluated.get(id);
     // Cooked off the page, it has no stack yet: built now, from its base.
-    const rebuilt = !evaluated || !evaluated.stack || evaluated.base !== base || changed;
-    if (!evaluated || !evaluated.stack || evaluated.base !== base || changed) {
+    let rebuilt = !evaluated || !evaluated.stack || evaluated.base !== base || changed;
+    // A worker's cook of a graph, just in; one that only a worker cooks is drawn when that comes.
+    const cooked = rebuilt && object.base.kind === "graph" ? this.#options.graphCooked?.(id) : null;
+    if (rebuilt && object.base.kind === "graph" && !cooked && this.#options.graphElsewhere?.(id, !!evaluated)) {
+      // What is above it (a modifier, the row shown) is brought up to date on what is drawn of it, when that is what changed.
+      const above = evaluated?.stack && (evaluated.upTo !== this.#options.upTo?.(id) || evaluated.modifiers.length !== modifiers.length || modifiers.some((m, k) => evaluated!.modifiers[k]!.id !== m.id || evaluated!.modifiers[k]!.json !== JSON.stringify(m)));
+      if (!above) return;
+      rebuilt = false;
+    }
+    if (!evaluated || rebuilt) {
       evaluated?.stack?.dispose();
+      evaluated?.shaded?.dispose();
       for (const i of evaluated?.instances ?? []) i.geometry.dispose();
       let instances: Evaluated["instances"];
+      let said: Evaluated["said"];
+      let shaded: Evaluated["shaded"];
       const exact =
         object.base.kind === "primitive"
           ? maxPrimitive(object.base.type, object.base.params)
@@ -1274,16 +1639,20 @@ export class SceneView {
         // What the file's base passes up (an Edit Poly left at a level): the modifiers above act on it, as in Max.
         if (object.imported?.selection) stack.setBaseSelection(object.imported.selection as never);
       } else if (object.base.kind === "spline") stack = ModifierStack.fromShape(previewed?.modifier === "base" && previewed.shape ? previewed.shape : (object.base.shape as SplineShape));
+      else if (object.base.kind === "shape" && object.base.type === CABLE) stack = cableStack(object.base.params, base === "own:line");
       else if (object.base.kind === "shape") stack = ModifierStack.fromShape(shapeOf(object.base.type, object.base.params));
       else if (object.base.kind === "poly")
         stack = ModifierStack.fromMesh(toBytes(previewed?.modifier === "base" && previewed.mesh ? previewed.mesh : object.base.mesh));
       else if (object.base.kind === "graph") {
         const graph = object.base.graph;
-        const made = evaluateGraph(graph, this.#options.graphShows?.(id) ?? graph.output, undefined, this.#options.graphContext?.(id) ?? { lookup: graphLookupIn(this.#doc()) }).geometry;
-        const geometry = graphThreeGeometry(made, this.#options.graphColour?.(id), this.#options.graphAttributes?.(id) ?? []);
-        stack = ModifierStack.fromGeometry(geometry, { smoothing: 40 });
-        geometry.dispose();
-        instances = graphInstances(made);
+        const { at, colour, attributes } = this.graphLooks(id);
+        const made = cooked ? null : evaluateGraph(graph, at ?? graph.output, undefined, this.#options.graphContext?.(id) ?? { lookup: graphLookupIn(this.#doc()) });
+        said = cooked?.said ?? graphSays(made!);
+        const geometry = cooked?.geometry ?? graphThreeGeometry(made!.geometry, colour, [...attributes, "normal"]);
+        stack = ModifierStack.fromGeometry(geometry, { smoothing: GRAPH_SMOOTHING });
+        if (geometry.getAttribute("normal")) shaded = geometry;
+        else geometry.dispose();
+        instances = cooked?.instances ?? graphInstances(made!.geometry);
       } else if (exact) stack = ModifierStack.fromPrimitive(exact);
       else if (object.base.kind === "primitive") {
         const geometry = primitiveGeometry(object.base.type, object.base.params);
@@ -1302,6 +1671,8 @@ export class SceneView {
         version: evaluated?.version ?? 0,
         materials: fromFile?.materials ?? source?.materials ?? null,
         ...(instances?.length ? { instances } : {}),
+        ...(said?.length ? { said } : {}),
+        ...(shaded ? { shaded } : {}),
       };
       this.#evaluated.set(id, evaluated);
     } else {
@@ -1331,6 +1702,7 @@ export class SceneView {
     this.#selectionChanged.delete(id);
     if (modifiers.some((m) => m.type === "boolean" || m.type === "conform")) this.#setOperands(id, stack, modifiers);
     const upTo = this.#toEndResult ? undefined : this.#options.upTo?.(id);
+    evaluated.upTo = upTo;
     // Still a shape at this row: lines, no surface.
     const shape = stack.shape(upTo === undefined ? {} : { upTo });
     if (shape) {
@@ -1345,7 +1717,9 @@ export class SceneView {
       evaluated.version++;
       return;
     }
-    const geometry = stack.geometry(upTo === undefined ? {} : { upTo });
+    // A graph's own normals, as the cooker hands them on, until a modifier works them out again.
+    const asMade = evaluated.shaded && !modifiers.slice(0, upTo === undefined ? undefined : upTo + 1).some((m) => m.enabled);
+    const geometry = asMade ? withOwnNormals(evaluated.shaded!) : stack.geometry(upTo === undefined ? {} : { upTo });
     // A file's stack carries material ids in its groups; the loader's mesh numbers its materials its own way.
     if (evaluated.materials) for (const group of geometry.groups) group.materialIndex = evaluated.materials.get(group.materialIndex ?? 0) ?? 0;
     const edges = new THREE.BufferGeometry();
@@ -1436,12 +1810,15 @@ export class SceneView {
     }
     group.updateMatrixWorld(true);
     // The node's own drawing, not its Group: hiding a node leaves its children shown, as in Max.
-    drawn.space.visible = this.#visible(node);
+    // One whose materials are still being prepared goes on waiting for them.
+    drawn.space.visible = this.#visible(node) && !this.#preparing.has(id);
     // What a generator cooked stands where its guides are, in the world: hung under the node (shown and hidden with it),
     // its world matrix kept the identity (matrixWorldAutoUpdate off), so neither the node nor a parent moves it.
     const generatedKind = node.object ? baseObjectOf(doc, node.object)?.base.kind : undefined;
     const generated = generatedKind === "generator" || generatedKind === "output" || generatedKind === "scene" ? (this.#options.generatedParts?.(node) ?? null) : null;
     if (generated && generated.parent !== drawn.space) drawn.space.add(generated);
+    const lights = generatedKind === "scene" ? this.#options.placedLights?.(id)?.group : undefined;
+    if (lights && lights.parent !== drawn.space) drawn.space.add(lights);
     this.#drawLight(drawn, node);
     const evaluated = node.object ? this.#evaluated.get(node.object) : undefined;
     // What a file's object draws depends on its stack having run; once it has, the loader's mesh shows the result.
@@ -1538,21 +1915,16 @@ export class SceneView {
               wire.computeBoundingSphere();
               wire.layers.set(LAYER.edges);
               wire.userData.studioId = drawn.surface.userData.studioId;
+              wire.userData.copyWire = true;
               drawn.space.add(wire);
               return wire;
             }),
           }
         : undefined;
     }
-    for (const w of drawn.instanced?.wires ?? []) {
-      w.material = this.#instanceWire(node.wireColor);
-      w.visible = drawn.space.visible;
-    }
-    for (const m of drawn.instanced?.meshes ?? []) {
-      m.material = drawn.surface.material;
-      m.layers.mask = drawn.surface.layers.mask;
-      m.visible = drawn.space.visible;
-    }
+    // Shown and hidden with the space they hang in, and on the layers their node's surface is on (`#drawBox`).
+    for (const w of drawn.instanced?.wires ?? []) w.material = this.#instanceWire(node.wireColor);
+    for (const m of drawn.instanced?.meshes ?? []) m.material = drawn.surface.material;
   }
 
   #instanceWires = new Map<string, THREE.MeshBasicMaterial>();
@@ -1568,7 +1940,9 @@ export class SceneView {
     const doc = this.#doc();
     const base = node.object ? baseObjectOf(doc, node.object)?.base : undefined;
     const color = isFrozen(doc, node) ? FROZEN : node.wireColor;
-    const helper = base?.kind === "light" || base?.kind === "camera" || base?.kind === "helper";
+    // A handle's Point is its mark in the views (ikHandles.ts); frozen, it has none and is drawn as any Point.
+    const marked = !!node.handle && base?.kind === "helper" && base.type === "point" && !isFrozen(doc, node);
+    const helper = !marked && (base?.kind === "light" || base?.kind === "camera" || base?.kind === "helper");
     // The name too: a plugin's object may render a cache named after it; and whether its kind is known, as a plugin's comes
     // known when the plugin loads after the scene.
     // A Fog Volume's Density Map is a map of the scene's: what it and the maps wired below it are now draws with it.
@@ -1583,31 +1957,48 @@ export class SceneView {
     if (!helper) return;
     const group = lightVisual(base.type, base.params, color, metresPerUnit(this.#doc()), node.name, doc.maps);
     group.traverse((o) => (o.userData.studioId = node.id));
+    group.userData.isHelper = base.kind === "helper" && base.type !== "target" && !node.note;
+    group.visible = !(this.#helpersAside && group.userData.isHelper);
     drawn.space.add(group);
     drawn.light = { group, key };
   }
+  #helpersAside = false;
+  /** Helpers not drawn, or drawn again: the category alone (a target goes with its light or camera, a note's marks with the notes). */
+  hideHelpers(hide: boolean): void {
+    this.#helpersAside = hide;
+    for (const { light } of this.#drawn.values()) if (light) light.group.visible = !(hide && light.group.userData.isHelper);
+  }
 
-  /** The lights drawn, with their place in the world (Max's object space): for the renderer. */
-  lights(): { id: Id; type: string; params: Params; space: THREE.Matrix4 }[] {
+  /**
+   * The lights drawn, with their place in the world (Max's object space): for the renderer. `node` is whose each is, for what a node's flags and
+   * properties say of it: a light of the scene is its own, by the same id, and one of a scene placed in it (its id its own) the node's that places that scene.
+   */
+  lights(): LitBy[] {
     const doc = this.#doc();
-    const out: { id: Id; type: string; params: Params; space: THREE.Matrix4 }[] = [];
+    const out: LitBy[] = [];
     for (const [id, drawn] of this.#drawn) {
       const node = doc.nodes[id];
       const base = node?.object ? baseObjectOf(doc, node.object)?.base : undefined;
-      if (base?.kind !== "light" || !node) continue;
+      const placed = base?.kind === "scene" ? (this.#options.placedLights?.(id)?.shining ?? []) : [];
+      if ((base?.kind !== "light" && !placed.length) || !node) continue;
       let shown = true;
       for (let o: THREE.Object3D | null = drawn.space; o; o = o.parent) if (!o.visible) shown = false;
       if (!shown) continue;
       drawn.space.updateWorldMatrix(true, false);
-      out.push({ id, type: base.type, params: base.params, space: drawn.space.matrixWorld.clone() });
+      if (base?.kind === "light") out.push({ id, node: id, type: base.type, params: base.params, space: drawn.space.matrixWorld.clone() });
+      for (const l of placed) out.push({ id: l.id, node: id, type: l.type, params: l.params, space: drawn.space.matrixWorld.clone().multiply(new THREE.Matrix4().fromArray(l.matrix)) });
     }
     return out;
   }
 
-  /** The three.js lights these nodes draw, for what is lit by them alone (a baked surface's live lights); a hidden one is off. */
+  /** The three.js lights of these (`lights`' ids), for what is lit by them alone (a baked surface's live lights); a hidden one is off. */
   threeLightsOf(ids: Iterable<Id>): THREE.Light[] {
     const out: THREE.Light[] = [];
-    for (const id of ids) this.#drawn.get(id)?.group.traverseVisible((o) => o instanceof THREE.Light && out.push(o));
+    for (const id of ids) {
+      // One of a placed scene is found under the node that places it.
+      const placed = id.includes("/");
+      this.#drawn.get(placed ? id.slice(0, id.indexOf("/")) : id)?.group.traverseVisible((o) => o instanceof THREE.Light && placedLightId(o) === (placed ? id : undefined) && out.push(o));
+    }
     return out;
   }
 
@@ -1617,8 +2008,8 @@ export class SceneView {
    */
   #drawBox(drawn: Drawn, on: boolean, wire: THREE.Material) {
     const { surface, edges, space } = drawn;
-    const surfaces = drawn.imported ? this.#importedMeshes(drawn) : surface.geometry === this.#empty ? [] : [surface];
-    const lines = drawn.imported ? this.#importedEdges(drawn) : [edges];
+    const surfaces = drawn.imported ? this.#importedMeshes(drawn) : surface.geometry === this.#empty ? [] : [surface, ...(drawn.instanced?.meshes ?? [])];
+    const lines = drawn.imported ? this.#importedEdges(drawn) : [edges, ...(drawn.instanced?.wires ?? [])];
     for (const s of surfaces) s.layers.set(on ? LAYER.renderOnly : LAYER.content);
     for (const l of lines) {
       l.layers.set(on ? LAYER.renderOnly : LAYER.edges);
@@ -1635,8 +2026,10 @@ export class SceneView {
     const toSpace = space.matrixWorld.clone().invert();
     const b = new THREE.Box3();
     for (const s of surfaces) {
-      s.geometry.computeBoundingBox();
-      if (s.geometry.boundingBox) b.union(s.geometry.boundingBox.clone().applyMatrix4(toSpace.clone().multiply(s.matrixWorld)));
+      // Packed copies have a box of their own, round them all.
+      const own = (s as THREE.InstancedMesh).isInstancedMesh ? (s as THREE.InstancedMesh) : s.geometry;
+      own.computeBoundingBox();
+      if (own.boundingBox) b.union(own.boundingBox.clone().applyMatrix4(toSpace.clone().multiply(s.matrixWorld)));
     }
     if (b.isEmpty()) return;
     const size = b.getSize(new THREE.Vector3());
@@ -1649,7 +2042,7 @@ export class SceneView {
     box.layers.enable(LAYER.overlay);
     const pick = new THREE.Mesh(solid, new THREE.MeshBasicMaterial({ visible: false }));
     pick.layers.set(LAYER.content);
-    pick.userData.helper = true;
+    Object.assign(pick.userData, { helper: true, asBox: true });
     for (const o of [box, pick]) o.userData.studioId = space.userData.studioId;
     space.add(box, pick);
     drawn.box = { lines: box, pick, of };
@@ -1698,6 +2091,7 @@ export class SceneView {
     const evaluated = this.#evaluated.get(id);
     if (!evaluated) return;
     evaluated.stack?.dispose();
+    evaluated.shaded?.dispose();
     for (const i of evaluated.instances ?? []) i.geometry.dispose();
     this.#operandBytes.delete(id);
     if (evaluated.geometry !== this.#empty) evaluated.geometry.dispose();

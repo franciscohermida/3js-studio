@@ -5,6 +5,7 @@
       "label": "New",
       "description": "Start an empty scene."
     },
+    { "id": "file.newWindow", "label": "New Window", "description": "Another window of 3js Studio on this computer, with an empty scene. This one stays as it is." },
     {
       "id": "file.summaryInfo",
       "label": "Summary Info...",
@@ -20,6 +21,8 @@
       "label": "Open",
       "description": "Open a 3js Studio scene (.3js) or a 3ds Max file (.max)."
     },
+    { "id": "file.recent", "label": "Open Recent", "description": "The scenes last opened from this computer or saved to it, in the installed studio." },
+    { "id": "file.locate", "label": "Locate Files", "description": "The files the scene names that weren't found, and the folders searched for them, in the installed studio." },
     {
       "id": "file.save",
       "label": "Save",
@@ -77,8 +80,8 @@
     },
     {
       "id": "file.exportGlb",
-      "label": "Export glTF (.glb)",
-      "description": "Export the scene as .glb, every modifier stack evaluated."
+      "label": "Export glTF (.glb)…",
+      "description": "The Export glTF window: the scene as a .glb, every modifier stack evaluated, and maps a .glb can't hold (Code Maps, procedurals, MaterialX graphs) drawn into images at a size you choose."
     },
     {
       "id": "edit.undo",
@@ -193,6 +196,11 @@
       "label": "Edged Faces Toggle"
     },
     {
+      "id": "viewport.shadows",
+      "label": "Viewport Shadows Toggle",
+      "description": "Whether the active view shows the shadows the scene's lights cast."
+    },
+    {
       "id": "viewport.grid",
       "label": "Show Grid Toggle"
     },
@@ -262,6 +270,26 @@
       "description": "Close the open group the selection is in."
     },
     {
+      "id": "asset.expose",
+      "label": "Expose Object",
+      "description": "Let whoever places this scene open it and move, hide or set the selected objects, under a name of their own."
+    },
+    {
+      "id": "asset.unexpose",
+      "label": "Stop Exposing",
+      "description": "Take the selected objects off what this scene exposes."
+    },
+    {
+      "id": "asset.makeScene",
+      "label": "Make a Scene...",
+      "description": "Make the selected objects a scene of their own, placed where they stand with each of them exposed."
+    },
+    {
+      "id": "asset.takeApart",
+      "label": "Take Apart",
+      "description": "Put a placed scene's objects in this scene, as they stand, in its place."
+    },
+    {
       "id": "group.detach",
       "label": "Detach",
       "description": "Take the selected members out of their group."
@@ -278,6 +306,11 @@
     {
       "id": "display.unhideAll",
       "label": "Unhide All"
+    },
+    {
+      "id": "display.hideHelpers",
+      "label": "Hide Helpers",
+      "description": "Every helper out of the views, IK handles with them, or back: how the views look, no edit (Shift+H, as in Max)."
     },
     {
       "id": "display.freezeSelection",
@@ -329,6 +362,11 @@
     {
       "id": "pivot.reset",
       "label": "Reset Pivot"
+    },
+    {
+      "id": "ik.createHandle",
+      "label": "Create IK Handle",
+      "description": "An object to move an arm by, for the selected part at its end: moved, the joints that carry it follow within their limits; rotated, the head turns alone."
     },
     {
       "id": "snaps.toggle",
@@ -400,6 +438,7 @@
       "description": "Render the active perspective view with boa-ray into the Rendered Frame Window."
     },
     { "id": "tool.uvEditor", "label": "UV Editor...", "description": "An Editable Poly's UVs, to lay out and move by hand." },
+    { "id": "tool.playControls", "label": "Play Controls...", "description": "Play with what the scene publishes, or the placed scene that is selected: send its events, pull its sliders. It moves as it will in a game or an app that shows it, and the scene isn't changed." },
     { "id": "tool.lightLister", "label": "Light Lister...", "description": "Every light in the scene in one table." },
     { "id": "view.safeFrame", "label": "Show Safe Frame", "description": "The render's frame in every view." },
     { "id": "gizmo.style", "label": "Use three.js Gizmo", "description": "Swap the transform gizmo between 3ds Max's (the default) and three.js's TransformControls, to compare them." },
@@ -409,6 +448,7 @@
     { "id": "grid.activate", "label": "Activate Grid", "description": "Makes the selected Grid helper the plane every view builds on, in place of the home grid (Max's Activate Grid Object): creating objects, drawing lines and notes land on it." },
     { "id": "grid.home", "label": "Activate Home Grid", "description": "Goes back to the home grid: each view's own plane through the origin." },
     { "id": "grid.alignToView", "label": "Align Grid to View", "description": "Turns the active grid to face the active view, through the point the view orbits about." },
+    { "id": "render.queue", "label": "Render Queue...", "description": "The renders the local program has, yours and your agents': how far each is, and which goes next or now." },
     { "id": "render.bake", "label": "Bake…", "description": "The Bake window (Max's Render To Texture): the selected objects baked with a recipe, a built-in one (lightmap, all light, Complete, ambient occlusion in a texture or per vertex, material to textures) or the scene's own, unwrapped together for baking first when they need it. See the result in a view's shading menu." },
     { "id": "render.clearBake", "label": "Clear Bakes", "description": "Takes everything baked off the selected objects: lightmap, occlusion, Complete." },
     { "id": "view.showBakedLight", "label": "Show Baked Lighting", "description": "Draws objects' baked lightmaps in the views, or hides them to compare with live light." },
@@ -514,7 +554,7 @@
     {
       "id": "selection.lock",
       "label": "Selection Lock Toggle",
-      "description": "Lock the selection, so a click in the views can't change it."
+      "description": "Lock the selection: a click in the views can't change it, and a drag anywhere in them moves, rotates or scales it."
     },
     {
       "id": "snaps.settings",
@@ -579,7 +619,7 @@
     {
       "id": "poly.extrude",
       "label": "Extrude",
-      "description": "Editable Poly: extrude the picked parts."
+      "description": "Editable Poly: drag a part to extrude it, or all the picked ones with it. Again to stop."
     },
     {
       "id": "poly.weld",
@@ -589,7 +629,7 @@
     {
       "id": "poly.chamfer",
       "label": "Chamfer",
-      "description": "Editable Poly: chamfer the picked vertices or edges."
+      "description": "Editable Poly: drag an edge to chamfer it, or all the picked ones with it. Again to stop."
     },
     {
       "id": "poly.targetWeld",
@@ -614,17 +654,17 @@
     {
       "id": "poly.outline",
       "label": "Outline",
-      "description": "Editable Poly: grow or shrink the picked polygons' outer edges."
+      "description": "Editable Poly: drag a polygon to grow or shrink its outer edges, or those of all the picked ones. Again to stop."
     },
     {
       "id": "poly.bevel",
       "label": "Bevel",
-      "description": "Editable Poly: extrude the picked polygons and outline them."
+      "description": "Editable Poly: drag a polygon to extrude it, or all the picked ones with it, then move and click to outline. Again to stop."
     },
     {
       "id": "poly.inset",
       "label": "Inset",
-      "description": "Editable Poly: make polygons inside the picked ones."
+      "description": "Editable Poly: drag a polygon to make one inside it, or inside each picked group. Again to stop."
     },
     {
       "id": "poly.flip",
@@ -740,6 +780,12 @@
       "id": "snaps.cycleActive",
       "label": "Cycle Active Snap Type",
       "description": "When several snaps are under the cursor, take the next one."
+    },
+    { "id": "help.report", "label": "Report a Problem...", "description": "Saves a text file about 3js Studio on this computer, for you to read and send: versions, graphics card, the last renders and errors. No scene and no key is in it." },
+    {
+      "id": "help.whatsNew",
+      "label": "What's New",
+      "description": "What changed in the studio, newest first, by the day the site was updated."
     }
   ]
 }

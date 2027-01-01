@@ -2,18 +2,21 @@
 // repository, a folder each and a file per version (`crate/v2.scene.json`), which the app cooks with packages/cook.
 // Opened in place of the scene and saved back whole; "Save as New Version" writes the next version beside it and leaves
 // the one opened as it was. Which version the app draws is the app's to say.
-import type { SceneDocument } from "@3js-studio/scene";
-import { shallowRef } from "vue";
+import { asKeptIn, placedFilesOf, type SceneDocument } from "@3js-studio/scene";
+import { shallowRef, watch } from "vue";
 
 import { keepWithAutosave } from "./files.ts";
+import { askNewer, NewerFile, newerFrom, nowIs, onlyIfStill, wasThen } from "./newerFile.ts";
 import { placedScenes } from "./generatorTypes.ts";
 
+import { diskSelf } from "./project/disk.ts";
 import { editor, fileName } from "./studio.ts";
+import { pathInside } from "./sceneAddresses.ts";
 
 /** The asset open now: its host and its file inside the host's assets folder. */
 export const openAsset = shallowRef<{ host: string; file: string } | null>(null);
 
-const url = (host: string, file = "") => `/@hosts/${encodeURIComponent(host)}/assets${file ? `/${file.split("/").map(encodeURIComponent).join("/")}` : ""}`;
+const url = (host: string, file = "") => `/@hosts/${encodeURIComponent(host)}/assets${file ? `/${pathInside(file)}` : ""}`;
 
 export async function listAssets(host: string): Promise<string[]> {
   const got = await fetch(url(host));
@@ -21,8 +24,8 @@ export async function listAssets(host: string): Promise<string[]> {
 }
 
 // The scene open is a host's file: one that places it (or itself) is refused, not drawn a level deep.
-placedScenes.self = () => openAsset.value?.file ?? null;
-placedScenes.host = () => openAsset.value?.host ?? null;
+placedScenes.self = () => openAsset.value?.file ?? diskSelf();
+placedScenes.host = () => openAsset.value?.host ?? openScript.value?.host ?? null;
 
 /** While an asset opens, its own load doesn't close it. */
 let opening = false;
@@ -31,7 +34,8 @@ export async function openAssetFile(host: string, file: string): Promise<void> {
   const got = await fetch(url(host, file));
   if (!got.ok) throw new Error(`${file}: ${await got.text()}`);
   const doc = (await got.json()) as SceneDocument;
-  const { carryNotes, openDocument, framed } = await import("./files.ts");
+  saysFolder(doc, host);
+  const { carryNotes, openDocument } = await import("./files.ts");
   // Reopening the asset this tab holds (a builder rebuilding): notes made since its last save come along.
   const same = openAsset.value?.host === host && openAsset.value.file === file;
   const before = same ? structuredClone(editor.model.doc) : null;
@@ -43,24 +47,74 @@ export async function openAssetFile(host: string, file: string): Promise<void> {
   }
   if (before) carryNotes(before);
   openAsset.value = { host, file };
+  nowIs(url(host, file), got.headers.get("ETag"));
   void import("./generators.ts").then((g) => g.showAssetReference(host, file));
   editor.selection.clear();
-  // Framed once a builder's parts are drawn (openDocument's framing): returns framed, as agents look right after.
-  await framed();
 }
 
-async function put(host: string, file: string, onlyNew: boolean): Promise<{ path: string; at: string }> {
-  const res = await fetch(url(host, file), { method: "PUT", headers: { "content-type": "application/json", ...(onlyNew ? { "if-none-match": "*" } : {}) }, body: JSON.stringify(editor.model.doc) });
+/** A scene read from a folder places from it, unless it says another: said on the open one, so whatever it is saved as or shared as finds them. */
+function saysFolder(doc: SceneDocument, host: string): void {
+  if (doc.placesFrom === undefined && doc.objects && placedFilesOf(doc).length) doc.placesFrom = host;
+}
+
+/** Whether the open asset's file has been written again, by another tab or a program, since this tab read or wrote it. */
+export const assetIsNewer = shallowRef(false);
+watch(openAsset, () => (assetIsNewer.value = false));
+/** This tab's own save under way: the dev server tells of it too. */
+let writing: Promise<unknown> = Promise.resolve();
+
+/** A host's scene file was written: where it is the open one and not by this tab, it is said, before a Save finds out. */
+export async function writtenElsewhere(host: string, file: string): Promise<void> {
+  const open = openAsset.value;
+  if (open?.host !== host || !file.endsWith(`/${open.file}`)) return;
+  await writing;
+  const now = (await fetch(url(host, open.file), { method: "HEAD" })).headers.get("ETag");
+  if (openAsset.value !== open || !now) return;
+  assetIsNewer.value = now !== wasThen(url(host, open.file));
+  if (assetIsNewer.value) (await import("./files.ts")).fileNotice.value = `${open.file} was written again by another tab or program. Save asks before replacing it.`;
+}
+
+/** Writes a scene to a host's file: a `new` one, the one this tab opened if it is `still` that, or over whatever is there. */
+async function put(host: string, file: string, over: "new" | "still" | "any", doc: SceneDocument = editor.model.doc): Promise<{ path: string; at: string }> {
+  const at = url(host, file);
+  const only = over === "new" ? { "if-none-match": "*" } : over === "still" ? onlyIfStill(at) : {};
+  const sent = fetch(at, { method: "PUT", headers: { "content-type": "application/json", ...only }, body: JSON.stringify(asKeptIn(doc, host, placedScenes.using(doc))) });
+  writing = sent.catch(() => undefined);
+  const res = await sent;
+  if (over === "still" && res.status === 412) throw newerFrom(at, file, res, "newVersion: true keeps both, open_host_asset opens the newer one, replace: true replaces it.");
+  if (doc === editor.model.doc && res.ok) {
+    nowIs(at, res.headers.get("ETag"));
+    assetIsNewer.value = false;
+  }
   if (!res.ok) throw new Error(`${file} wasn't saved: ${await res.text()}`);
   return (await res.json()) as { path: string; at: string };
 }
 
-/** Writes the scene back into the asset's file. */
-export async function saveAsset(): Promise<string> {
+/** Writes a scene that isn't the one open as a new file of the host's; one there already is refused. */
+export const writeNewAsset = (host: string, file: string, doc: SceneDocument): Promise<{ path: string; at: string }> => put(host, file, "new", doc);
+
+/** Writes the scene back into the asset's file; one written again since this tab opened it is refused (NewerFile) unless `replace`. */
+export async function saveAsset(replace = false): Promise<string> {
   const open = openAsset.value;
   if (!open) throw new Error("No asset is open.");
-  const written = await put(open.host, open.file, false);
+  const written = await put(open.host, open.file, replace ? "any" : "still");
   return `Saved ${written.path} at ${written.at}.`;
+}
+
+/** Save, for a person: asked what to do where the file is newer than the scene here. */
+export async function saveAssetAsking(): Promise<string> {
+  try {
+    return await saveAsset();
+  } catch (error) {
+    if (!(error instanceof NewerFile)) throw error;
+    const open = openAsset.value!;
+    const answer = await askNewer(error, "Save as New Version");
+    if (answer === "over") return saveAsset(true);
+    if (answer === "beside") return saveAssetAsNewVersion();
+    if (answer !== "open") return `${open.file} wasn't saved: it is as it was.`;
+    await openAssetFile(open.host, open.file);
+    return `Opened the newer ${open.file}. Yours is in File > Recover Scene.`;
+  }
 }
 
 /**
@@ -68,13 +122,16 @@ export async function saveAsset(): Promise<string> {
  * nothing). An existing file is refused unless `replace`.
  */
 export async function saveAssetAs(host: string, file: string, replace = false): Promise<string> {
-  const written = await put(host, file, !replace);
+  const written = await put(host, file, replace ? "any" : "new");
+  const from = placedFilesOf(editor.model.doc).length ? placedScenes.using(editor.model.doc) : undefined;
+  // Said on the open scene as in the file: once that is the new folder's, one that doesn't say would be looked for there.
+  if (from && from !== host && !editor.model.doc.placesFrom) editor.model.applyRemote([{ path: "scene/placesFrom", value: from }]);
   openScript.value = null;
   openAsset.value = { host, file };
   fileName.value = file.split("/").at(-1)!.replace(/\.scene\.json$/, "");
   // Now the open asset: its host's reference, materials and preparation apply to it as on an open.
   void import("./generators.ts").then(({ showAssetReference }) => showAssetReference(host, file));
-  return `Saved ${written.path} at ${written.at}.`;
+  return `Saved ${written.path} at ${written.at}.${from && from !== host ? ` The scenes it places are in ${from}: the studio finds them there, ${host} doesn't.` : ""}`;
 }
 
 /**
@@ -95,7 +152,7 @@ export async function saveAssetAsNewVersion(): Promise<string> {
   const open = openAsset.value ?? openScript.value;
   if (!open) throw new Error("No asset is open.");
   const file = nextVersion(open.file, await listAssets(open.host));
-  const written = await put(open.host, file, true);
+  const written = await put(open.host, file, "new");
   openScript.value = null;
   openAsset.value = { host: open.host, file };
   fileName.value = file.split("/").at(-1)!.replace(/\.scene\.json$/, "");
@@ -158,10 +215,11 @@ export async function openScriptFile(host: string, file: string, values: Record<
     scriptProblem.value = `${file} didn't run: ${error instanceof Error ? error.message : String(error)}`;
     throw error;
   }
-  const { openDocument, framed } = await import("./files.ts");
+  const { openDocument } = await import("./files.ts");
   // Run again: the views stay where they were.
   const again = openScript.value?.host === host && openScript.value.file === file;
   opening = true;
+  saysFolder(ran.doc, host);
   try {
     // Run again, the scene's notes stay, marks and all: they are often what the script is being changed for. A script's
     // own scene has none. A mark linked to an object the run made again stays where it stood, unlinked (the run's
@@ -186,6 +244,9 @@ export async function openScriptFile(host: string, file: string, values: Record<
       doc = { ...ran.doc, nodes, objects, layers, notes: structuredClone(notes) };
     }
     await openDocument(file.split("/").at(-1)!.replace(/\.script\.ts$/, ""), doc, { keepViews: again });
+  } catch (error) {
+    scriptProblem.value = `${file} didn't open: ${error instanceof Error ? error.message : String(error)}`;
+    throw error;
   } finally {
     opening = false;
   }
@@ -193,7 +254,6 @@ export async function openScriptFile(host: string, file: string, values: Record<
   openScript.value = { host, file, values: ran.values, ranges: ran.ranges };
   editor.selection.clear();
   if (again) editor.viewports.value?.requestRender();
-  else await framed();
 }
 
 /** Sets one of the open script's values and runs it again. */
@@ -272,14 +332,14 @@ editor.model.onChange((_changes, cause) => {
 /**
  * A model's page: `/@<owner>/<model>` (3js.studio/@boxofapps/boombox-gemini), as Hugging Face names its models: an
  * owner (a person or an org; `@` keeps owners clear of the app's own paths, /s/, /api, /models) and the model's slug.
- * Until there are accounts, the showcase's runs (the modelling benchmark's) are the site's own, their slug the task and
- * who made it (`boombox-gemini`, `bicycle-lean`), opened as their makers left them: a studio arm's scene.json, or the
- * .glb of the one arm (`forma`) that modelled outside the studio. Later, `/@<owner>` is an owner's page and `/models` the catalogue,
+ * Until there are accounts, the showcase's models (made by agents, to compare ways of working) are the site's own, their slug the task and
+ * who made it (`boombox-gemini`, `bicycle-lean`), opened as their makers left them: a scene.json, or the .glb of
+ * the one (`forma`) that modelled outside the studio. Later, `/@<owner>` is an owner's page and `/models` the catalogue,
  * so people can share their models. Read from the dev server's /showcase/ here, from the public bucket once
  * deployed (server/publicFiles.ts). The Worker serves the app for any path but /api and /agents: no route of its own.
  */
 const SHOWCASE_OWNER = "boxofapps";
-/** Who made a showcase run, as its slug ends: the bench's arms, then the agents that made the posted models. */
+/** Who made a showcase run, as its slug ends: the ways of working that were compared, then the agents that made the posted models. */
 const MAKERS = ["modeller-v2", "modeller", "lean", "full", "forma", "claude", "gemini", "opus"];
 function showcaseLink(pathname: string): { model: string; arm: string } | null {
   // A browser may send the `@` escaped (%40).
@@ -292,7 +352,7 @@ function showcaseLink(pathname: string): { model: string; arm: string } | null {
 export const modelPage = (model: string, arm: string) => `/@${SHOWCASE_OWNER}/${model}-${arm}`;
 
 async function openShowcase({ model, arm }: { model: string; arm: string }): Promise<void> {
-  const { openDocument, openFile, framed } = await import("./files.ts");
+  const { openDocument, openFile } = await import("./files.ts");
   const file = arm === "forma" ? `${model}.glb` : "scene.json";
   const key = `showcase/${model}/${arm}/${file}`;
   const published = (await import("../published.json")).default as Record<string, string>;
@@ -300,16 +360,26 @@ async function openShowcase({ model, arm }: { model: string; arm: string }): Pro
   const response = await fetch(url);
   if (!response.ok) throw new Error(`it isn't published (${response.status})`);
   const name = `${model} (${arm})`;
-  if (arm === "forma") await openFile(`${name}.glb`, new Uint8Array(await response.arrayBuffer()));
-  else await openDocument(name, await response.json());
-  // After the framing, or it puts the views back over the camera.
-  await framed();
-  await throughRenderCamera();
+  if (arm === "forma") {
+    if (!(await openFile(`${name}.glb`, new Uint8Array(await response.arrayBuffer())))) throw new Error((await import("./studio.ts")).problem.value);
+  } else await openDocument(name, await response.json());
+  cameraOnceFramed();
 }
 
 /**
+ * Shows an opened scene's render camera after the framing, which would put the views back over it. Not waited for: a tab opened
+ * behind another draws no frames, so it is framed only once shown, and agents' tools would be refused as if it were still opening.
+ */
+export const cameraOnceFramed = (): void =>
+  void import("./files.ts").then(async ({ framed }) => {
+    const of = editor.model.doc;
+    await framed();
+    if (editor.model.doc === of) await throughRenderCamera();
+  });
+
+/**
  * Shows the scene through its render camera, as its maker framed it, when it has one (a model opened from a post): tried until
- * the views are up and the camera drawn, for up to 5 s, rather than once after a fixed wait (a review, 2026-12-09).
+ * the views are up and the camera drawn, for up to 5 s, rather than once after a fixed wait.
  */
 async function throughRenderCamera(): Promise<void> {
   const { showRenderCamera } = await import("./cameraViews.ts");
@@ -326,7 +396,7 @@ export function linkedFile(): { host: string; what: "assets" | "setpieces" | "sh
   }
   const run = showcaseLink(location.pathname);
   if (run) return { host: "showcase", what: "showcase", file: `${run.model}/${run.arm}` };
-  const m = /^#open=([\w-]+)\/(assets|setpieces)\/(.+)$/.exec(hash);
+  const m = /^#open=([^/]+)\/(assets|setpieces)\/(.+)$/.exec(hash);
   return m ? { host: m[1]!, what: m[2] as "assets" | "setpieces", file: m[3]! } : null;
 }
 
@@ -350,12 +420,12 @@ export async function openLinked(): Promise<void> {
     return;
   }
   const { hostsReady, openSetPieceFile } = await import("./generators.ts");
-  const { fileNotice } = await import("./files.ts");
+  const { fileNotice, withRecovered } = await import("./files.ts");
   await hostsReady;
   try {
     if (link.what === "assets") await openAssetFile(link.host, link.file);
     else await openSetPieceFile(link.host, link.file);
-    fileNotice.value = `Opened ${link.file} from ${link.host}.`;
+    fileNotice.value = withRecovered(`Opened ${link.file} from ${link.host}.`);
   } catch (error) {
     fileNotice.value = `${link.file} didn't open: ${error instanceof Error ? error.message : String(error)}`;
   }

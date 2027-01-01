@@ -5,7 +5,7 @@
 // both are named and edited in Time Configuration.
 import { chordFor } from "@3js-studio/behaviour";
 import { ChevronFirst, ChevronLast, Key, Pause, Play, Settings2, SkipBack, SkipForward } from "@lucide/vue";
-import { computed, ref, useTemplateRef } from "vue";
+import { computed, ref, useTemplateRef, watch } from "vue";
 
 import type { AnimClip, TimeTag } from "@3js-studio/scene";
 
@@ -63,6 +63,11 @@ const keyUp = () => {
 };
 
 const configuring = ref(false);
+/** Time Configuration takes the focus as it opens, as a ToolWindow does, so Escape closes it. */
+const configuration = useTemplateRef<HTMLElement>("configuration");
+watch(configuration, (el) => el?.focus());
+/** Escape in a name leaves it as it was: the window closing would set what was typed so far. */
+const putBack = (event: Event, name: string) => ((event.target as HTMLInputElement).value = name);
 
 // Named ranges and times: each edit replaces the list, one undo step. A name another already has is refused by the
 // document's check (setTimeNames), and the field goes back to the name it keeps.
@@ -174,7 +179,7 @@ const title = (label: string, action: string) => {
       <Settings2 class="size-4" aria-hidden="true" />
     </button>
 
-    <div v-if="configuring" class="absolute right-2 bottom-10 z-20 w-80 space-y-2 rounded-[4px] border border-rule bg-panel p-3 shadow-[0_8px_24px_rgb(0_0_0/0.45)]" role="dialog" aria-label="Time Configuration">
+    <div v-if="configuring" ref="configuration" tabindex="-1" class="absolute right-2 bottom-10 z-20 w-80 space-y-2 rounded-[4px] border border-rule bg-panel p-3 shadow-[0_8px_24px_rgb(0_0_0/0.45)]" role="dialog" aria-label="Time Configuration" @keydown.esc.stop="configuring = false">
       <p class="font-semibold">Time Configuration</p>
       <label class="flex items-center justify-between gap-2"><span class="text-muted">Start</span><Spinner class="w-24" :model-value="timeRange.start" label="Start frame" integer :step="1" :max="timeRange.end - 1" @update:model-value="setTimeRange({ start: $event })" /></label>
       <label class="flex items-center justify-between gap-2"><span class="text-muted">End</span><Spinner class="w-24" :model-value="timeRange.end" label="End frame" integer :step="1" :min="timeRange.start + 1" @update:model-value="setTimeRange({ end: $event })" /></label>
@@ -187,7 +192,7 @@ const title = (label: string, action: string) => {
         </div>
         <p v-if="!timeClips.length" class="text-faint">Named spans of the timeline an app plays as states.</p>
         <div v-for="(c, k) in timeClips" :key="k" class="grid grid-cols-[1fr_3.5rem_3.5rem_auto_auto] items-center gap-1">
-          <Input class="h-6 px-1.5 text-[12px]" :model-value="c.name" aria-label="Range name" @change="rename($event, c.name, (name) => editClip(k, { name }))" />
+          <Input class="h-6 px-1.5 text-[12px]" :model-value="c.name" aria-label="Range name" @keydown.esc="putBack($event, c.name)" @change="rename($event, c.name, (name) => editClip(k, { name }))" />
           <Spinner :model-value="c.start" label="Range start" integer :step="1" :max="c.end - 1" @update:model-value="editClip(k, { start: $event })" />
           <Spinner :model-value="c.end" label="Range end" integer :step="1" :min="c.start + 1" @update:model-value="editClip(k, { end: $event })" />
           <label class="flex items-center gap-1 text-muted" title="The app plays it round"><input type="checkbox" class="size-3 accent-sodium" :checked="!!c.loop" @change="editClip(k, { loop: ($event.target as HTMLInputElement).checked || undefined })" />Loop</label>
@@ -202,7 +207,7 @@ const title = (label: string, action: string) => {
         </div>
         <p v-if="!timeTags.length" class="text-faint">Named frames an app takes as events.</p>
         <div v-for="(g, k) in timeTags" :key="k" class="grid grid-cols-[1fr_3.5rem_auto] items-center gap-1">
-          <Input class="h-6 px-1.5 text-[12px]" :model-value="g.name" aria-label="Tag name" @change="rename($event, g.name, (name) => editTag(k, { name }))" />
+          <Input class="h-6 px-1.5 text-[12px]" :model-value="g.name" aria-label="Tag name" @keydown.esc="putBack($event, g.name)" @change="rename($event, g.name, (name) => editTag(k, { name }))" />
           <Spinner :model-value="g.t" label="Tag frame" integer :step="1" :min="-10_000_000" :max="10_000_000" @update:model-value="editTag(k, { t: $event })" />
           <button type="button" class="rounded-[3px] px-1 text-muted hover:bg-hover hover:text-ink" :aria-label="`Delete tag ${g.name}`" @click="removeTag(k)">✕</button>
         </div>

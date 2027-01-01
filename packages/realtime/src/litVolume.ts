@@ -14,7 +14,7 @@ import litWgsl from "./shaders/lit_volume.wgsl?raw";
 import layerWgsl from "./shaders/volume_layer.wgsl?raw";
 import type { GpuVolumeGrid } from "./volumeGrid.ts";
 import { at, boxSolid, v3, volumeBox, type V3 } from "./vec.ts";
-import { FL_SOURCE } from "./shaders/filmLamps.ts";
+import { FL_SOURCE } from "./shaders/lampShading.ts";
 
 /** The steam's drawing as data : its camera, lamps, boards and boxes by frame */
 export interface LitVolumeShot {

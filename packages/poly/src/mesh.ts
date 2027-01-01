@@ -1,13 +1,14 @@
 // An Editable Poly's mesh (the document's PolyMesh) to and from open-formats' mesh bytes ("OFM1",
 // crates/geometry/src/transfer.rs: little-endian u32 counts, each followed by its items; an Editable
-// Poly's edge list after the mesh, in Max's numbering), which a ModifierStack and the engine's
+// Poly's edge list after the mesh, in Max's numbering, then the exact surfaces its polygons lie on), which a ModifierStack and the engine's
 // `editPoly` take and give back; and the topology the sub-object levels need: edges, borders (edges
 // with one polygon) and elements (polygons joined by their vertices).
-import type { PolyMesh } from "@3js-studio/scene";
+import { marksOf, meshSum, type PolyMesh, SURFACE_ROW } from "@3js-studio/scene";
 
 /** Max's Editable Poly levels, numbered 1 to 5 in Max. */
 export type PolyLevel = "vertex" | "edge" | "border" | "polygon" | "element";
 
+/** The mesh's bytes. With marks that hold (`marksOf`) they end in those, which an engine before three-modifiers 0.9.16 can't read. */
 export function toBytes(mesh: PolyMesh): Uint8Array {
   const words: number[] = [];
   const floats = new Set<number>(); // indices of words that are f32
@@ -41,6 +42,17 @@ export function toBytes(mesh: PolyMesh): Uint8Array {
     u(mesh.edges.length / 2);
     for (const v of mesh.edges) u(v);
   }
+  const marks = marksOf(mesh);
+  if (marks) {
+    // They come after the edges: without any, a count of none.
+    if (!mesh.edges) u(0);
+    u(marks.list.length);
+    for (const [kind, ...numbers] of marks.list) {
+      u(kind!);
+      for (const n of numbers) f(n);
+    }
+    for (const m of marks.polygons) u(m);
+  }
   const bytes = new Uint8Array(words.length * 4);
   const view = new DataView(bytes.buffer);
   words.forEach((w, k) => (floats.has(k) ? view.setFloat32(4 * k, w, true) : view.setUint32(4 * k, w, true)));
@@ -72,8 +84,38 @@ export function fromBytes(bytes: Uint8Array): PolyMesh {
     else if (channel >= 2 && channel <= 99) (mesh.channels ??= []).push({ channel, ...map });
   }
   // The edge list, when the bytes carry one (an Editable Poly's).
-  if (at < bytes.byteLength) mesh.edges = Array.from({ length: u() * 2 }, u);
+  if (at < bytes.byteLength) {
+    const edges = Array.from({ length: u() * 2 }, u);
+    if (edges.length) mesh.edges = edges;
+  }
+  // The exact surfaces its polygons lie on, when it has any.
+  if (at < bytes.byteLength) {
+    const list = Array.from({ length: u() }, () => [u(), ...Array.from({ length: SURFACE_ROW - 1 }, f)]);
+    const marks = polygons.map(u);
+    // JSON has no infinity: a row holding one would come back from a file malformed.
+    if (list.every((row) => row.every(Number.isFinite))) mesh.surfaces = { list, polygons: marks, of: meshSum(mesh) };
+  }
   return mesh;
+}
+
+/**
+ * A mesh's polygons read from its bytes in place, for a pass over a heavy one: polygon `f`'s vertices are
+ * `corners[starts[f]]` up to `corners[starts[f + 1]]`.
+ */
+export function polygonsIn(bytes: Uint8Array): { vertices: number; starts: Uint32Array; corners: Uint32Array } {
+  // Words can only be read where the bytes start on one.
+  const words = bytes.byteOffset % 4 ? new Uint32Array(bytes.slice().buffer) : new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength >> 2);
+  const vertices = words[1]!;
+  let at = 2 + 3 * vertices;
+  const starts = new Uint32Array(words[at++]! + 1);
+  const corners = new Uint32Array(words.length - at);
+  for (let f = 0; f + 1 < starts.length; f++) {
+    const n = words[at]!;
+    corners.set(words.subarray(at + 1, at + 1 + n), starts[f]!);
+    starts[f + 1] = starts[f]! + n;
+    at += 1 + n;
+  }
+  return { vertices, starts, corners };
 }
 
 export interface Topology {

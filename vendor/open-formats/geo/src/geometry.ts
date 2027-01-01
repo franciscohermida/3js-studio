@@ -578,7 +578,9 @@ export type Reduce = "mean" | "sum" | "min" | "max" | "first";
  * Attribute `name` of `from` as a new attribute of `to`: point to vertex copies; vertex or
  * primitive to point, or point or vertex to primitive, gathers what touches it and reduces it by `reduce` (default: numbers
  * averaged, integers the first); detail broadcasts; anything to detail reduces by `reduce` (default the mean). A string
- * always takes the first; an integer's mean is rounded.
+ * always takes the first; an integer's mean is rounded. The mean of normals (`f32`) is made unit; where they cancel out
+ * it is the first one gathered. Integers gathered by a sum become an `i32` number, or `f32` when a total is past what an
+ * `i32` holds, so a group becomes a count and is no longer a group.
  * The source is kept; the result is named `as`, or the same name.
  */
 export function promote(g: Geometry, name: string, from: Domain, to: Domain, options: { reduce?: Reduce; as?: string } = {}): Attribute {
@@ -609,14 +611,19 @@ export function promote(g: Geometry, name: string, from: Domain, to: Domain, opt
   // Each element of `to`, the elements of `from` it gathers, reduced by `reduce` (it was averaged or the first whatever
   // `reduce` said, until a min over a film's runs came back as their mean).
   const gather = (each: (into: number, add: (fromIndex: number) => void) => void) => {
+    // Integers' sums, held until the storage they fit is known: a byte holds no count past 255.
+    const sums = integer && reduce === "sum" ? new Float64Array(n * s) : undefined;
+    const unit = !integer && reduce === "mean" && meaning === "normal";
     for (let i = 0; i < n; i++) {
       const acc = new Float64Array(s).fill(reduce === "min" ? Infinity : reduce === "max" ? -Infinity : 0);
       let count = 0;
       let first = -1;
+      let lengths = 0;
       each(i, (f) => {
         if (first < 0) first = f;
         count++;
         if (reduce === "first") return;
+        if (unit) lengths += Math.hypot(...src.data.subarray(f * s, f * s + s));
         for (let c = 0; c < s; c++) {
           const x = src.data[f * s + c]!;
           acc[c] = reduce === "min" ? Math.min(acc[c]!, x) : reduce === "max" ? Math.max(acc[c]!, x) : acc[c]! + x;
@@ -624,27 +631,30 @@ export function promote(g: Geometry, name: string, from: Domain, to: Domain, opt
       });
       if (count === 0) continue;
       if (reduce === "first") copy(i, first);
-      else
+      else if (sums) sums.set(acc, i * s);
+      else if (unit) {
+        const l = Math.hypot(...acc);
+        // What is left of normals that cancel out is 32-bit rounding, not a direction.
+        if (l <= lengths * 1e-6) copy(i, first);
+        else for (let c = 0; c < s; c++) out.data[i * s + c] = acc[c]! / l;
+      } else
         for (let c = 0; c < s; c++) {
           const v = reduce === "mean" ? acc[c]! / count : acc[c]!;
           out.data[i * s + c] = integer && reduce === "mean" ? Math.round(v) : v;
         }
     }
+    if (sums) {
+      out.storage = sums.every((v) => Math.abs(v) < 2 ** 31) ? "i32" : "f32";
+      out.data = arrayOf(out.storage, sums.length);
+      out.data.set(sums);
+      delete out.group;
+    }
   };
   if (to === "detail") {
     const m = g.count(from);
-    for (let c = 0; c < s; c++) {
-      let v = reduce === "min" ? Infinity : reduce === "max" ? -Infinity : 0;
-      for (let i = 0; i < m; i++) {
-        const x = src.data[i * s + c]!;
-        if (reduce === "first") {
-          v = x;
-          break;
-        }
-        v = reduce === "min" ? Math.min(v, x) : reduce === "max" ? Math.max(v, x) : v + x;
-      }
-      out.data[c] = reduce === "mean" && m > 0 ? (integer ? Math.round(v / m) : v / m) : m === 0 ? 0 : v;
-    }
+    gather((_, add) => {
+      for (let f = 0; f < m; f++) add(f);
+    });
     return out;
   }
   if (from === "point" && to === "vertex") {
